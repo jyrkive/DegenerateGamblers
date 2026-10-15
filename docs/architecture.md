@@ -1,0 +1,280 @@
+# D&DG Harness architecture
+
+The harness lets an AI agent play *Dungeons & Degenerate Gamblers* (Godot 4.6.3, game v2.0.7) through JSON only.
+
+```
+┌──────────── game process (DnDG_64.exe) ────────────┐        ┌──────────── harness process (Node, TypeScript) ───────────┐
+│ unmodified game scripts (from DnDG_64.pck)         │        │ Launcher ─ spawns the game, waits for the bridge           │
+│   MacroController / GameController / ChoiceUI / …  │        │ BridgeClient ─ NDJSON request/response over TCP            │
+│ HarnessBridge autoload (bridge/*.gd, this repo)    │◄──TCP──►│ CLI / smoke runner / (later) OpenRouter agent loop        │
+│   observes live state, performs actions            │ NDJSON │ protocol types + runtime validation (src/protocol)        │
+└────────────────────────────────────────────────────┘        └───────────────────────────────────────────────────────────┘
+```
+
+The real game is the only source of truth. There is no replica of the game logic.
+
+Reverse-engineering notes: `E:\DegenerateGamblers\Notes\architecture.md`. Decompiled game: `E:\DegenerateGamblers\Decompiled`. Both are outside the repo, and decompiled game code must never be copied into it.
+
+## 1. Repository layout
+
+```
+bridge/                  GDScript mod, loaded by absolute path from override.cfg
+  Bridge.gd              autoload: TCP server, NDJSON framing, request dispatch
+  Observer.gd            phase detection and state serialization (read-only)
+  Actions.gd             legal-action enumeration and execution
+  adapters/              one script per unique-UI event (later milestone)
+src/
+  protocol/              TS types and zod schemas for every message (single source of truth for the schema)
+  bridge-client/         BridgeClient: connect, send, correlate responses, timeouts
+  launcher/              launch-dir preparation, override.cfg, spawning, connecting
+  cli/                   developer CLI: launch, observe, act, interactive play, smoke run
+docs/                    this document
+output/                  logs and run artifacts (git-ignored, ESLint-ignored)
+```
+
+## 2. Launching
+
+The install dir (`E:\SteamLibrary\steamapps\common\Dungeons & Degenerate Gamblers`) is never modified. The launcher prepares a **launch dir** (default `E:\DegenerateGamblers\Launch`):
+
+- **Game files:** hardlinks to `DnDG_64.exe`, `DnDG_64.pck` and `steam_api64.dll` in the install dir. The launcher recreates a link if its size or mtime differs from the install file, for example after a game update. It may only delete files in the launch dir that it manages.
+- **override.cfg,** rewritten on every launch:
+
+  ```
+  config_version=5
+
+  [application]
+
+  config/use_custom_user_dir=true
+  config/custom_user_dir_name="DnDG_harness_<profile>"
+
+  [autoload]
+
+  HarnessBridge="*<absolute repo path, forward slashes>/bridge/Bridge.gd"
+  ```
+
+  `<profile>` defaults to `default`. Each profile is an isolated save and meta-progression (`%APPDATA%\DnDG_harness_<profile>`) and starts with zero unlocks. The user's real save (`%APPDATA%\Godot\app_userdata\Dungeons & Degenerate Gamblers`) is never read or written.
+- **Command line:**
+
+  ```
+  DnDG_64.exe [--windowed] [--headless] [--time-scale <f>] -- --harness-port=<port>
+  ```
+
+  Engine args go before `--` and bridge args after it. The bridge reads its args from `OS.get_cmdline_user_args()`. The launcher picks a free port.
+- **Steam:** the Steam client must be running. Achievements are allowed, so the bridge does not suppress Steam calls.
+- **After spawning:**
+  - The launcher redirects the game's stdout and stderr to `output/logs/game-<timestamp>.log`.
+  - It retries the TCP connection until it succeeds or a timeout expires (default 60 s), then calls `hello`.
+  - Disposing the launch handle closes the connection and kills the process.
+
+## 3. Protocol (version 1)
+
+- **Transport:** TCP on 127.0.0.1, newline-delimited JSON (one UTF-8 JSON object per line). The bridge accepts one client at a time, and a new connection replaces the old one. Requests are processed strictly in order, and the client sends one request at a time.
+- **Messages:**
+
+  ```ts
+  type Request  = { id: number; method: string; params?: object };
+  type Response = { id: number; ok: true; result: unknown }
+                | { id: number; ok: false; error: { code: ErrorCode; message: string; details?: unknown } };
+  type ErrorCode = "unknown_method" | "bad_params" | "illegal_action" | "action_rejected" | "timeout" | "internal";
+  ```
+
+| method | params | result |
+|---|---|---|
+| `hello` | – | `{ protocolVersion: 1, bridgeVersion: string, gameVersion: string, godotVersion: string }` |
+| `observe` | `{ debug?: boolean }` | `Observation`, taken immediately; it may be unsettled |
+| `wait` | `{ timeoutMs?: number }` | `Observation` once settled. On timeout, returns error `timeout` with the last observation in `details`. |
+| `act` | `{ actionId: string, timeoutMs?: number }` | `{ observation: Observation, log: LogEntry[] }`. The observation is the next settled decision. |
+| `configure` | `{ timeScale?: number, animationSpeed?: number }` | `{ timeScale, animationSpeed }`, the values now in effect |
+
+- **`act` semantics:**
+  - If the bridge isn't settled, or `actionId` isn't in the current `decision.actions`, it returns `illegal_action`.
+  - Otherwise it executes the action and watches for the decision to change.
+  - If nothing changes within a short grace period (default 30 frames), it returns `action_rejected`. Where the game shows an error message, `details` includes that text.
+  - Otherwise it waits until the next settled decision, up to `timeoutMs` (default 60 000), and returns it with the log entries collected meanwhile.
+
+### 3.1 Observation
+
+```ts
+interface Observation {
+  seq: number;                  // incremented each time a new settled decision is reached
+  settled: boolean;
+  phase: Phase;
+  decision: Decision | null;    // non-null iff settled
+  run: RunState | null;         // null outside a run
+  encounter: EncounterState | null;
+  dialogue: string | null;      // dialogue text currently on screen (plain text), e.g. Interrogation questions
+  realtime: RealtimeView | null; // live values of a real-time event (see §4.1); null otherwise
+  debug?: unknown;              // only when observe({debug:true}); never used by the agent
+}
+
+interface RealtimeView {
+  elapsedMs: number;            // game time since the real-time element started
+  values: Record<string, number | string | boolean>;  // adapter-defined, e.g. { currentValue, tickCount, ... }
+  history?: number[];           // adapter-defined visible history, e.g. the Crypto Bro chart
+}
+
+type Phase =
+  | "boot" | "title" | "deck_selection" | "encounter" | "encounter_choice" | "reward"
+  | "room_choice" | "event" | "land_card_choice" | "run_lost" | "run_won" | "busy" | "unknown";
+
+interface Decision { phase: Phase; prompt: string; actions: LegalAction[] }
+interface LegalAction { id: string; label: string }
+```
+
+**Action ids.** The id is the stable contract; the label is human-readable text for the agent. Indices refer to arrays in the same observation.
+
+| phase | action ids |
+|---|---|
+| title | `new_game`, `continue` |
+| deck_selection | `deck:<deckId>`, `difficulty:<0-4>`, `confirm_deck`, `random_deck`, `back` |
+| encounter | `hit`, `stand`, `play_hand:<i>` (index into `encounter.player.hand`), `activate_play:<i>` / `activate_opponent_play:<i>` (into `player.playPile` / `opponentSide.playPile`), `activate_charm:<i>` / `activate_opponent_charm:<i>` (into `player.luckyCharms` / `opponentSide.luckyCharms`), `activate_relic:<i>` (into `run.relics`; Bargaining Chip / Chipotle Pepper; stays in the same decision) |
+| encounter_choice | `choose:<i>` (index into `decision` choices), `back` if dismissable |
+| reward | `reward:<i>` (a shrouded card's first pick reveals it for chips), `skip_reward` |
+| room_choice | `room:<i>` |
+| event | `event:<k>` for simple choice events; adapter-defined ids for unique-UI events (later) |
+| land_card_choice | `land:<i>` |
+| run_lost / run_won | `main_menu`, `try_again` |
+
+**Phases with extra data.** `encounter_choice`, `reward`, `room_choice`, `event`, `deck_selection` and `land_card_choice` carry the offered options in `decision.options: OptionView[]`. An option is a `CardView`, a room `{ id, name, type }`, or a text choice `{ name, text }`.
+
+**State types:**
+
+```ts
+interface CardView {
+  id: string; name: string;
+  suit: string | null; value: number | null; x: number | null;
+  foil: boolean;
+  text: string;                 // rendered description; "" until the text renderer milestone
+  flags: string[];              // e.g. "locked", "clickable", "distressed", "grimy", "counterfeit"
+}
+interface HiddenCard { hidden: true }  // face-down or shrouded card: identity not exposed
+
+interface RunState {
+  seed: string; floor: string; encounterCount: number;
+  hp: number; maxHp: number; chips: number;
+  deck: CardView[];             // master deck
+  relics: { id: string; name: string; text: string }[];
+  luckyCharms: { id: number; name: string; x: number | null; text: string }[];
+  room: { id: string; name: string; type: string } | null;
+}
+
+interface SideState {
+  hp: number; maxHp: number; shield: number; chips: number;
+  score: number | null;                 // null while the side is moon-shrouded (UI shows "?")
+  maxScore: number; advantage: number;
+  hand: CardView[];                     // sleeve pile; always empty for the opponent (it has no hand)
+  playPile: (CardView | HiddenCard)[];  // HiddenCard when card_shrouded (or persistently face-down)
+  discardPile: CardView[];              // sorted like the in-game viewer (see below)
+  drawPile: CardView[] | null;          // contents only, sorted like the in-game viewer; null while the viewer is disabled (shroud)
+  drawCount: number;
+  nextDraw: CardView | null;            // only when foresight reveals draw_pile[0] (DeckDisplay.foresight_active)
+  luckyCharms: { id: number; name: string; x: number | null; text: string; clickable: boolean }[];
+  lastTurnResult: string;               // "", "hit", "stay", "no_input_possible"
+}
+interface EncounterState {
+  opponent: {
+    name: string;                       // tr() of the ID-card name key
+    roomId: string;
+    standsAt: number | null;            // IntentIndicator: opponent stands at this score or higher
+    deck: CardView[];                   // full opponent deck as shown by clicking its ID card (original_deck_data order)
+  };
+  player: SideState; opponentSide: SideState;
+  playOrderReversed: boolean;
+}
+
+type LogEntry = { kind: "dialogue"; text: string } | { kind: "phase"; from: Phase; to: Phase } | { kind: "note"; text: string };
+```
+
+**Visibility rule (hard requirement).** A normal observation may only contain information a human player could see on screen or through the in-game pile and deck viewers:
+
+- Draw piles are given as sorted contents, never in draw order. Draw and discard piles use the in-game viewer order: stable sort by `CARD_DICTIONARY[id].collection_order`, with ties broken by card id (the game breaks ties by pile order, which leaks). Opponent viewers show the reverse of that order.
+- Face-down and shrouded cards are `HiddenCard`.
+- The 4th (mystery) reward card's id is hidden until it is revealed, or while foresight is active.
+- RNG state and opponent AI internals are never exposed.
+
+Text: all names and descriptions are English plain text. The bridge sets `TranslationServer.set_locale("en")` at startup; a fresh profile otherwise inherits the OS locale. Live Card nodes use `get_card_name()` / `get_card_description()`. Charms, relics and BBCode stripping follow Notes/observation-and-actions.md §2.
+
+`observe({debug:true})` may expose everything for testing, but the agent loop must never request it.
+
+## 4. Bridge design (GDScript)
+
+- **Bridge.gd:**
+  - `extends Node`, `process_mode = PROCESS_MODE_ALWAYS`.
+  - Listens with `TCPServer.listen(port, "127.0.0.1")` and polls in `_process`. It buffers incoming bytes, splits lines, parses with `JSON.parse_string`, and puts requests on a queue.
+  - Requests are handled one at a time by an async loop: `wait` and `act` are coroutines that `await get_tree().process_frame`.
+  - Every response is written as a single line.
+  - Before writing, unknown values are replaced by safe JSON (nulls or strings). `JSON.stringify` of Node references or NaN must never happen.
+- **Game references:** obtained from the scene tree (`get_tree().current_scene`, autoload singletons via `/root/<Name>`). Access is duck-typed and defensive.
+  - GDScript has no try/catch, and a runtime error aborts the current function. So check `is_instance_valid(x)` and `"prop" in x` before every access to game objects, and never assume a node exists because the phase looked right one frame earlier.
+- **Speed:** `configure` sets `Engine.time_scale` and calls `PlayerSettings.set_setting("animation_speed", v)`. This is safe because the profile is isolated.
+- **Dialogue:** the bridge clears dialogue itself.
+  - When `dialogue_manager.showing_dialogue and can_clear_dialogue`, it records the text as a `dialogue` log entry and calls `clear_dialogue_text()`.
+  - Dialogue is never a decision for the agent.
+- **Phase handlers.** Each phase or event is handled by one script, and the bridge only knows these scripts through the interface below. Handlers live in `bridge/handlers/` for core phases and `bridge/handlers/events/` for event adapters (named after the event script, e.g. `EventCryptoBro.gd`). Each one `extends RefCounted` and implements:
+
+  ```
+  func matches(ctx: Dictionary) -> bool          # this handler owns the current screen
+  func is_ready(ctx: Dictionary) -> bool         # interaction allowed (phase-specific InteractionState etc.)
+  func decision(ctx: Dictionary) -> Dictionary   # {prompt, actions:[{id,label}], options?:[...]}
+  func perform(ctx: Dictionary, action_id: String) -> bool   # false = id not recognised
+  func fingerprint(ctx: Dictionary) -> String    # phase-specific state summary (see below)
+  func realtime(ctx: Dictionary) -> Variant      # RealtimeView or null
+  func error_text(ctx: Dictionary) -> String     # visible error feedback after a rejected action, "" if none
+  ```
+
+  `ctx` holds the current scene, MacroController, GameController and other node references, re-resolved every frame. The handlers are tried in a fixed order and the first match wins. If an event node has no adapter, the phase is `unknown` and a diagnostic dump is produced.
+- **Fingerprint.** The decision signature is phase + action ids + option ids + the handler's `fingerprint()`. The fingerprint holds the numbers an action can change without changing the action list, such as advantage, chips, HP, scores, pile sizes and revealed-card flags. Live real-time values are excluded. `act` detects success as a signature change, which covers actions like `activate_relic` that keep the same decision.
+- **Settledness.** Each frame, the bridge computes `phase` and the decision signature. It is **settled** when all of the following hold:
+  - the phase is a decision phase;
+  - `InteractionState.current_state` permits interaction for that phase;
+  - `InteractionState.debouncing` and `NavigationController.debouncing` are false;
+  - no clearable dialogue is pending (`showing_dialogue and can_clear_dialogue`). Non-clearable dialogue, like Interrogation questions, can remain on screen during a decision and is exposed in `observation.dialogue`.
+  - the signature has been identical for `SETTLE_FRAMES` consecutive frames (default 3).
+
+  `seq` increments when a settled signature differs from the previous settled one. Live real-time values are not part of the signature.
+- **Acting:**
+  - Actions call the same handlers the UI calls (see the decision-point tables in Notes/architecture.md §6). For cards, emitting `card.card_clicked` is acceptable where the handler is bound to that signal.
+  - The bridge never mutates game state directly, except through `configure`.
+- **Unknown phase:**
+  - `phase:"unknown"` with no decision, and `observe({debug:true})` includes a diagnostic dump: current scene, MacroController children with their groups and scripts, and visible nodes in group `choices`.
+  - The smoke runner logs these dumps so new adapters can be written.
+- **Scene changes:** the bridge is an autoload under `/root`, so it survives scene changes (run lost or won → title, try again → new MacroController). It must never cache references to scene nodes across frames without re-validating them.
+- **Illegal clicks in events** usually produce no state change, only feedback such as a "not enough chips" error. The `act` grace-period rule turns them into `action_rejected`.
+- **Style:** static typing everywhere (`var x: int`, typed function signatures); Godot style guide naming (snake_case, tabs); no comments that just repeat the code.
+
+### 4.1 Real-time elements
+
+The user's decision is that real-time mechanics are exposed faithfully and never frozen or neutralised. If the agent struggles with them because of model latency, that's acceptable. The known cases (details in Notes/events.md):
+
+- **EventCryptoBro:**
+  - The value updates every 0.2 s of game time.
+  - Actions: buy, then sell. The skip button appears only when the player can't afford to buy.
+  - `realtime` exposes the current value, tick count, elapsed time, visible chart history, cost and the sell/skip availability. Market state and future values are hidden.
+- **EventPachinko:**
+  - The lever is press-then-release, and launch strength depends on when it's released.
+  - Expose `lever_press` and `lever_release` as separate actions, executed when received, and expose the current lever frame in `realtime`.
+  - Jiggle has a 3 s cooldown.
+
+While a real-time element is active, its decision stays settled as the values change. `act` returns as soon as the action has been applied and the decision is settled again; it doesn't wait for the clock.
+
+## 5. TypeScript side
+
+- **Toolchain:** Node 22, TypeScript (strict, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`), ESM.
+  - ESLint uses the repo config, which can be made stricter but never looser.
+  - Tests use Vitest; `tsx` runs the CLI directly.
+  - zod validates every message coming from the bridge, so nothing typed `any` crosses the boundary.
+  - Dependencies are pinned to exact versions.
+- **Main modules:**
+  - `BridgeClient`: `connect(port)`, `request(method, params, timeoutMs)`, typed wrappers `hello()`, `observe()`, `wait()`, `act()`, `configure()`, `close()`. It rejects pending requests when the socket closes.
+  - `launchGame(options)`: returns `{ client, process, dispose() }`.
+  - CLI subcommands:
+    - `launch` keeps the game running and opens an interactive prompt that prints observations and accepts action ids.
+    - `smoke` runs a trivial policy until the run ends or N decisions pass, logging every observation to `output/runs/`.
+- **Agent loop:** later milestone. It calls models via OpenRouter, renders observations into prompts, and selects action ids. It must use only non-debug observations.
+
+## 6. Milestones
+
+1. **Scaffold and observation.** Repo tooling, protocol types and schemas, BridgeClient, launcher, and Bridge.gd with `hello`, `observe` (phase detection plus run state) and `configure`. Done when the CLI launches the game and shows `phase:"title"`.
+2. **Core actions.** Title, deck selection, encounter (hit, stand, hand, play pile, charms), encounter choices, rewards, room choice, simple choice events and run end. Adds settledness, `wait`, `act` and the smoke runner. Done when a trivial policy plays from new game through several encounters without manual help.
+3. **Long tail.** Adapters for unique-UI events, land card choice, rendered card and relic text, and error-message capture for rejected actions.
+4. **Agent loop** on OpenRouter.
