@@ -9,6 +9,7 @@ import { buildGameArgs } from "./game-args.js";
 import { prepareLaunchDir } from "./launch-dir.js";
 import { renderOverrideCfg } from "./override-cfg.js";
 import { findFreePort } from "./ports.js";
+import { removeFreshProfile } from "./profile.js";
 
 const CONNECT_RETRY_INTERVAL_MS = 500;
 const KILL_TIMEOUT_MS = 10_000;
@@ -23,6 +24,9 @@ export interface GameLaunch {
 
 export async function launchGame(options: LaunchOptions = {}): Promise<GameLaunch> {
   const config = resolveLaunchConfig(options);
+  if (config.freshProfile) {
+    await clearFreshProfile(config.profile);
+  }
   await prepareLaunchDir(config.installDir, config.launchDir);
   await writeFile(
     join(config.launchDir, "override.cfg"),
@@ -53,6 +57,14 @@ export async function launchGame(options: LaunchOptions = {}): Promise<GameLaunc
   };
 
   return { client, child, hello, logPath, dispose };
+}
+
+async function clearFreshProfile(profile: string): Promise<void> {
+  const appData = process.env.APPDATA;
+  if (appData === undefined || appData === "") {
+    throw new Error("APPDATA is not set; cannot clear the fresh profile");
+  }
+  await removeFreshProfile(appData, profile);
 }
 
 function createLogPath(config: LaunchConfig): string {

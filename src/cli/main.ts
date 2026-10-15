@@ -2,12 +2,19 @@ import { createInterface } from "node:readline";
 import { BridgeError, type BridgeClient } from "../bridge-client/index.js";
 import { launchGame, type GameLaunch, type LaunchOptions } from "../launcher/index.js";
 import { parseCliArgs, parsePositiveNumber } from "./args.js";
+import { runSmoke } from "./smoke.js";
 
-const USAGE = `usage: npm run cli -- launch [--profile <name>] [--headless] [--time-scale <factor>]
+const USAGE = `usage:
+  npm run cli -- launch [--profile <name>] [--fresh] [--headless] [--time-scale <factor>]
+  npm run cli -- smoke [--profile <name>] [--fresh] [--max-decisions <n>] [--time-scale <factor>]
+                       [--animation-speed <factor>] [--headless]
 
 REPL commands:
   observe                              print the current observation
   debug                                print the observation with the debug dump
+  actions                              list the legal actions of the current decision
+  wait [timeoutMs]                     wait for the next settled decision and print it
+  act <actionId>                       perform a legal action and print the result
   configure <timeScale> <animSpeed>    set engine time scale and animation speed
   help                                 show this list
   quit                                 close the game and exit`;
@@ -24,6 +31,10 @@ async function main(): Promise<void> {
   }
   if (command.kind === "help") {
     console.log(USAGE);
+    return;
+  }
+  if (command.kind === "smoke") {
+    process.exitCode = await runSmoke(command.options);
     return;
   }
   await runLaunch(command.options);
@@ -74,6 +85,15 @@ async function runCommand(line: string, client: BridgeClient, quit: () => Promis
       case "debug":
         console.log(pretty(await client.observe(true)));
         break;
+      case "actions":
+        console.log(pretty((await client.observe()).decision?.actions ?? []));
+        break;
+      case "wait":
+        console.log(pretty(await client.wait(optionalTimeout(args))));
+        break;
+      case "act":
+        await act(client, args);
+        break;
       case "configure":
         await configure(client, args);
         break;
@@ -89,6 +109,25 @@ async function runCommand(line: string, client: BridgeClient, quit: () => Promis
   } catch (error: unknown) {
     console.log(describeError(error));
   }
+}
+
+function optionalTimeout(args: readonly string[]): number | undefined {
+  const [text, ...extra] = args;
+  if (text === undefined) {
+    return undefined;
+  }
+  if (extra.length > 0) {
+    throw new Error("usage: wait [timeoutMs]");
+  }
+  return parsePositiveNumber(text, "timeoutMs");
+}
+
+async function act(client: BridgeClient, args: readonly string[]): Promise<void> {
+  const [actionId, ...extra] = args;
+  if (actionId === undefined || extra.length > 0) {
+    throw new Error("usage: act <actionId>");
+  }
+  console.log(pretty(await client.act(actionId)));
 }
 
 async function configure(client: BridgeClient, args: readonly string[]): Promise<void> {

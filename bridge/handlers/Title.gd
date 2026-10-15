@@ -1,0 +1,48 @@
+extends RefCounted
+
+const SCENE_NAME := "TitleScreen"
+
+
+func matches(ctx: Dictionary) -> bool:
+	var scene: Variant = ctx["scene"]
+	return is_instance_valid(scene) and ctx["observer"].is_scene(scene, SCENE_NAME)
+
+
+func phase(_ctx: Dictionary) -> String:
+	return "title"
+
+
+func is_ready(_ctx: Dictionary) -> bool:
+	return InteractionState.current_state == InteractionState.States.PLAYING
+
+
+func decision(ctx: Dictionary) -> Dictionary:
+	var actions: Array[Dictionary] = [{"id": "new_game", "label": "Start a new run"}]
+	if bool(ctx["scene"].get("show_continue")):
+		actions.append({"id": "continue", "label": "Continue the saved run"})
+	return {"prompt": "Title screen.", "actions": actions}
+
+
+func perform(ctx: Dictionary, action_id: String) -> bool:
+	var scene: Variant = ctx["scene"]
+	match action_id:
+		"new_game":
+			scene._on_NewGameButton_pressed()
+			return true
+		"continue":
+			scene._on_ContinueButton_pressed()
+			return true
+		_:
+			return false
+
+
+func fingerprint(_ctx: Dictionary) -> String:
+	return ""
+
+
+func realtime(_ctx: Dictionary) -> Variant:
+	return null
+
+
+func error_text(_ctx: Dictionary) -> String:
+	return ""

@@ -6,6 +6,7 @@ export const phaseSchema = z.enum([
   "deck_selection",
   "encounter",
   "encounter_choice",
+  "event_choice",
   "reward",
   "room_choice",
   "event",
@@ -51,7 +52,12 @@ export const textOptionViewSchema = z.object({
 });
 export type TextOptionView = z.infer<typeof textOptionViewSchema>;
 
-export const optionViewSchema = z.union([cardViewSchema, roomViewSchema, textOptionViewSchema]);
+export const optionViewSchema = z.union([
+  hiddenCardSchema,
+  cardViewSchema,
+  roomViewSchema,
+  textOptionViewSchema,
+]);
 export type OptionView = z.infer<typeof optionViewSchema>;
 
 export const decisionSchema = z.object({
@@ -77,6 +83,11 @@ export const luckyCharmViewSchema = z.object({
 });
 export type LuckyCharmView = z.infer<typeof luckyCharmViewSchema>;
 
+export const sideLuckyCharmViewSchema = luckyCharmViewSchema.extend({
+  clickable: z.boolean(),
+});
+export type SideLuckyCharmView = z.infer<typeof sideLuckyCharmViewSchema>;
+
 export const runStateSchema = z.object({
   seed: z.string(),
   floor: z.string(),
@@ -96,25 +107,42 @@ export const sideStateSchema = z.object({
   maxHp: z.number(),
   shield: z.number(),
   chips: z.number(),
-  score: z.number(),
+  score: z.number().nullable(),
   maxScore: z.number(),
   advantage: z.number(),
-  hand: z.array(z.union([cardViewSchema, hiddenCardSchema])),
-  playPile: z.array(z.union([cardViewSchema, hiddenCardSchema])),
+  hand: z.array(cardViewSchema),
+  playPile: z.array(z.union([hiddenCardSchema, cardViewSchema])),
   discardPile: z.array(cardViewSchema),
-  drawPile: z.array(cardViewSchema),
+  drawPile: z.array(cardViewSchema).nullable(),
   drawCount: z.number(),
+  nextDraw: cardViewSchema.nullable(),
+  luckyCharms: z.array(sideLuckyCharmViewSchema),
   lastTurnResult: z.string(),
 });
 export type SideState = z.infer<typeof sideStateSchema>;
 
+export const opponentStateSchema = z.object({
+  name: z.string(),
+  roomId: z.string(),
+  standsAt: z.number().nullable(),
+  deck: z.array(cardViewSchema),
+});
+export type OpponentState = z.infer<typeof opponentStateSchema>;
+
 export const encounterStateSchema = z.object({
-  opponent: z.object({ name: z.string(), roomId: z.string() }),
+  opponent: opponentStateSchema,
   player: sideStateSchema,
   opponentSide: sideStateSchema,
   playOrderReversed: z.boolean(),
 });
 export type EncounterState = z.infer<typeof encounterStateSchema>;
+
+export const realtimeViewSchema = z.object({
+  elapsedMs: z.number(),
+  values: z.record(z.string(), z.union([z.number(), z.string(), z.boolean()])),
+  history: z.array(z.number()).optional(),
+});
+export type RealtimeView = z.infer<typeof realtimeViewSchema>;
 
 export const logEntrySchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("dialogue"), text: z.string() }),
@@ -130,6 +158,8 @@ export const observationSchema = z.object({
   decision: decisionSchema.nullable(),
   run: runStateSchema.nullable(),
   encounter: encounterStateSchema.nullable(),
+  dialogue: z.string().nullable(),
+  realtime: realtimeViewSchema.nullable(),
   debug: z.unknown().optional(),
 });
 export type Observation = z.infer<typeof observationSchema>;

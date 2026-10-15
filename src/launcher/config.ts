@@ -10,6 +10,7 @@ export interface LaunchConfig {
   headless: boolean;
   timeScale: number | undefined;
   connectTimeoutMs: number;
+  freshProfile: boolean;
 }
 
 export type LaunchOptions = Partial<LaunchConfig>;
@@ -27,6 +28,7 @@ export const DEFAULT_LAUNCH_CONFIG: LaunchConfig = {
   headless: false,
   timeScale: undefined,
   connectTimeoutMs: 60_000,
+  freshProfile: false,
 };
 
 const PROFILE_PATTERN = /^[A-Za-z0-9_-]+$/;

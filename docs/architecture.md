@@ -114,7 +114,7 @@ interface RealtimeView {
 }
 
 type Phase =
-  | "boot" | "title" | "deck_selection" | "encounter" | "encounter_choice" | "reward"
+  | "boot" | "title" | "deck_selection" | "encounter" | "encounter_choice" | "event_choice" | "reward"
   | "room_choice" | "event" | "land_card_choice" | "run_lost" | "run_won" | "busy" | "unknown";
 
 interface Decision { phase: Phase; prompt: string; actions: LegalAction[] }
@@ -129,13 +129,14 @@ interface LegalAction { id: string; label: string }
 | deck_selection | `deck:<deckId>`, `difficulty:<0-4>`, `confirm_deck`, `random_deck`, `back` |
 | encounter | `hit`, `stand`, `play_hand:<i>` (index into `encounter.player.hand`), `activate_play:<i>` / `activate_opponent_play:<i>` (into `player.playPile` / `opponentSide.playPile`), `activate_charm:<i>` / `activate_opponent_charm:<i>` (into `player.luckyCharms` / `opponentSide.luckyCharms`), `activate_relic:<i>` (into `run.relics`; Bargaining Chip / Chipotle Pepper; stays in the same decision) |
 | encounter_choice | `choose:<i>` (index into `decision` choices), `back` if dismissable |
+| event_choice | `choose:<i>`, `back` if dismissable. The same `ChoiceController` card picker as `encounter_choice`, but opened outside an encounter as a direct child of MacroController (e.g. the Black Spot / White Elephant pickup effects). One bridge handler serves both phases. Options are read from the controller's on-tree display cards, never from `controller.choices` (off-tree). |
 | reward | `reward:<i>` (a shrouded card's first pick reveals it for chips), `skip_reward` |
-| room_choice | `room:<i>` |
+| room_choice | `room:<i>`. Only the selectable cards are offered; the greyed history/future cards are not. Under the High Stakes hidden-room modifier the options are `{ hidden: true }` and the labels say "unknown room". |
 | event | `event:<k>` for simple choice events; adapter-defined ids for unique-UI events (later) |
 | land_card_choice | `land:<i>` |
 | run_lost / run_won | `main_menu`, `try_again` |
 
-**Phases with extra data.** `encounter_choice`, `reward`, `room_choice`, `event`, `deck_selection` and `land_card_choice` carry the offered options in `decision.options: OptionView[]`. An option is a `CardView`, a room `{ id, name, type }`, or a text choice `{ name, text }`.
+**Phases with extra data.** `encounter_choice`, `event_choice`, `reward`, `room_choice`, `event`, `deck_selection` and `land_card_choice` carry the offered options in `decision.options: OptionView[]`. An option is a `CardView`, a room `{ id, name, type }`, or a text choice `{ name, text }`.
 
 **State types:**
 
@@ -223,9 +224,10 @@ Text: all names and descriptions are English plain text. The bridge sets `Transl
   ```
 
   `ctx` holds the current scene, MacroController, GameController and other node references, re-resolved every frame. The handlers are tried in a fixed order and the first match wins. If an event node has no adapter, the phase is `unknown` and a diagnostic dump is produced.
-- **Fingerprint.** The decision signature is phase + action ids + option ids + the handler's `fingerprint()`. The fingerprint holds the numbers an action can change without changing the action list, such as advantage, chips, HP, scores, pile sizes and revealed-card flags. Live real-time values are excluded. `act` detects success as a signature change, which covers actions like `activate_relic` that keep the same decision.
+- **Fingerprint.** The decision signature is phase + action ids + option ids + the handler's `fingerprint()`. The fingerprint holds the numbers an action can change without changing the action list, such as advantage, chips, HP, scores, pile sizes and revealed-card flags. Live real-time values are excluded. `act` detects success as a signature change, which covers actions like `activate_relic` that keep the same decision. If an action's visible effect only appears after a long animation (longer than the grace period), the fingerprint must include something that changes immediately, e.g. `InteractionState.current_state` (room choice goes PLAYING to NO_INTERACTION on the click frame).
 - **Settledness.** Each frame, the bridge computes `phase` and the decision signature. It is **settled** when all of the following hold:
   - the phase is a decision phase;
+  - the decision offers at least one action. An empty action list means the game is mid-transition (e.g. a lucky-charm pickup effect running with every charm hidden and no leave button), and is treated as busy.
   - `InteractionState.current_state` permits interaction for that phase;
   - `InteractionState.debouncing` and `NavigationController.debouncing` are false;
   - no clearable dialogue is pending (`showing_dialogue and can_clear_dialogue`). Non-clearable dialogue, like Interrogation questions, can remain on screen during a decision and is exposed in `observation.dialogue`.

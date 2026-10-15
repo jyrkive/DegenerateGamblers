@@ -9,4 +9,5 @@ export { buildGameArgs } from "./game-args.js";
 export { GAME_FILES, prepareLaunchDir } from "./launch-dir.js";
 export { renderOverrideCfg, type OverrideCfgOptions } from "./override-cfg.js";
 export { findFreePort } from "./ports.js";
+export { PROFILE_DIR_PREFIX, removeFreshProfile } from "./profile.js";
 export { launchGame, type GameLaunch } from "./launch.js";

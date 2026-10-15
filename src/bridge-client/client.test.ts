@@ -30,6 +30,8 @@ const OBSERVATION = {
   decision: null,
   run: null,
   encounter: null,
+  dialogue: null,
+  realtime: null,
 };
 
 const openBridges: FakeBridge[] = [];
