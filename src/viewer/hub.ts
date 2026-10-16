@@ -1,8 +1,10 @@
-import { sameDelta, type ViewerEvent } from "./events.js";
+import type { BridgeEvent } from "../protocol/messages.js";
+import { sameDelta, type FrameIdleEvent, type LiveViewerEvent, type ViewerEvent } from "./events.js";
+import type { LatestFrame } from "./run-viewer.js";
 
 export type ViewerMode = "live" | "replay";
 
-export type ViewerEventListener = (event: ViewerEvent) => void;
+export type ViewerEventListener = (event: LiveViewerEvent) => void;
 export type FrameListener = (png: Buffer) => void;
 export type ReplyDeltaViewerEvent = Extract<ViewerEvent, { type: "reply_delta" }>;
 
@@ -17,6 +19,8 @@ export class ViewerHub {
   private partial: ReplyDeltaViewerEvent | null = null;
   private directory: string | null = null;
   private frame: Buffer | null = null;
+  // When the latest frame or frame_idle came. A frame_idle keeps the latest frame current for the decision frames.
+  private frameAt = 0;
   private readonly eventListeners = new Set<ViewerEventListener>();
   private readonly frameListeners = new Set<FrameListener>();
 
@@ -86,11 +90,31 @@ export class ViewerHub {
     return this.frame;
   }
 
-  publishFrame(png: Buffer): void {
+  // The latest frame with the time it was last confirmed: a frame, or a frame_idle that came after it.
+  currentFrame(): LatestFrame | null {
+    return this.frame === null ? null : { png: this.frame, receivedAt: this.frameAt };
+  }
+
+  publishFrame(png: Buffer, at: number = Date.now()): void {
     this.frame = png;
+    this.frameAt = at;
     for (const listener of this.frameListeners) {
       try {
         listener(png);
+      } catch {
+        // See publish.
+      }
+    }
+  }
+
+  // The screen is unchanged since the last frame. It goes to the event listeners only, like streamed text, so the page
+  // resets its no-signal timer on it and the latest frame stays current.
+  publishIdle(at: number = Date.now()): void {
+    this.frameAt = at;
+    const event: FrameIdleEvent = { type: "frame_idle", t: at };
+    for (const listener of this.eventListeners) {
+      try {
+        listener(event);
       } catch {
         // See publish.
       }
@@ -102,5 +126,14 @@ export class ViewerHub {
     return () => {
       this.frameListeners.delete(listener);
     };
+  }
+}
+
+// Hands a bridge event to the hub: a frame becomes the latest frame, and a frame_idle keeps the latest frame current.
+export function forwardGameEvent(hub: ViewerHub, event: BridgeEvent, at: number = Date.now()): void {
+  if (event.event === "frame") {
+    hub.publishFrame(Buffer.from(event.png, "base64"), at);
+  } else {
+    hub.publishIdle(at);
   }
 }

@@ -65,7 +65,18 @@ const PHASE_UNKNOWN := "unknown"
 const PHASE_ENCOUNTER := "encounter"
 const PHASE_ENCOUNTER_CHOICE := "encounter_choice"
 const FRAME_EVENT := "frame"
-const FRAMES_MAX_FPS := 30.0
+const FRAMES_MAX_FPS := 60.0
+# The frame_idle line says the screen is unchanged; at most one per this many milliseconds while frames are skipped.
+const FRAME_IDLE_EVENT := "frame_idle"
+const FRAME_IDLE_INTERVAL_MS := 1000
+# Captures in flight: readbacks not yet completed, PNG encodes running, and captures held in the line. A readback
+# that has not completed within the timeout is dropped, so it cannot stall the stream. The result key is where the
+# encode worker leaves its frame event on the holder.
+const FRAME_READBACKS_MAX := 3
+const FRAME_ENCODES_MAX := 2
+const FRAME_FIFO_MAX := 6
+const FRAME_READBACK_TIMEOUT_MS := 500
+const FRAME_RESULT_META := "result"
 
 var _server: TCPServer
 var _client: StreamPeerTCP
@@ -89,10 +100,12 @@ var _settled_decision: Variant = null
 var _seq := 0
 var _frames_fps := 0.0
 var _frames_due_ms := 0
-var _frame_task := -1
-var _frame_result: Dictionary = {}
-var _frame_readback_pending := false
+var _frame_seq := 0
+var _frame_fifo: Array = []
 var _warned_sync_capture := false
+# The raw bytes of the last capture compared, in capture order, and the time of the last frame_idle line.
+var _frame_baseline := PackedByteArray()
+var _frame_idle_at_ms := 0
 var _ended_events := {}
 var _deck_position: Variant = null
 var _deck_still_frames := 0
@@ -119,8 +132,7 @@ func _ready() -> void:
 
 
 func _exit_tree() -> void:
-	if _frame_task != -1:
-		WorkerThreadPool.wait_for_task_completion(_frame_task)
+	_frame_reset()
 	if _client != null:
 		_client.disconnect_from_host()
 	if _server != null:
@@ -191,12 +203,14 @@ func _accept_client() -> void:
 	_client = _server.take_connection()
 	_inbox.clear()
 	_queue.clear()
+	_frame_reset()
 	_frames_fps = 0.0
 
 
 func _drop_client() -> void:
 	_client = null
 	_inbox.clear()
+	_frame_reset()
 	_frames_fps = 0.0
 
 
@@ -504,25 +518,21 @@ func _frames(id: int, params: Dictionary) -> Dictionary:
 	var raw_fps: Variant = params.get("fps", null)
 	if not _is_number_in_range(raw_fps, 0.0, FRAMES_MAX_FPS):
 		return _error(id, "bad_params", "fps must be a number from 0 to %d" % int(FRAMES_MAX_FPS))
+	_frame_reset()
 	_frames_fps = float(raw_fps)
 	_frames_due_ms = 0
 	return _ok(id, {})
 
 
-# Sends the frame of a finished encode, then starts the next capture when its interval is due. The capture is a GPU
-# readback of the root viewport that completes on the main thread; its PNG is encoded on a worker. At most one readback
-# and one encode are in flight. Time.get_ticks_msec ignores time_scale.
+
+# Sends the frames that are due, in capture order, then starts the next capture when its interval is due. A capture is a
+# GPU readback of the root viewport that completes on the main thread. Up to FRAME_READBACKS_MAX readbacks and
+# FRAME_ENCODES_MAX PNG encodes run at once, and captures always leave in the order they were taken.
 func _push_frame_if_due() -> void:
-	if _frame_task != -1:
-		if WorkerThreadPool.is_task_completed(_frame_task):
-			WorkerThreadPool.wait_for_task_completion(_frame_task)
-			_frame_task = -1
-			var finished := _frame_result
-			_frame_result = {}
-			if _client != null and _frames_fps > 0.0 and not finished.is_empty():
-				_send(finished)
+	if _client == null or _frames_fps <= 0.0:
 		return
-	if _frame_readback_pending or _client == null or _frames_fps <= 0.0:
+	_frame_advance()
+	if _frame_count("reading") >= FRAME_READBACKS_MAX or _frame_fifo.size() >= FRAME_FIFO_MAX:
 		return
 	var now := Time.get_ticks_msec()
 	if now < _frames_due_ms:
@@ -531,6 +541,39 @@ func _push_frame_if_due() -> void:
 	var unix_ms := int(Time.get_unix_time_from_system() * 1000.0)
 	if not _start_async_capture(unix_ms):
 		_start_sync_capture(unix_ms)
+
+
+# Moves the captures forward in capture order: timed-out readbacks are dropped, each arrived capture is compared with
+# the one before it, encodes start for changed captures while slots are free, and the captures at the front of the line
+# are sent once done (an unchanged one reports idle, subject to the idle interval).
+func _frame_advance() -> void:
+	_frame_time_out_readbacks()
+	_frame_collect_encodes()
+	for rec in _frame_fifo:
+		if rec["state"] == "reading":
+			break
+		if rec["state"] == "ready":
+			_frame_compare(rec)
+	var encoding := _frame_count("encoding")
+	for rec in _frame_fifo:
+		if encoding >= FRAME_ENCODES_MAX:
+			break
+		if rec["state"] == "queued":
+			_frame_start_encode(rec)
+			encoding += 1
+	while not _frame_fifo.is_empty():
+		var head: Dictionary = _frame_fifo[0]
+		if head["state"] == "dropped":
+			_frame_fifo.pop_front()
+		elif head["state"] == "unchanged":
+			_frame_fifo.pop_front()
+			_send_idle_if_due(int(head["unix_ms"]))
+		elif head["state"] == "done":
+			_frame_fifo.pop_front()
+			_send(head["result"])
+		else:
+			break
+
 
 
 # Starts an asynchronous readback of the root viewport. Returns false when the renderer has no RenderingDevice or the
@@ -557,27 +600,144 @@ func _start_async_capture(unix_ms: int) -> bool:
 		return _fall_back_to_sync_capture("viewport data format %d is not read by the bridge" % data_format)
 	var width: int = format.width
 	var height: int = format.height
-	_frame_readback_pending = true
-	rd.texture_get_data_async(tex_rid, 0, Callable(self, &"_on_frame_bytes").bind(unix_ms, width, height, image_format))
+	var rec := _new_capture(unix_ms)
+	rec["width"] = width
+	rec["height"] = height
+	rec["image_format"] = image_format
+	rd.texture_get_data_async(tex_rid, 0, Callable(self, &"_on_frame_bytes").bind(rec))
 	return true
 
 
-# Runs on the main thread when the readback completes. Builds the image and hands it to a worker for the PNG encode.
-func _on_frame_bytes(bytes: PackedByteArray, unix_ms: int, width: int, height: int, image_format: int) -> void:
-	_frame_readback_pending = false
-	if bytes.is_empty() or _client == null or _frames_fps <= 0.0 or _frame_task != -1:
+
+# Runs on the main thread when a readback completes. A readback that already timed out, or that returned no bytes, leaves
+# its capture dropped.
+func _on_frame_bytes(bytes: PackedByteArray, rec: Dictionary) -> void:
+	if rec["state"] != "reading":
 		return
-	var image: Image = Image.create_from_data(width, height, false, image_format, bytes)
+	if bytes.is_empty():
+		rec["state"] = "dropped"
+		return
+	rec["bytes"] = bytes
+	rec["state"] = "ready"
+
+
+# Numbers a new capture and puts it at the back of the line. Its readback or sync capture fills it in.
+func _new_capture(unix_ms: int) -> Dictionary:
+	_frame_seq += 1
+	var rec := {
+		"seq": _frame_seq,
+		"unix_ms": unix_ms,
+		"state": "reading",
+		"submit_ms": Time.get_ticks_msec(),
+		"bytes": PackedByteArray(),
+		"image": null,
+		"width": 0,
+		"height": 0,
+		"image_format": 0,
+		"task": -1,
+		"holder": null,
+		"result": {},
+	}
+	_frame_fifo.append(rec)
+	return rec
+
+
+func _frame_count(state: String) -> int:
+	var count := 0
+	for rec in _frame_fifo:
+		if rec["state"] == state:
+			count += 1
+	return count
+
+
+# A readback that has not completed within FRAME_READBACK_TIMEOUT_MS is dropped, which frees its slot and lets the
+# captures behind it go on.
+func _frame_time_out_readbacks() -> void:
+	var now := Time.get_ticks_msec()
+	for rec in _frame_fifo:
+		if rec["state"] == "reading" and now - int(rec["submit_ms"]) > FRAME_READBACK_TIMEOUT_MS:
+			rec["state"] = "dropped"
+
+
+# Takes the result of each encode that has finished. An encode that left no frame drops its capture.
+func _frame_collect_encodes() -> void:
+	for rec in _frame_fifo:
+		if rec["state"] != "encoding" or not WorkerThreadPool.is_task_completed(int(rec["task"])):
+			continue
+		WorkerThreadPool.wait_for_task_completion(int(rec["task"]))
+		var result: Variant = rec["holder"].get_meta(FRAME_RESULT_META, null)
+		if typeof(result) == TYPE_DICTIONARY:
+			rec["state"] = "done"
+			rec["result"] = result
+		else:
+			rec["state"] = "dropped"
+		rec["holder"] = null
+
+
+# Compares a capture with the capture before it. An unchanged capture is never encoded. A changed one becomes the new
+# baseline and an image queued for encoding.
+func _frame_compare(rec: Dictionary) -> void:
+	var bytes: PackedByteArray = rec["bytes"]
+	rec["bytes"] = PackedByteArray()
+	if bytes == _frame_baseline:
+		rec["state"] = "unchanged"
+		return
+	var image: Image = rec["image"]
+	if image == null:
+		image = Image.create_from_data(int(rec["width"]), int(rec["height"]), false, int(rec["image_format"]), bytes)
 	if image == null or image.is_empty():
+		rec["state"] = "dropped"
 		return
-	_frame_task = WorkerThreadPool.add_task(Callable(self, &"_encode_frame").bind(image, unix_ms))
+	_frame_baseline = bytes
+	rec["image"] = image
+	rec["state"] = "queued"
 
 
+# Starts the PNG encode of a queued capture on a worker. The worker writes into the holder; the main thread reads it only
+# after the task completes.
+func _frame_start_encode(rec: Dictionary) -> void:
+	var holder := RefCounted.new()
+	rec["holder"] = holder
+	rec["task"] = WorkerThreadPool.add_task(Callable(self, &"_encode_frame").bind(rec["image"], int(rec["unix_ms"]), holder))
+	rec["image"] = null
+	rec["state"] = "encoding"
+
+
+# Ends the pipeline: encodes in flight are waited for, readbacks still pending are dropped when they arrive, and the
+# baseline is cleared so the next capture is sent.
+func _frame_reset() -> void:
+	for rec in _frame_fifo:
+		if rec["state"] == "encoding":
+			WorkerThreadPool.wait_for_task_completion(int(rec["task"]))
+		if rec["state"] == "reading":
+			rec["state"] = "dropped"
+	_frame_fifo.clear()
+	_frame_baseline = PackedByteArray()
+
+
+
+# An unchanged capture is not encoded or sent. While the screen stays the same, a frame_idle line says so.
+func _send_idle_if_due(unix_ms: int) -> void:
+	if unix_ms - _frame_idle_at_ms < FRAME_IDLE_INTERVAL_MS:
+		return
+	_frame_idle_at_ms = unix_ms
+	_send({"event": FRAME_IDLE_EVENT, "t": unix_ms})
+
+
+
+# Captures the root viewport synchronously. Used only when the async readback is unavailable; the image is kept for encoding.
 func _start_sync_capture(unix_ms: int) -> void:
 	var image := _capture_image()
 	if image == null:
 		return
-	_frame_task = WorkerThreadPool.add_task(Callable(self, &"_encode_frame").bind(image, unix_ms))
+	var rec := _new_capture(unix_ms)
+	rec["bytes"] = image.get_data()
+	rec["image"] = image
+	rec["width"] = image.get_width()
+	rec["height"] = image.get_height()
+	rec["image_format"] = image.get_format()
+	rec["state"] = "ready"
+
 
 
 # The Image format for a RenderingDevice data format, or -1 when the bridge does not read that format.
@@ -610,19 +770,20 @@ func _capture_image() -> Image:
 	return image
 
 
-# Runs on a worker thread. Leaves the frame event in _frame_result, or {} when encoding fails.
-func _encode_frame(image: Image, unix_ms: int) -> void:
+
+# Runs on a worker thread. Leaves the frame event on the holder under FRAME_RESULT_META, or nothing when encoding fails.
+func _encode_frame(image: Image, unix_ms: int, holder: RefCounted) -> void:
 	var png: PackedByteArray = image.save_png_to_buffer()
 	if png.is_empty():
-		_frame_result = {}
 		return
-	_frame_result = {
+	holder.set_meta(FRAME_RESULT_META, {
 		"event": FRAME_EVENT,
 		"t": unix_ms,
 		"width": image.get_width(),
 		"height": image.get_height(),
 		"png": Marshalls.raw_to_base64(png),
-	}
+	})
+
 
 
 func _is_number_in_range(value: Variant, low: float, high: float) -> bool:

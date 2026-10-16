@@ -114,7 +114,7 @@ export const devCharmTextsResultSchema = z.object({ charms: z.array(devCharmText
 export type DevCharmTextsResult = z.infer<typeof devCharmTextsResultSchema>;
 
 // Frame stream (optional capability, docs/architecture.md section 5.2). Only the viewer asks for it; the agent never does.
-export const MAX_FRAMES_FPS = 30;
+export const MAX_FRAMES_FPS = 60;
 
 export const framesParamsSchema = z.object({
   fps: z.number().min(0).max(MAX_FRAMES_FPS),
@@ -134,5 +134,12 @@ export const frameEventSchema = z.object({
 });
 export type FrameEvent = z.infer<typeof frameEventSchema>;
 
-export const bridgeEventSchema = z.discriminatedUnion("event", [frameEventSchema]);
+// The screen is unchanged since the last frame: the bridge sends this at most once a second while frames are skipped.
+export const frameIdleEventSchema = z.object({
+  event: z.literal("frame_idle"),
+  t: z.number(),
+});
+export type FrameIdleEvent = z.infer<typeof frameIdleEventSchema>;
+
+export const bridgeEventSchema = z.discriminatedUnion("event", [frameEventSchema, frameIdleEventSchema]);
 export type BridgeEvent = z.infer<typeof bridgeEventSchema>;

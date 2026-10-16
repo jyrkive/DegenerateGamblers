@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeObservation } from "../agent/test-support.js";
-import type { ViewerEvent, ViewerEventBody } from "./events.js";
+import type { LiveViewerEvent, ViewerEvent, ViewerEventBody } from "./events.js";
 import { ViewerHub } from "./hub.js";
 import { DECISION_FRAME_MAX_AGE_MS, DEFAULT_DELTA_INTERVAL_MS, RunViewer, type RunEventStore } from "./run-viewer.js";
 
@@ -131,15 +131,15 @@ function streamed(seq: number, reasoning: string, content = "", kind: "move" | "
 }
 
 // The events the hub publishes to listeners, in order, from now on.
-function listen(hub: ViewerHub): ViewerEvent[] {
-  const seen: ViewerEvent[] = [];
+function listen(hub: ViewerHub): LiveViewerEvent[] {
+  const seen: LiveViewerEvent[] = [];
   hub.subscribeEvents((event) => {
     seen.push(event);
   });
   return seen;
 }
 
-function reasoningOf(events: ViewerEvent[]): (string | null)[] {
+function reasoningOf(events: LiveViewerEvent[]): (string | null)[] {
   return events.map((event) => (event.type === "reply_delta" ? event.reasoning : null));
 }
 

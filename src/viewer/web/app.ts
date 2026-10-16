@@ -1,4 +1,4 @@
-import type { ViewerEvent } from "../events.js";
+import type { LiveViewerEvent, ViewerEvent } from "../events.js";
 import {
   applyEvent,
   currentDecision,
@@ -9,6 +9,7 @@ import {
 } from "../feed.js";
 import { GAME_HEIGHT, GAME_WIDTH, gameScale, formatSeconds } from "../format.js";
 import { MultipartFrameParser, STREAM_BOUNDARY } from "../multipart.js";
+import { lastSignalAt, signalLost } from "../signal.js";
 import { cardElement } from "./cards.js";
 import { htmlElement, imageElement } from "./dom.js";
 import { renderDeckAndRelics, renderHeader, renderStrip, type HeaderRefs } from "./panels.js";
@@ -19,7 +20,6 @@ import { renderDeckAndRelics, renderHeader, renderStrip, type HeaderRefs } from 
 type Mode = "live" | "replay";
 
 // The game view says "No signal" when no frame has come for this long.
-const SIGNAL_AFTER_MS = 3000;
 const TICK_MS = 500;
 // After the frame stream ends or fails, the page reconnects after this long.
 const RECONNECT_MS = 1000;
@@ -78,7 +78,10 @@ async function start(): Promise<void> {
   source.onmessage = (message: MessageEvent<string>) => {
     const viewerEvent = parseEvent(message.data);
     if (viewerEvent !== null) {
-      apply(viewerEvent);
+      lastFrameAt = lastSignalAt(lastFrameAt, viewerEvent, Date.now());
+      if (viewerEvent.type !== "frame_idle") {
+        apply(viewerEvent);
+      }
     }
   };
   gameEl.addEventListener("load", () => {
@@ -135,7 +138,7 @@ async function fetchMode(): Promise<Mode> {
   return "live";
 }
 
-function parseEvent(data: string): ViewerEvent | null {
+function parseEvent(data: string): LiveViewerEvent | null {
   let value: unknown;
   try {
     value = JSON.parse(data);
@@ -145,7 +148,7 @@ function parseEvent(data: string): ViewerEvent | null {
   if (typeof value !== "object" || value === null || !("type" in value) || !("t" in value)) {
     return null;
   }
-  return value as ViewerEvent;
+  return value as LiveViewerEvent;
 }
 
 function apply(viewerEvent: ViewerEvent): void {
@@ -356,8 +359,7 @@ function updateSignal(now: number): void {
   if (mode !== "live") {
     return;
   }
-  const since = lastFrameAt === 0 ? startedAt : lastFrameAt;
-  if (now - since > SIGNAL_AFTER_MS) {
+  if (signalLost(now, lastFrameAt, startedAt)) {
     gameEl.hidden = true;
     signalEl.hidden = false;
     signalEl.textContent = "No signal";

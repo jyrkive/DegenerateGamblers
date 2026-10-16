@@ -7,7 +7,7 @@ import { launchGame, type GameLaunch, type LaunchOptions } from "../launcher/ind
 import type { Observation } from "../protocol/observation.js";
 import { runAgent } from "../agent/run.js";
 import { noopViewerSink } from "../viewer/events.js";
-import { ViewerHub } from "../viewer/hub.js";
+import { ViewerHub, forwardGameEvent } from "../viewer/hub.js";
 import { hubSink, ManualSession } from "../viewer/manual.js";
 import { startViewerServer, type ViewerServer } from "../viewer/server.js";
 import { runView } from "../viewer/view.js";
@@ -114,7 +114,7 @@ async function runLaunch(options: LaunchOptions, viewer: LaunchViewerOptions): P
     server === null
       ? () => undefined
       : game.client.onEvent((event) => {
-          hub.publishFrame(Buffer.from(event.png, "base64"));
+          forwardGameEvent(hub, event);
         });
   if (server !== null && fps > 0) {
     await requestFrames(game, fps);

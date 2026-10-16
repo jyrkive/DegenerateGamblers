@@ -326,6 +326,25 @@ describe("BridgeClient dev methods", () => {
     }
   });
 
+  it("delivers frame_idle events to listeners", async () => {
+    const idle = { event: "frame_idle", t: 1_700_000_001_000 };
+    const bridge = await startFakeBridge((socket, request) => {
+      socket.write(JSON.stringify(idle) + "\n" + encodeResponse(request.id, {}));
+    });
+    const client = await BridgeClient.connect(bridge.port);
+    const received: unknown[] = [];
+    const stop = client.onEvent((event) => {
+      received.push(event);
+    });
+    try {
+      await client.frames({ fps: 5 });
+      expect(received).toEqual([idle]);
+    } finally {
+      stop();
+      await client.close();
+    }
+  });
+
   it("sends the frames params and resolves on the empty result", async () => {
     const bridge = await startFakeBridge((socket, request) => {
       socket.write(encodeResponse(request.id, {}));

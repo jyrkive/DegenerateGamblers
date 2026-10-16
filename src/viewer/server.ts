@@ -2,7 +2,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { OutgoingHttpHeaders } from "node:http";
-import type { ViewerEvent } from "./events.js";
+import type { LiveViewerEvent } from "./events.js";
 import type { ViewerHub } from "./hub.js";
 import { STREAM_BOUNDARY } from "./multipart.js";
 import { assetRelativePath, contentTypeOf } from "./static.js";
@@ -63,7 +63,7 @@ export function framePart(png: Uint8Array): Buffer {
 }
 
 // One Server-Sent Events message carrying an event as JSON on a single data line.
-export function sseData(event: ViewerEvent): string {
+export function sseData(event: LiveViewerEvent): string {
   return `data: ${JSON.stringify(event)}\n\n`;
 }
 

@@ -6,8 +6,8 @@ import { DEFAULT_LAUNCH_CONFIG, launchGame, type GameLaunch } from "../launcher/
 import { OpenRouterClient } from "../openrouter/client.js";
 import { StubModel, type StubKind } from "../openrouter/stub.js";
 import type { ChatModel } from "../openrouter/types.js";
-import { RunViewer, type LatestFrame } from "../viewer/run-viewer.js";
-import { ViewerHub } from "../viewer/hub.js";
+import { RunViewer } from "../viewer/run-viewer.js";
+import { ViewerHub, forwardGameEvent } from "../viewer/hub.js";
 import { startViewerServer, type ViewerServer } from "../viewer/server.js";
 import type { ViewerEventBody } from "../viewer/events.js";
 import { RunArtifacts, readGitCommit, readPromptFiles, type PromptFileHash } from "./artifacts.js";
@@ -155,13 +155,12 @@ async function runOnce(
   );
   console.log(`artifacts: ${artifacts.dir}`);
 
-  // The newest game frame, for the decision frames. Frames reach the viewer only when it is enabled.
-  const latest: { frame: LatestFrame | null } = { frame: null };
+  // The decision frames take the latest game frame from the hub. Frames reach the viewer only when it is enabled.
   const sink = new RunViewer({
     hub,
     store: artifacts,
     saveDecisionFrames: config.viewer.enabled && config.viewer.saveDecisionFrames,
-    latestFrame: () => latest.frame,
+    latestFrame: () => hub.currentFrame(),
     log: (line: string) => {
       console.log(line);
     },
@@ -199,9 +198,7 @@ async function runOnce(
   onGame(game);
   const framesOn = config.viewer.enabled && config.viewer.fps > 0;
   const stopFrames = game.client.onEvent((event) => {
-    const png = Buffer.from(event.png, "base64");
-    latest.frame = { png, receivedAt: Date.now() };
-    hub.publishFrame(png);
+    forwardGameEvent(hub, event);
   });
   try {
     console.log(`game process ${String(game.child.pid)} started, log: ${game.logPath}`);

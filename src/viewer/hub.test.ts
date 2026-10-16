@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { ViewerEvent } from "./events.js";
-import { ViewerHub, type ReplyDeltaViewerEvent } from "./hub.js";
+import type { LiveViewerEvent, ViewerEvent } from "./events.js";
+import { ViewerHub, forwardGameEvent, type ReplyDeltaViewerEvent } from "./hub.js";
 
 function delta(overrides: Partial<ReplyDeltaViewerEvent> = {}): ReplyDeltaViewerEvent {
   return {
@@ -21,7 +21,7 @@ const notice: ViewerEvent = { type: "notice", seq: 1, text: "a note", t: 1 };
 describe("ViewerHub streamed text", () => {
   it("sends a transient delta to listeners without recording it as an event", () => {
     const hub = new ViewerHub("live");
-    const seen: ViewerEvent[] = [];
+    const seen: LiveViewerEvent[] = [];
     hub.subscribeEvents((event) => {
       seen.push(event);
     });
@@ -87,7 +87,7 @@ describe("ViewerHub streamed text", () => {
 describe("ViewerHub without a run folder", () => {
   it("publishes events and frames to their listeners, with no run directory", () => {
     const hub = new ViewerHub("live");
-    const events: ViewerEvent[] = [];
+    const events: LiveViewerEvent[] = [];
     const frames: Buffer[] = [];
     hub.subscribeEvents((event) => {
       events.push(event);
@@ -102,5 +102,42 @@ describe("ViewerHub without a run folder", () => {
     expect(events).toEqual([notice]);
     expect(hub.latestFrame()).toEqual(Buffer.from([1, 2]));
     expect(frames).toHaveLength(1);
+  });
+});
+
+describe("ViewerHub frame idle", () => {
+  it("sends frame_idle to the event listeners without recording it", () => {
+    const hub = new ViewerHub("live");
+    const seen: LiveViewerEvent[] = [];
+    hub.subscribeEvents((event) => {
+      seen.push(event);
+    });
+    hub.publishIdle(4000);
+    expect(seen).toEqual([{ type: "frame_idle", t: 4000 }]);
+    expect(hub.snapshot()).toEqual([]);
+  });
+
+  it("keeps the latest frame current: a frame_idle moves its receive time on", () => {
+    const hub = new ViewerHub("live");
+    const png = Buffer.from("png");
+    expect(hub.currentFrame()).toBeNull();
+    hub.publishFrame(png, 1000);
+    expect(hub.currentFrame()).toEqual({ png, receivedAt: 1000 });
+    hub.publishIdle(2500);
+    expect(hub.currentFrame()).toEqual({ png, receivedAt: 2500 });
+    expect(hub.latestFrame()).toBe(png);
+  });
+
+  it("forwards a bridge frame as the latest frame and an idle line as frame_idle", () => {
+    const hub = new ViewerHub("live");
+    const seen: LiveViewerEvent[] = [];
+    hub.subscribeEvents((event) => {
+      seen.push(event);
+    });
+    forwardGameEvent(hub, { event: "frame", t: 1, width: 2, height: 2, png: "iVBORw==" }, 3000);
+    forwardGameEvent(hub, { event: "frame_idle", t: 2 }, 4000);
+    expect(hub.latestFrame()).toEqual(Buffer.from("iVBORw==", "base64"));
+    expect(hub.currentFrame()?.receivedAt).toBe(4000);
+    expect(seen).toEqual([{ type: "frame_idle", t: 4000 }]);
   });
 });

@@ -8,7 +8,7 @@ export const viewerConfigSchema = z
   .object({
     enabled: z.boolean(),
     port: z.number().int().min(1).max(65535),
-    fps: z.number().int().min(0).max(30),
+    fps: z.number().int().min(0).max(60),
     saveDecisionFrames: z.boolean(),
   })
   .strict();

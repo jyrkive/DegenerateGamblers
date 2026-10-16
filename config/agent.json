@@ -33,7 +33,7 @@
   "viewer": {
     "enabled": true,
     "port": 47800,
-    "fps": 5,
+    "fps": 60,
     "saveDecisionFrames": true
   }
 }

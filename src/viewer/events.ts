@@ -142,6 +142,15 @@ export type ViewerEventBody =
 // An event as it is stored and served: `t` is unix milliseconds.
 export type ViewerEvent = ViewerEventBody & { t: number };
 
+// The screen is unchanged since the last game frame (the bridge's frame_idle line). Live only, like reply_delta: it goes
+// to the page and is never written to events.jsonl, so it is not a ViewerEvent.
+export interface FrameIdleEvent {
+  type: "frame_idle";
+  t: number;
+}
+
+export type LiveViewerEvent = ViewerEvent | FrameIdleEvent;
+
 // Receives the loop's events. The default does nothing, so the loop runs the same without a viewer.
 export interface ViewerSink {
   emit(event: ViewerEventBody): void;
