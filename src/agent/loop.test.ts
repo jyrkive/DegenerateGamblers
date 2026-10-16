@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { ChatMessage, ChatModel, ChatRequest, ChatResult } from "../openrouter/types.js";
 import type { ActResult, Observation } from "../protocol/index.js";
 import type { AgentConfig } from "./config.js";
+import { buildMoveSchema } from "./prompt.js";
 import { estimatePromptTokens, promptTokensOf, runAgentRun, STALL_WAIT_MS, type RunSummary } from "./loop.js";
 import {
   FakeBridge,
@@ -211,14 +212,45 @@ describe("runAgentRun: invalid answers", () => {
     expect(out.recorder.turns[0]?.parseError).toBe("the answer contained no JSON object.");
   });
 
-  it("treats an empty answer as invalid", async () => {
+  it("retries an empty answer with the identical request and adds nothing to the history", async () => {
     const out = await run({
       waits: [makeObservation(1, ["a"])],
-      replies: [reply(""), reply(ANSWER_A)],
+      replies: [reply(""), reply("  "), reply(ANSWER_A)],
       acts: [actOk(terminal(2, "run_won"))],
     });
     expect(out.summary.outcome).toBe("won");
-    expect(messagesAt(out.model, 1).at(-1)?.content).toContain("Your answer was invalid: the answer was empty.");
+    expect(out.summary.reAsks).toBe(2);
+    expect(out.summary.requests).toBe(3);
+    expect(messagesAt(out.model, 1)).toEqual(messagesAt(out.model, 0));
+    expect(messagesAt(out.model, 2)).toEqual(messagesAt(out.model, 0));
+    expect(messagesAt(out.model, 2).some((message) => message.role === "assistant")).toBe(false);
+    expect(out.recorder.turns.map((turn) => [turn.attempt, turn.parseError, turn.chosenActionId])).toEqual([
+      [1, "the answer was empty.", null],
+      [2, "the answer was empty.", null],
+      [3, null, "a"],
+    ]);
+  });
+
+  it("counts an empty answer and a bad answer against the same retry budget", async () => {
+    const out = await run({
+      config: { maxInvalidRetries: 1 },
+      waits: [makeObservation(1, ["a"])],
+      replies: [reply(""), reply("not json")],
+    });
+    expect(out.summary.outcome).toBe("agent_error");
+    expect(out.summary.message).toBe("no valid answer after 2 requests: the answer contained no JSON object.");
+    expect(out.bridge.acts).toEqual([]);
+  });
+
+  it("stops with agent_error when empty answers run out", async () => {
+    const out = await run({
+      config: { maxInvalidRetries: 1 },
+      waits: [makeObservation(1, ["a"])],
+      replies: [reply(""), reply(null)],
+    });
+    expect(out.summary.outcome).toBe("agent_error");
+    expect(out.summary.message).toBe("no valid answer after 2 requests: the answer was empty.");
+    expect(out.summary.requests).toBe(2);
   });
 
   it("stops with agent_error when the re-asks run out and never picks an action", async () => {
@@ -237,6 +269,7 @@ describe("runAgentRun: invalid answers", () => {
     expect(out.summary.outcome).toBe("agent_error");
     expect(out.summary.message).toBe("model request failed: boom");
     expect(out.recorder.turns[0]?.modelError).toBe("model request failed: boom");
+    expect(out.recorder.turns[0]).toMatchObject({ provider: null, generationId: null });
   });
 
   it("stops as interrupted when aborted during a model request", async () => {
@@ -258,6 +291,160 @@ describe("runAgentRun: invalid answers", () => {
     const out = await run({ waits: [makeObservation(1, ["a"])], replies: [], signal: controller.signal });
     expect(out.summary.outcome).toBe("interrupted");
     expect(out.model.requests).toHaveLength(0);
+  });
+});
+
+describe("runAgentRun: structured output", () => {
+  it("sends no response schema on move requests when structuredOutput is false", async () => {
+    const out = await run({
+      config: { structuredOutput: false },
+      waits: [makeObservation(1, ["a"])],
+      replies: [reply(ANSWER_A)],
+      acts: [actOk(terminal(2, "run_won"))],
+    });
+    expect(out.summary.outcome).toBe("won");
+    expect(requestAt(out.model, 0).responseSchema).toBeNull();
+  });
+
+  it("sends the move schema on move requests when structuredOutput is true", async () => {
+    const out = await run({
+      config: { structuredOutput: true },
+      waits: [makeObservation(1, ["a", "b"])],
+      replies: [reply(ANSWER_A)],
+      acts: [actOk(terminal(2, "run_won"))],
+    });
+    expect(out.summary.outcome).toBe("won");
+    expect(requestAt(out.model, 0).responseSchema).toEqual(buildMoveSchema(["a", "b"]));
+  });
+
+  it("auto: an empty answer to a schema request is resent without the schema, history unchanged", async () => {
+    const out = await run({
+      config: { structuredOutput: "auto", maxInvalidRetries: 0 },
+      waits: [makeObservation(1, ["a"])],
+      replies: [{ ...reply(""), provider: "Io Net" }, reply(ANSWER_A)],
+      acts: [actOk(terminal(2, "run_won"))],
+    });
+    expect(out.summary.outcome).toBe("won");
+    expect(out.summary.reAsks).toBe(0);
+    expect(requestAt(out.model, 0).responseSchema).not.toBeNull();
+    expect(requestAt(out.model, 1).responseSchema).toBeNull();
+    expect(messagesAt(out.model, 1)).toEqual(messagesAt(out.model, 0));
+    expect(out.recorder.turns.map((turn) => [turn.structuredOutput, turn.parseError])).toEqual([
+      [true, "the answer was empty."],
+      [false, null],
+    ]);
+    expect(out.logs.filter((line) => line.startsWith("structured output"))).toEqual([
+      "structured output switched off: empty answer with schema (provider Io Net)",
+    ]);
+  });
+
+  it("auto: the switch resend does not consume the retry budget", async () => {
+    const out = await run({
+      config: { structuredOutput: "auto", maxInvalidRetries: 0 },
+      waits: [makeObservation(1, ["a"])],
+      replies: [reply(""), reply(ANSWER_A)],
+      acts: [actOk(terminal(2, "run_won"))],
+    });
+    expect(out.summary.outcome).toBe("won");
+    expect(out.summary.requests).toBe(2);
+  });
+
+  it("auto: empty answers without the schema count against the retry budget", async () => {
+    const out = await run({
+      config: { structuredOutput: "auto", maxInvalidRetries: 0 },
+      waits: [makeObservation(1, ["a"])],
+      replies: [reply(""), reply("")],
+    });
+    expect(out.summary.outcome).toBe("agent_error");
+    expect(out.summary.message).toBe("no valid answer after 2 requests: the answer was empty.");
+    expect(out.summary.requests).toBe(2);
+    expect(requestAt(out.model, 1).responseSchema).toBeNull();
+  });
+
+  it("auto: later decisions in the same run send no schema", async () => {
+    const out = await run({
+      config: { structuredOutput: "auto" },
+      waits: [makeObservation(1, ["a"])],
+      replies: [reply(""), reply(ANSWER_A), reply(ANSWER_A)],
+      acts: [actOk(makeObservation(2, ["a"])), actOk(terminal(3, "run_won"))],
+    });
+    expect(out.summary.outcome).toBe("won");
+    expect(out.model.requests.map((request) => request.responseSchema === null)).toEqual([false, true, true]);
+    expect(out.recorder.turns.map((turn) => turn.structuredOutput)).toEqual([true, false, false]);
+  });
+
+  it("auto: the schema is sent again after a summary reset", async () => {
+    const out = await run({
+      config: { structuredOutput: "auto", summarizeAtTokens: 100, summaryMaxOutputTokens: 777 },
+      waits: [makeObservation(1, ["a", "b"])],
+      replies: [
+        reply("", 0, 150),
+        reply(ANSWER_A, 0, 10),
+        reply("A SUMMARY", 0, 9000),
+        reply(ANSWER_A, 0, 10),
+      ],
+      acts: [actOk(makeObservation(2, ["a", "b"])), actOk(terminal(3, "run_won"))],
+    });
+    expect(out.summary.outcome).toBe("won");
+    expect(out.recorder.turns.map((turn) => [turn.kind, turn.structuredOutput])).toEqual([
+      ["move", true],
+      ["move", false],
+      ["summary", false],
+      ["move", true],
+    ]);
+    expect(requestAt(out.model, 3).responseSchema).toEqual(buildMoveSchema(["a", "b"]));
+    expect(out.logs).toContain("structured output re-enabled after summary");
+  });
+
+  it("true: the schema is sent on every move request, empty answers included", async () => {
+    const out = await run({
+      config: { structuredOutput: true, maxInvalidRetries: 1 },
+      waits: [makeObservation(1, ["a"])],
+      replies: [reply(""), reply(ANSWER_A)],
+      acts: [actOk(terminal(2, "run_won"))],
+    });
+    expect(out.summary.outcome).toBe("won");
+    expect(out.summary.reAsks).toBe(1);
+    expect(out.model.requests.map((request) => request.responseSchema !== null)).toEqual([true, true]);
+    expect(out.logs.some((line) => line.startsWith("structured output"))).toBe(false);
+  });
+
+  it("false: no schema is sent, and an empty answer is retried as usual", async () => {
+    const out = await run({
+      config: { structuredOutput: false, maxInvalidRetries: 1 },
+      waits: [makeObservation(1, ["a"])],
+      replies: [reply(""), reply(ANSWER_A)],
+      acts: [actOk(terminal(2, "run_won"))],
+    });
+    expect(out.summary.outcome).toBe("won");
+    expect(out.model.requests.map((request) => request.responseSchema)).toEqual([null, null]);
+    expect(out.recorder.turns.map((turn) => turn.structuredOutput)).toEqual([false, false]);
+  });
+});
+
+describe("runAgentRun: provenance", () => {
+  it("records the serving provider and generation id of each answered turn", async () => {
+    const out = await run({
+      waits: [makeObservation(1, ["a"])],
+      replies: [
+        { ...reply(ANSWER_A), provider: "Io Net", generationId: "gen-1" },
+        { ...reply(ANSWER_A), provider: null, generationId: null },
+      ],
+      acts: [actOk(makeObservation(2, ["a"])), actOk(terminal(3, "run_won"))],
+    });
+    expect(out.recorder.turns.map((turn) => [turn.provider, turn.generationId])).toEqual([
+      ["Io Net", "gen-1"],
+      [null, null],
+    ]);
+  });
+
+  it("records the provider of an empty answer that is retried", async () => {
+    const out = await run({
+      waits: [makeObservation(1, ["a"])],
+      replies: [{ ...reply(""), provider: "Io Net", generationId: "gen-0" }, reply(ANSWER_A)],
+      acts: [actOk(terminal(2, "run_won"))],
+    });
+    expect(out.recorder.turns[0]).toMatchObject({ provider: "Io Net", generationId: "gen-0", chosenActionId: null });
   });
 });
 

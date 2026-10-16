@@ -59,12 +59,17 @@ export interface TurnRecord {
   attempt: number;
   model: string;
   historyLength: number;
+  // Whether this request sent the per-decision response schema.
+  structuredOutput: boolean;
   appended: ChatMessage[];
   content: string | null;
   reasoning: string | null;
   finishReason: string | null;
   usage: TurnUsage | null;
   latencyMs: number | null;
+  // The serving provider and the generation id from the response; null when absent or when no reply came back.
+  provider: string | null;
+  generationId: string | null;
   chosenActionId: string | null;
   parseError: string | null;
   modelError: string | null;
@@ -153,6 +158,7 @@ interface RequestBase {
   attempt: number;
   model: string;
   historyLength: number;
+  structuredOutput: boolean;
   appended: ChatMessage[];
 }
 
@@ -175,6 +181,9 @@ class AgentRun {
   private pendingResult: string | null = null;
   // Set once a reply reports prompt tokens at or above summarizeAtTokens. The summary runs before the next move.
   private summarizeDue = false;
+  // In "auto" mode, whether move requests send the schema. An empty answer to a schema request turns it off until
+  // the next summary reset.
+  private schemaEnabled = true;
   private decisions = 0;
   private reAsks = 0;
   private rejections = 0;
@@ -255,7 +264,6 @@ class AgentRun {
       return opened;
     }
     let appended = opened.value;
-    const schema = buildMoveSchema(legalIds);
     let invalidAnswers = 0;
 
     for (let attempt = 1; ; attempt += 1) {
@@ -263,6 +271,7 @@ class AgentRun {
         return { ok: false, stop: { outcome: "interrupted", message: "interrupted" } };
       }
       const messages = [...this.history];
+      const sendsSchema = this.sendsSchema();
       const request: ChatRequest = {
         model: config.model,
         messages,
@@ -270,7 +279,7 @@ class AgentRun {
         maxOutputTokens: config.maxOutputTokens,
         temperature: config.temperature,
         providerRouting: config.providerRouting,
-        responseSchema: schema,
+        responseSchema: sendsSchema ? buildMoveSchema(legalIds) : null,
       };
       const base: RequestBase = {
         kind: "move",
@@ -279,6 +288,7 @@ class AgentRun {
         attempt,
         model: config.model,
         historyLength: messages.length,
+        structuredOutput: sendsSchema,
         appended: [appended],
       };
 
@@ -287,11 +297,43 @@ class AgentRun {
         return called;
       }
       const reply: Reply = { base, result: called.value };
-      this.history.push(assistantMessage(reply.result, config.includeReasoningInHistory));
       if (promptTokensOf(reply.result, messages) >= config.summarizeAtTokens) {
         this.summarizeDue = true;
       }
 
+      // An empty answer is retried with the identical request: nothing is added to the history, so the model sees
+      // the same conversation again.
+      if (isEmptyAnswer(reply.result.content)) {
+        const emptyError = "the answer was empty.";
+        await this.deps.artifacts.appendTurn(answeredTurn(reply, null, emptyError, NOT_ATTEMPTED));
+        if (this.overBudget()) {
+          return { ok: false, stop: this.budgetStop() };
+        }
+        // In auto mode the first empty answer to a schema request switches the schema off. The resend is free: it
+        // does not count toward maxInvalidRetries.
+        if (sendsSchema && config.structuredOutput === "auto") {
+          this.schemaEnabled = false;
+          this.deps.log(
+            `structured output switched off: empty answer with schema (provider ${reply.result.provider ?? "not reported"})`,
+          );
+          continue;
+        }
+        invalidAnswers += 1;
+        if (invalidAnswers > config.maxInvalidRetries) {
+          return {
+            ok: false,
+            stop: {
+              outcome: "agent_error",
+              message: `no valid answer after ${String(attempt)} requests: ${emptyError}`,
+            },
+          };
+        }
+        this.reAsks += 1;
+        this.deps.log(`retrying decision #${String(observation.seq)} with the same request: ${emptyError}`);
+        continue;
+      }
+
+      this.history.push(assistantMessage(reply.result, config.includeReasoningInHistory));
       const parsed = parseAnswer(reply.result.content, legalIds);
       if (this.overBudget()) {
         await this.deps.artifacts.appendTurn(answeredTurn(reply, parsed.ok ? parsed.actionId : null, parseErrorOf(parsed), NOT_ATTEMPTED));
@@ -338,6 +380,13 @@ class AgentRun {
     }
   }
 
+  // Whether a move request sends the response schema: always in mode true, never in mode false, and in auto mode
+  // until an empty answer has switched it off.
+  private sendsSchema(): boolean {
+    const mode = this.deps.config.structuredOutput;
+    return mode === true || (mode === "auto" && this.schemaEnabled);
+  }
+
   // Opens the next move in the history with the pending result and the observation. When a summary is due, the
   // history is replaced first, and the same message opens the new history.
   private async openMove(observation: Observation): Promise<Step<ChatMessage>> {
@@ -358,6 +407,10 @@ class AgentRun {
     this.deps.log(
       `summary ${String(this.summaries)} written; the history was replaced before decision #${String(observation.seq)}`,
     );
+    if (!this.schemaEnabled) {
+      this.schemaEnabled = true;
+      this.deps.log("structured output re-enabled after summary");
+    }
     return { ok: true, value: reset };
   }
 
@@ -387,6 +440,7 @@ class AgentRun {
         attempt,
         model: config.model,
         historyLength: messages.length,
+        structuredOutput: false,
         appended: [prompt],
       };
       const called = await this.callModel(request, base);
@@ -584,6 +638,10 @@ function assistantMessage(result: ChatResult, includeReasoning: boolean): ChatMe
   return message;
 }
 
+function isEmptyAnswer(content: string | null): boolean {
+  return content === null || content.trim() === "";
+}
+
 function parseErrorOf(parsed: { ok: true } | { ok: false; error: string }): string | null {
   return parsed.ok ? null : parsed.error;
 }
@@ -597,6 +655,8 @@ function answeredTurn(reply: Reply, chosenActionId: string | null, parseError: s
     finishReason: result.finishReason,
     usage: toTurnUsage(result),
     latencyMs: result.latencyMs,
+    provider: result.provider,
+    generationId: result.generationId,
     chosenActionId,
     parseError,
     modelError: null,
@@ -612,6 +672,8 @@ function failedTurn(base: RequestBase, modelError: string): TurnRecord {
     finishReason: null,
     usage: null,
     latencyMs: null,
+    provider: null,
+    generationId: null,
     chosenActionId: null,
     parseError: null,
     modelError,

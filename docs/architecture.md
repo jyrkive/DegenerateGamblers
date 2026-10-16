@@ -176,7 +176,22 @@ interface LegalAction { id: string; label: string }
 | land_card_choice | `land:<i>` (index into the choosable cards in display order; split-mode history cards that are no longer wired to the handler are not offered) |
 | run_lost / run_won | `main_menu`, `try_again` |
 
-**Phases with extra data.** `encounter_choice`, `event_choice`, `reward`, `room_choice`, `event`, `deck_selection` and `land_card_choice` carry the offered options in `decision.options: OptionView[]`. An option is a `CardView`, a room `{ id, name, type }`, or a text choice `{ name, text }`.
+**Phases with extra data.** `encounter_choice`, `event_choice`, `reward`, `room_choice`, `event`, `deck_selection` and `land_card_choice` carry the offered options in `decision.options: OptionView[]`. An option is a `CardView`, a room `{ id, name, type }`, or a text choice `{ name, text }`. In `encounter_choice` and `event_choice`, each card option also carries `source: OptionSource | null`. The label gets a matching suffix: `Choose Ace of Hearts (foe's play pile)`, `Choose Dis-Card (this card, your play pile)`.
+
+```ts
+// Where the picked card is. The picker shows copies in a fan, and each copy flies out of its source's spot on the
+// table, so a human can tell whose card it is. All piles involved are public or viewable (Notes/observation-and-actions.md 2b.10).
+interface OptionSource {
+  owner: "player" | "opponent";
+  zone: "playPile" | "discardPile" | "hand" | "drawPile" | "burnPile" | "deck"; // SideState field names; "deck" = run deck (event_choice)
+  isOrigin: boolean;            // the card whose effect opened this picker (e.g. Dis-Card offering itself)
+}
+```
+
+- `source` is null when the option is not an existing card: created-from-id options, action pickers such as Rules Card or Scratchcard, or a source card found in none of the piles.
+- The bridge resolves `controller.choices[position]`, where `position` is the display card's bound index, by identity (`Array.has`) on both sides' `play_pile`, `discard_pile`, `sleeve_pile`, `draw_pile` and `burn_pile`. It never calls Card methods on the source, because draw- and burn-pile cards are off-tree.
+- In `event_choice`, card sources are `{ owner: "player", zone: "deck" }`.
+- No index within the zone is exposed, because pile order is hidden in the in-game viewers.
 
 **State types:**
 
@@ -343,6 +358,7 @@ User decisions (2026-10-16): the model is Xiaomi MiMo V2.6 Flash (`xiaomi/mimo-v
   | `summarizeAtTokens` | `262144` | once a response reports `usage.prompt_tokens` at or above this, the history is summarized before the next move (a quarter of the 1M context) |
   | `summaryMaxOutputTokens` | `16384` | `max_tokens` for a summary request |
   | `summaryPromptFile` | `"prompts/summarize.md"` | the instruction sent to ask for a summary |
+  | `structuredOutput` | `"auto"` | `true`, `false` or `"auto"`. With `true`, move requests always send the per-decision `response_format` JSON schema; with `false`, never. `"auto"` (user decision, 2026-10-16) sends it until a schema request comes back empty, then switches it off and resends that request without the schema. It stays off until the next summary reset, and the first move after each reset tries the schema again. Reason: the Io Net provider returns empty content for every schema request (found 2026-10-16), and parsing doesn't need the schema |
   | `includeReasoningInHistory` | `false` | when true, each assistant message in the history also carries the `reasoning` text the model returned |
   | `maxInvalidRetries` | `3` | re-asks per decision after an unparseable answer or an id that is not offered |
   | `maxConsecutiveRejections` | `5` | consecutive `action_rejected`/`illegal_action` results before the run stops |
@@ -371,17 +387,19 @@ User decisions (2026-10-16): the model is Xiaomi MiMo V2.6 Flash (`xiaomi/mimo-v
   - The history is then replaced by: `system` (unchanged); then one `user` message holding `## Summary of the run so far`, the summary text, and the pending `## Result` / `## Observation` section that would have been sent next.
   - Each later summary therefore folds in the earlier ones.
   - When the provider reports no `prompt_tokens` (e.g. the stub), the loop estimates it as the total characters of the history divided by 4.
-- **Answer format:** `response_format: { type: "json_schema", json_schema: { name: "move", strict: true, schema } }`. The schema is built per decision: `{ actionId: enum of the offered ids }`, required, no extra properties. Parsing doesn't depend on the provider honouring the schema: the client takes `message.content`, strips a code fence if present, `JSON.parse`s the first balanced JSON object and validates it with zod.
+- **Answer format:** the answer is a JSON object `{ actionId }`, as the prompt instructs. When the schema is on (`structuredOutput` true, or `"auto"` and not switched off), the request also carries `response_format: { type: "json_schema", json_schema: { name: "move", strict: true, schema } }`. That schema is built per decision: `{ actionId: enum of the offered ids }`, required, no extra properties. Parsing doesn't depend on the provider honouring the schema: the client takes `message.content`, strips a code fence if present, `JSON.parse`s the first balanced JSON object and validates it with zod.
 - **Invalid answers:**
-  - A parse failure, an empty `content` (e.g. `finish_reason: "length"`) or an `actionId` not in `decision.actions` triggers a re-ask.
-  - The re-ask appends the assistant's bad content (or `""`) and a `user` message: `Your answer was invalid: <error>. Valid ids: <ids>. Answer again with one JSON object.` Both stay in the history.
+  - An empty `content` (null or whitespace only) is retried by resending the identical request. Nothing is added to the history, so the history never holds empty assistant messages.
+  - A parse failure or an `actionId` not in `decision.actions` triggers a re-ask. The re-ask appends the assistant's bad content and a `user` message: `Your answer was invalid: <error>. Valid ids: <ids>. Answer again with one JSON object.` Both stay in the history.
+  - Both kinds count toward `maxInvalidRetries` for the decision. In `"auto"` mode, the first empty answer to a schema request switches the schema off. The resend without it doesn't count toward `maxInvalidRetries`.
+  - Every turn record carries `structuredOutput: boolean`, saying whether that request sent the schema. The loop logs a line whenever auto mode switches the schema off or back on.
   - After `maxInvalidRetries` failed re-asks the run stops with outcome `agent_error`. The harness never picks an action on the agent's behalf.
 - **Acting:** the loop calls `act(actionId)`. `illegal_action` (e.g. the decision changed during model latency in a real-time event) and `action_rejected` are reported in the next `## Result` with their text. Then the loop calls `wait()` for a fresh settled observation and asks again. Real time is never frozen while the model thinks (§4.1).
 - **Observation source:** only `wait()` and `act()` results. `observe({debug:true})` is called only when a run stops abnormally (bridge timeout, unknown phase, a stall). Its dump goes to the run artifacts and is never shown to the agent. Dev methods are never enabled (§3).
 - **Run start and end:** launch the game (fresh profile if configured), `configure`, then play from the title screen. The agent chooses `new_game`, the deck, everything. A run ends at phase `run_won` or `run_lost` (outcome `won` or `lost`), and the agent is not asked to choose `try_again`/`main_menu`. Other outcomes are `max_decisions`, `budget`, `agent_error`, `rejections`, `bridge_error` and `interrupted` (Ctrl+C: finish the current write, dispose the game, exit 130). `--runs <n>` plays n runs in sequence, each with its own launch and fresh profile.
 - **Artifacts** (for the user's judging), in `output/agent-runs/<UTC timestamp>-<run index>/`:
   - `config.json`: the effective config (without the key), the prompt file hashes, the bridge `hello`, and the git commit (`git rev-parse HEAD`, or null).
-  - `turns.jsonl`: one line per model request, with `kind: "move"` or `"summary"`. It holds `seq`, phase, `attempt`, the history length in messages, the messages appended for this request (the full observation is inside them), the model's raw `content` (for a summary, the summary text), its `reasoning` text when returned, `finish_reason`, `usage` (prompt, cached, completion and reasoning tokens, `cost`), latency in ms, the chosen `actionId` (or the parse error), and the `act` result (`log` entries or the error).
+  - `turns.jsonl`: one line per model request, with `kind: "move"` or `"summary"`. It holds `seq`, phase, `attempt`, the serving `provider` and the generation `id` from the response (null if absent), the history length in messages, the messages appended for this request (the full observation is inside them), the model's raw `content` (for a summary, the summary text), its `reasoning` text when returned, `finish_reason`, `usage` (prompt, cached, completion and reasoning tokens, `cost`), latency in ms, the chosen `actionId` (or the parse error), and the `act` result (`log` entries or the error).
   - `summary.json`: the outcome, the final run state (floor, HP, chips, encounters won if available), decisions, re-asks, rejections, summaries, tokens (including cached), cost and wall time. It is also printed at the end.
 - **Cost:** request `usage: { include: true }`. Cost comes from `usage.cost` when present, else 0, with a warning logged once.
 - **Bridge stalls:** a `timeout` from `act` or `wait` is followed by up to 3 more `wait({timeoutMs: 60000})` calls, because long busy stretches such as the Rat Maze race are legitimate. After that, or on phase `unknown`, the run stops with `bridge_error` and a debug dump.

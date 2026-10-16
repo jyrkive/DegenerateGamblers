@@ -14,6 +14,15 @@ const actionIdEnumSchema = z.object({
   }),
 });
 
+// The observation block of a move message: the fenced JSON that follows "## Observation".
+const observationFencePattern = /```json\n([\s\S]*?)\n```/;
+
+const observationActionsSchema = z.object({
+  decision: z.object({
+    actions: z.array(z.object({ id: z.string() })),
+  }),
+});
+
 // Local stand-in for the OpenRouter client (testing only). It answers in the same JSON text format the real model
 // is asked for, so the loop's parsing and artifacts run unchanged.
 export class StubModel implements ChatModel {
@@ -32,23 +41,31 @@ export class StubModel implements ChatModel {
       return Promise.reject(new Error("stub request aborted"));
     }
     try {
-      // Without a response schema the request is a summary request. Its usage reports no prompt tokens, so the loop
-      // estimates them from the history.
-      const content =
-        req.responseSchema === null
-          ? `stub summary of ${String(req.messages.length)} messages`
-          : JSON.stringify({ actionId: this.pick(legalIdsOf(req)) });
+      const content = this.answer(req);
       return Promise.resolve({
         content,
         reasoning: null,
         finishReason: "stop",
         usage: { promptTokens: 0, completionTokens: 0, reasoningTokens: 0, cachedTokens: 0, costUsd: 0 },
         latencyMs: 0,
+        provider: null,
+        generationId: null,
         raw: { model: this.id, content },
       });
     } catch (error: unknown) {
       return Promise.reject(error instanceof Error ? error : new Error(String(error)));
     }
+  }
+
+  private answer(req: ChatRequest): string {
+    if (req.responseSchema !== null) {
+      return JSON.stringify({ actionId: this.pick(legalIdsFromSchema(req.responseSchema.schema)) });
+    }
+    if (asksForMove(req)) {
+      return JSON.stringify({ actionId: this.pick(legalIdsFromObservation(req)) });
+    }
+    // A summary request. Its usage reports no prompt tokens, so the loop estimates them from the history.
+    return `stub summary of ${String(req.messages.length)} messages`;
   }
 
   private pick(ids: readonly string[]): string {
@@ -62,14 +79,51 @@ export class StubModel implements ChatModel {
   }
 }
 
-function legalIdsOf(req: ChatRequest): string[] {
-  const parsed = actionIdEnumSchema.safeParse(req.responseSchema?.schema);
+// A move request asks for one JSON object, either in the observation's answer line or in a re-ask. The summary
+// prompt never does, so this tells the two apart when no response schema is sent.
+function asksForMove(req: ChatRequest): boolean {
+  return req.messages.at(-1)?.content.includes("one JSON object") === true;
+}
+
+function legalIdsFromSchema(schema: object): string[] {
+  const parsed = actionIdEnumSchema.safeParse(schema);
   if (!parsed.success) {
     throw new Error("the stub model needs a response schema with an actionId enum");
   }
-  const ids = parsed.data.properties.actionId.enum;
+  return nonEmptyIds(parsed.data.properties.actionId.enum);
+}
+
+// Without a schema, the offered ids come from the most recent observation block in the conversation: the fenced JSON
+// after "## Observation" in the move message that opened the current decision.
+function legalIdsFromObservation(req: ChatRequest): string[] {
+  for (let index = req.messages.length - 1; index >= 0; index -= 1) {
+    const content = req.messages[index]?.content ?? "";
+    if (!content.includes("## Observation")) {
+      continue;
+    }
+    const fenced = observationFencePattern.exec(content);
+    if (fenced?.[1] === undefined) {
+      continue;
+    }
+    const observation = observationActionsSchema.safeParse(tryParseJson(fenced[1]));
+    if (observation.success) {
+      return nonEmptyIds(observation.data.decision.actions.map((action) => action.id));
+    }
+  }
+  throw new Error("the stub model found no observation with actions in the conversation");
+}
+
+function nonEmptyIds(ids: string[]): string[] {
   if (ids.length === 0) {
     throw new Error("the stub model has no offered actions to choose from");
   }
   return ids;
+}
+
+function tryParseJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
 }

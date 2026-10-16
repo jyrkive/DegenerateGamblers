@@ -52,6 +52,13 @@ describe("RunArtifacts", () => {
     const lines = (await readFile(join(artifacts.dir, "turns.jsonl"), "utf8")).trim().split("\n");
     expect(lines.map((line) => (JSON.parse(line) as { kind: string }).kind)).toEqual(["move", "summary"]);
   });
+
+  it("writes the serving provider and generation id on each turn line", async () => {
+    const artifacts = await RunArtifacts.create({ outputRoot: root, now: new Date(), runIndex: 1, secrets: [] });
+    await artifacts.appendTurn({ kind: "move", seq: 1, provider: "Io Net", generationId: "gen-1" });
+    const line = (await readFile(join(artifacts.dir, "turns.jsonl"), "utf8")).trim();
+    expect(JSON.parse(line)).toMatchObject({ provider: "Io Net", generationId: "gen-1" });
+  });
 });
 
 describe("readGitCommit", () => {

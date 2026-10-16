@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  cardOptionViewSchema,
   decisionSchema,
   encounterStateSchema,
   observationSchema,
@@ -190,6 +191,26 @@ describe("protocol schemas", () => {
 
   it("rejects an option that matches none of the shapes", () => {
     expect(optionViewSchema.safeParse({ name: "Missing text" }).success).toBe(false);
+  });
+
+  it("keeps the source of a card option, and accepts a card option without one", () => {
+    const source = { owner: "opponent", zone: "playPile", isOrigin: false };
+    const withSource = optionViewSchema.safeParse({ ...card, source });
+    expect(withSource.success).toBe(true);
+    expect(withSource.success && "source" in withSource.data ? withSource.data.source : null).toEqual(source);
+
+    expect(optionViewSchema.safeParse({ ...card, source: null }).success).toBe(true);
+    const bare = optionViewSchema.safeParse(card);
+    expect(bare.success && "source" in bare.data ? bare.data.source : "absent").toBe("absent");
+  });
+
+  it("accepts every option source zone and rejects unknown owners, zones and missing isOrigin", () => {
+    for (const zone of ["playPile", "discardPile", "hand", "drawPile", "burnPile", "deck"]) {
+      expect(cardOptionViewSchema.safeParse({ ...card, source: { owner: "player", zone, isOrigin: true } }).success).toBe(true);
+    }
+    expect(cardOptionViewSchema.safeParse({ ...card, source: { owner: "player", zone: "other", isOrigin: false } }).success).toBe(false);
+    expect(cardOptionViewSchema.safeParse({ ...card, source: { owner: "bystander", zone: "deck", isOrigin: false } }).success).toBe(false);
+    expect(cardOptionViewSchema.safeParse({ ...card, source: { owner: "player", zone: "deck" } }).success).toBe(false);
   });
 
   it("accepts a decision with options", () => {

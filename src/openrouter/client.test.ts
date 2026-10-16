@@ -76,6 +76,7 @@ function clientWith(
 
 const okBody = wire([
   ["id", "gen-1"],
+  ["provider", "Io Net"],
   [
     "choices",
     [
@@ -137,8 +138,17 @@ describe("OpenRouterClient.complete", () => {
       cachedTokens: 80,
       costUsd: 0.01,
     });
+    expect(result.provider).toBe("Io Net");
+    expect(result.generationId).toBe("gen-1");
     expect(calls).toHaveLength(1);
     expect(calls[0]?.url).toBe("https://openrouter.ai/api/v1/chat/completions");
+  });
+
+  it("reports a null provider and generation id when the response omits them", async () => {
+    const { client } = clientWith([json({ choices: [{ message: { content: "x" } }] })]);
+    const result = await client.complete(request);
+    expect(result.provider).toBeNull();
+    expect(result.generationId).toBeNull();
   });
 
   it("sends the key in the Authorization header, never in the body", async () => {

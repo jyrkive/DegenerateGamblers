@@ -17,6 +17,7 @@ export function testConfig(overrides: Partial<AgentConfig> = {}): AgentConfig {
     summarizeAtTokens: 262144,
     summaryMaxOutputTokens: 1000,
     summaryPromptFile: "prompts/summarize.md",
+    structuredOutput: false,
     includeReasoningInHistory: false,
     maxInvalidRetries: 3,
     maxConsecutiveRejections: 5,
@@ -69,6 +70,8 @@ export function reply(
     finishReason: "stop",
     usage: { promptTokens, completionTokens: 5, reasoningTokens: 2, cachedTokens: 0, costUsd },
     latencyMs: 1,
+    provider: null,
+    generationId: null,
     raw: null,
   };
 }

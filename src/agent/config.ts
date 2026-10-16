@@ -16,6 +16,7 @@ export const agentConfigSchema = z
     summarizeAtTokens: z.number().int().positive(),
     summaryMaxOutputTokens: z.number().int().positive(),
     summaryPromptFile: z.string().min(1),
+    structuredOutput: z.union([z.literal(true), z.literal(false), z.literal("auto")]),
     includeReasoningInHistory: z.boolean(),
     maxInvalidRetries: z.number().int().nonnegative(),
     maxConsecutiveRejections: z.number().int().positive(),

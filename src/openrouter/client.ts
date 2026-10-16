@@ -66,6 +66,8 @@ const choiceSchema = z.looseObject({
 });
 
 const envelopeSchema = z.looseObject({
+  id: z.string().nullish(),
+  provider: z.string().nullish(),
   error: errorSchema.nullish(),
   choices: z.array(choiceSchema).nullish(),
   usage: usageSchema,
@@ -211,6 +213,8 @@ export class OpenRouterClient implements ChatModel {
         finishReason: firstChoice.finishReason ?? null,
         usage: mapUsage(envelope.usage),
         latencyMs: 0,
+        provider: envelope.provider ?? null,
+        generationId: envelope.id ?? null,
         raw: json,
       },
     };

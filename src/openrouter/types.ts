@@ -39,6 +39,9 @@ export interface ChatResult {
   finishReason: string | null;
   usage: ChatUsage;
   latencyMs: number;
+  // The upstream provider that served the request, and the generation id, both from the response; null when absent.
+  provider: string | null;
+  generationId: string | null;
   raw: unknown;
 }
 

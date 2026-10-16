@@ -52,8 +52,24 @@ export const textOptionViewSchema = z.object({
 });
 export type TextOptionView = z.infer<typeof textOptionViewSchema>;
 
+// Where a picked card is. Absent or null when the option is not an existing card (created options,
+// action pickers) or when its source is in no pile. Only encounter_choice and event_choice send it.
+export const optionSourceSchema = z.object({
+  owner: z.enum(["player", "opponent"]),
+  zone: z.enum(["playPile", "discardPile", "hand", "drawPile", "burnPile", "deck"]),
+  isOrigin: z.boolean(),
+});
+export type OptionSource = z.infer<typeof optionSourceSchema>;
+
+export const cardOptionViewSchema = cardViewSchema.extend({
+  source: optionSourceSchema.nullable().optional(),
+});
+export type CardOptionView = z.infer<typeof cardOptionViewSchema>;
+
+// cardOptionViewSchema comes before cardViewSchema so that the source is kept rather than stripped.
 export const optionViewSchema = z.union([
   hiddenCardSchema,
+  cardOptionViewSchema,
   cardViewSchema,
   roomViewSchema,
   textOptionViewSchema,

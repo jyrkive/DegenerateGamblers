@@ -26,7 +26,19 @@ describe("loadAgentConfig", () => {
     expect(config.summarizeAtTokens).toBe(262144);
     expect(config.summaryMaxOutputTokens).toBe(16384);
     expect(config.summaryPromptFile).toBe("prompts/summarize.md");
+    expect(config.structuredOutput).toBe("auto");
     expect(config.includeReasoningInHistory).toBe(false);
+  });
+
+  it("accepts structuredOutput as true, false or \"auto\" and rejects other values", async () => {
+    const original = JSON.parse(await readFile(join(REPO_ROOT, "config", "agent.json"), "utf8")) as Record<string, unknown>;
+    const path = join(dir, "agent.json");
+    for (const mode of [true, false, "auto"]) {
+      await writeFile(path, JSON.stringify({ ...original, structuredOutput: mode }));
+      expect((await loadAgentConfig(path)).structuredOutput).toBe(mode);
+    }
+    await writeFile(path, JSON.stringify({ ...original, structuredOutput: "sometimes" }));
+    await expect(loadAgentConfig(path)).rejects.toThrow(/structuredOutput/);
   });
 
   it("rejects unknown keys, including the removed history and notes keys", async () => {

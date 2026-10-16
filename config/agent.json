@@ -11,6 +11,7 @@
   "summarizeAtTokens": 262144,
   "summaryMaxOutputTokens": 16384,
   "summaryPromptFile": "prompts/summarize.md",
+  "structuredOutput": "auto",
   "includeReasoningInHistory": false,
   "maxInvalidRetries": 3,
   "maxConsecutiveRejections": 5,

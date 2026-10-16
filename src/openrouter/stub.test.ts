@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { StubModel } from "./stub.js";
-import type { ChatRequest } from "./types.js";
+import type { ChatMessage, ChatRequest } from "./types.js";
 
 function moveRequest(ids: string[]): ChatRequest {
   return {
@@ -65,4 +65,45 @@ describe("StubModel", () => {
     const result = await new StubModel("first", 1).complete(request);
     expect(result.content).toBe("stub summary of 2 messages");
   });
+
+  it("takes the offered ids from the observation of a move request without a schema", async () => {
+    const request: ChatRequest = {
+      ...moveRequest(["a"]),
+      responseSchema: null,
+      messages: [{ role: "system", content: "sys" }, observationMessage(["x", "y"])],
+    };
+    const result = await new StubModel("first", 1).complete(request);
+    expect(result.content).toBe('{"actionId":"x"}');
+  });
+
+  it("uses the most recent observation when a re-ask follows it", async () => {
+    const request: ChatRequest = {
+      ...moveRequest(["a"]),
+      responseSchema: null,
+      messages: [
+        observationMessage(["old"]),
+        { role: "assistant", content: "not json" },
+        observationMessage(["new", "other"]),
+        { role: "assistant", content: "not json" },
+        { role: "user", content: "Your answer was invalid: the answer contained no JSON object. Answer again with one JSON object." },
+      ],
+    };
+    const result = await new StubModel("first", 1).complete(request);
+    expect(result.content).toBe('{"actionId":"new"}');
+  });
+
+  it("reports no provider or generation id", async () => {
+    const result = await new StubModel("first", 1).complete(moveRequest(["a"]));
+    expect(result.provider).toBeNull();
+    expect(result.generationId).toBeNull();
+  });
 });
+
+// A user message shaped like the loop's move message: the observation in a fenced JSON block after "## Observation".
+function observationMessage(ids: string[]): ChatMessage {
+  const observation = { seq: 1, decision: { phase: "encounter", prompt: "Choose", actions: ids.map((id) => ({ id, label: id })) } };
+  return {
+    role: "user",
+    content: `## Observation\n\`\`\`json\n${JSON.stringify(observation, null, 2)}\n\`\`\`\n\nAnswer with one JSON object: {"actionId": <one of decision.actions[].id>}.`,
+  };
+}
