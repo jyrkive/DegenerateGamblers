@@ -7,8 +7,10 @@ const PACKAGE_PREFIX := "package:"
 const PACKAGE_COUNT := 3
 const BALL_COUNT_ARG := 0
 const CHIP_COST_ARG := 1
-const LEVER_PRESS := "lever_press"
-const LEVER_RELEASE := "lever_release"
+const LAUNCH_PREFIX := "launch:"
+# Requested hold lengths in physics frames (1/60 s of game time). The lever cycle is about 1.1 s, so longer holds repeat.
+const LAUNCH_FRAMES := [6, 12, 18, 24, 30, 36, 42, 48, 54, 60, 66]
+const LAUNCH_FUZZ_FRAMES := 3
 const JIGGLE := "jiggle"
 const SKIP_ACTION := "skip"
 const TULIPS_NODE := "PachinkoInterior/Tulips"
@@ -17,6 +19,18 @@ const JIGGLER_NODE := "Jiggler"
 # A package is chosen once per event instance. The game does not guard its package cards, so a second click would
 # charge again (EventPachinko.gd:479-484). The flag covers the time after the last ball has left the machine.
 var _chosen_event_id := 0
+# The bridge's own RNG (never the game's): it fuzzes the hold length of each launch.
+var _rng := RandomNumberGenerator.new()
+# A launch waiting for its release frame: {eventId, targetFrame, requestedFrames}. Empty when none is pending.
+var _pending_release := {}
+# The last release of this bridge: {eventId, requestedFrames, releasePullFrame}. Shown only for its own event instance.
+var _last_launch := {}
+# Counts every launch so the fingerprint changes on each press, even when the release lands within the same frame.
+var _launch_serial := 0
+
+
+func _init() -> void:
+	_rng.randomize()
 
 
 func matches(ctx: Dictionary) -> bool:
@@ -64,14 +78,17 @@ func perform(ctx: Dictionary, action_id: String) -> bool:
 		_chosen_event_id = event.get_instance_id()
 		_package_card(event, index).card_clicked.emit()
 		return true
-	if action_id == LEVER_PRESS:
-		if not _lever_press_legal(event):
+	if action_id.begins_with(LAUNCH_PREFIX):
+		var requested := int(action_id.trim_prefix(LAUNCH_PREFIX))
+		if not LAUNCH_FRAMES.has(requested) or not _launch_legal(event):
 			return false
-		event.get("lever").interact_with_lever()
-		return true
-	if action_id == LEVER_RELEASE:
-		if not _lever_release_legal(event):
-			return false
+		var held := maxi(1, requested + _rng.randi_range(-LAUNCH_FUZZ_FRAMES, LAUNCH_FUZZ_FRAMES))
+		_pending_release = {
+			"eventId": event.get_instance_id(),
+			"targetFrame": Engine.get_physics_frames() + held,
+			"requestedFrames": requested,
+		}
+		_launch_serial += 1
 		event.get("lever").interact_with_lever()
 		return true
 	if action_id == JIGGLE:
@@ -87,6 +104,33 @@ func perform(ctx: Dictionary, action_id: String) -> bool:
 	return false
 
 
+# Runs once per process frame. Releases a pending launch when its target physics frame is reached. The fuzzed hold is
+# never reported; the note states only the requested frames and the lever frame at release.
+func tick(ctx: Dictionary) -> String:
+	if _pending_release.is_empty():
+		return ""
+	var event = _event(ctx)
+	if event == null or event.get_instance_id() != _pending_release["eventId"]:
+		_pending_release = {}
+		return ""
+	var lever = event.get("lever")
+	if lever == null or not is_instance_valid(lever) or not bool(lever.get("being_pulled")):
+		_pending_release = {}
+		return ""
+	if Engine.get_physics_frames() < int(_pending_release["targetFrame"]):
+		return ""
+	var requested := int(_pending_release["requestedFrames"])
+	var pull_frame: Variant = _lever_view(lever)["pullFrame"]
+	lever.interact_with_lever()
+	_last_launch = {
+		"eventId": event.get_instance_id(),
+		"requestedFrames": requested,
+		"releasePullFrame": pull_frame,
+	}
+	_pending_release = {}
+	return "Pachinko: released the lever at lever frame %s (requested %d frames)" % [str(pull_frame), requested]
+
+
 # Only discrete state goes in the fingerprint. Lever frames, ball motion and the jiggle timer are realtime only.
 func fingerprint(ctx: Dictionary) -> String:
 	var event = _event(ctx)
@@ -97,13 +141,14 @@ func fingerprint(ctx: Dictionary) -> String:
 	var legal := PackedStringArray()
 	for action in _legal_actions(ctx):
 		legal.append(str(action["id"]))
-	return "chips=%d,chosen=%d,ball=%d,queue=%d,canPull=%d,pulling=%d,dialogue=%d,legal=%s,ist=%d" % [
+	return "chips=%d,chosen=%d,ball=%d,queue=%d,canPull=%d,pulling=%d,launches=%d,dialogue=%d,legal=%s,ist=%d" % [
 		int(macro.get_player_chips()),
 		int(_package_chosen(event)),
 		int(_ball(event) != null),
 		(event.get("ball_queue") as Array).size(),
 		int(bool(lever.get("can_be_pulled"))),
 		int(bool(lever.get("being_pulled"))),
+		_launch_serial,
 		int(_dialogue_showing(ctx)),
 		",".join(legal),
 		int(InteractionState.current_state),
@@ -140,7 +185,8 @@ func realtime(ctx: Dictionary) -> Variant:
 	}
 
 
-# Slow-changing state for the agent: the packages, the tulips, the prize card, the balls left and whether skip is open.
+# Slow-changing state for the agent: the packages, the tulips, the prize card, the balls left, whether skip is open and
+# the last launch of this event instance.
 func event_state(ctx: Dictionary) -> Variant:
 	var event = _event(ctx)
 	if event == null:
@@ -153,6 +199,7 @@ func event_state(ctx: Dictionary) -> Variant:
 		"prizeCardId": _prize_card_id(event),
 		"ballsRemaining": queue.size() + (1 if ball != null else 0),
 		"skipAvailable": _skip_legal(ctx, event),
+		"lastLaunch": _last_launch_view(event),
 	}
 
 
@@ -173,10 +220,12 @@ func _legal_actions(ctx: Dictionary) -> Array[Dictionary]:
 				"id": PACKAGE_PREFIX + str(index),
 				"label": "Choose %s (%d chips)" % [views.plain_text(str(card.get_card_name())), _package_cost(ctx, event, card)],
 			})
-	if _lever_press_legal(event):
-		actions.append({"id": LEVER_PRESS, "label": "Pull the lever"})
-	if _lever_release_legal(event):
-		actions.append({"id": LEVER_RELEASE, "label": "Release the lever"})
+	if _launch_legal(event):
+		for requested in LAUNCH_FRAMES:
+			actions.append({
+				"id": LAUNCH_PREFIX + str(requested),
+				"label": "Pull the lever and release after ~%.2f s (%d frames)" % [requested / 60.0, requested],
+			})
 	if _jiggle_legal(event):
 		actions.append({"id": JIGGLE, "label": "Jiggle the machine"})
 	if _skip_legal(ctx, event):
@@ -204,18 +253,17 @@ func _package_chosen(event) -> bool:
 	return _ball(event) != null or not queue.is_empty()
 
 
-# Pull is offered when the lever is ready, no pull is in progress, and a ball is waiting to be launched (EventPachinko.gd:422, 350-353).
-func _lever_press_legal(event) -> bool:
+# A launch is offered when the lever is ready, no pull is in progress, and a ball is waiting to be launched
+# (EventPachinko.gd:422, 350-353). Nothing is offered while a timed release is pending, so the bridge is busy.
+func _launch_legal(event) -> bool:
+	return _pending_release.is_empty() and _lever_ready(event)
+
+
+func _lever_ready(event) -> bool:
 	var lever = event.get("lever")
 	if not _is_playing() or lever == null or not is_instance_valid(lever):
 		return false
 	return bool(lever.get("can_be_pulled")) and not bool(lever.get("being_pulled")) and _ball(event) != null
-
-
-# Release happens on the next frame the bridge decides. There is no timed release (coordinator ruling).
-func _lever_release_legal(event) -> bool:
-	var lever = event.get("lever")
-	return _is_playing() and lever != null and is_instance_valid(lever) and bool(lever.get("being_pulled"))
 
 
 # Jiggle is offered while a ball is in play, the lever is idle and the game's own jiggle gate is open (EventPachinko.gd:453-458).
@@ -305,6 +353,15 @@ func _prize_card_id(event) -> Variant:
 	return rewards.get("random_card_id")
 
 
+func _last_launch_view(event) -> Variant:
+	if _last_launch.is_empty() or _last_launch["eventId"] != event.get_instance_id():
+		return null
+	return {
+		"requestedFrames": _last_launch["requestedFrames"],
+		"releasePullFrame": _last_launch["releasePullFrame"],
+	}
+
+
 func _lever_view(lever) -> Dictionary:
 	var view := {
 		"pullFrame": null,
@@ -360,7 +417,7 @@ func _jiggler(event) -> Variant:
 
 func _prompt(event) -> String:
 	if _package_chosen(event):
-		return "Pachinko: pull the lever to load a shot and release it to launch. Jiggle the machine if a ball gets stuck."
+		return "Pachinko: launch:<k> pulls the lever and releases it after about k/60 s; your timing is not exact. The lever goes down over about 0.5 s, holds, comes back up, and repeats every ~1.1 s; a deeper lever launches harder. Jiggle the machine if a ball gets stuck."
 	return "Pachinko: choose a package of balls. The chips are spent when you choose."
 
 

@@ -3,23 +3,28 @@ extends RefCounted
 const EVENT_NAME := "EventThreeCardMonte"
 const CARDS_NODE := "MonteCards"
 const PICK_METHOD := "_on_Card_clicked"
-const PICK_PREFIX := "pick:"
-const START_ACTION := "start"
+const WANT_PREFIX := "want:"
 const SKIP_ACTION := "skip"
 const STAGE_START := "start"
 const STAGE_SHUFFLE := "shuffle"
 const STAGE_PICK := "pick"
 const SLOT_COUNT := 3
-const SETTLE_DISTANCE := 1.0
+# A declared wish is kept with this probability. Otherwise the bridge gives one of the other two cards (coordinator ruling).
+const WISH_CHANCE := 2.0 / 3.0
 
-# Harness ruling (architecture.md, Three card monte): the agent does not see the shuffle, only the same information a
-# watching player has. The bridge samples the left-to-right order of the cards every frame during the shuffle and logs
-# each change as a permutation of the previous order. Nothing about the final slot-to-card mapping is exposed.
+# The bridge's own RNG (never the game's): it decides whether the wish is kept and which card the other outcome gives.
+var _rng := RandomNumberGenerator.new()
+# Per event instance state, reset when the instance changes (see _sync_instance).
 var _event_id := 0
-var _initial_ids: Array = []
-var _previous_order: Array = []
-var _shuffle_log: Array = []
-var _shuffle_done := false
+var _cards: Array = []          # face-up ids by slot, recorded during the start stage
+var _wanted_card: Variant = null  # the card node the agent declared
+var _wanted_id: Variant = null    # its id, null before the wish
+var _target: Variant = null       # the card node the bridge clicks in the pick stage
+var _picked := false
+
+
+func _init() -> void:
+	_rng.randomize()
 
 
 func matches(ctx: Dictionary) -> bool:
@@ -30,23 +35,19 @@ func phase(_ctx: Dictionary) -> String:
 	return "event"
 
 
-# Start and pick are the only decisions. During the shuffle the decision is empty, so the bridge stays busy.
+# Start is the only stage with decisions. During the shuffle and the pick the decision is empty, so the bridge stays busy.
 func is_ready(ctx: Dictionary) -> bool:
 	return not _legal_actions(ctx).is_empty()
 
 
 func decision(ctx: Dictionary) -> Dictionary:
-	_track(ctx)
 	var stage := _stage(ctx)
 	var options: Array[Dictionary] = []
-	var cards := _slot_cards(ctx)
 	if stage == STAGE_START:
+		var cards := _slot_cards(ctx)
 		for slot in cards.size():
 			var card = cards[slot]
 			options.append({"name": "Slot %d" % (slot + 1), "text": "Face up: %s (%s)." % [ctx["views"].plain_text(str(card.get_card_name())), str(card.card_id)]})
-	elif stage == STAGE_PICK:
-		for slot in cards.size():
-			options.append({"name": "Slot %d" % (slot + 1), "text": "Face down."})
 	return {
 		"prompt": _prompt(stage),
 		"actions": _legal_actions(ctx),
@@ -58,9 +59,16 @@ func perform(ctx: Dictionary, action_id: String) -> bool:
 	var event = _event(ctx)
 	if event == null:
 		return false
-	if action_id == START_ACTION:
-		if not _start_legal(ctx):
+	_sync_instance(event)
+	if action_id.begins_with(WANT_PREFIX):
+		var slot := int(action_id.trim_prefix(WANT_PREFIX))
+		var cards := _slot_cards(ctx)
+		if slot < 0 or slot >= cards.size() or _stage(ctx) != STAGE_START or not _start_legal(ctx):
 			return false
+		var wanted = cards[slot]
+		_wanted_card = wanted
+		_wanted_id = str(wanted.card_id)
+		_target = wanted if _rng.randf() < WISH_CHANCE else _other_card(cards, slot)
 		event._on_StartEventButton_button_pressed()
 		return true
 	if action_id == SKIP_ACTION:
@@ -68,14 +76,35 @@ func perform(ctx: Dictionary, action_id: String) -> bool:
 			return false
 		event._on_SkipEventButton_button_pressed()
 		return true
-	if action_id.begins_with(PICK_PREFIX):
-		var slot := int(action_id.trim_prefix(PICK_PREFIX))
-		var cards := _slot_cards(ctx)
-		if slot < 0 or slot >= cards.size() or not _pick_legal(ctx, cards[slot]):
-			return false
-		cards[slot].card_clicked.emit()
-		return true
 	return false
+
+
+# Runs once per process frame. Records the face-up ids in the start stage and, in the pick stage, clicks the target card.
+func tick(ctx: Dictionary) -> String:
+	var event = _event(ctx)
+	if event == null:
+		return ""
+	_sync_instance(event)
+	var stage := _stage(ctx)
+	if stage == STAGE_START:
+		_record_cards(ctx)
+		return ""
+	if stage != STAGE_PICK or _picked:
+		return ""
+	var cards := _slot_cards(ctx)
+	var wished := _target != null
+	if not wished:
+		_target = cards[_rng.randi_range(0, cards.size() - 1)]
+	if not _pick_legal(ctx, _target):
+		return ""
+	var slot := cards.find(_target) + 1
+	_target.card_clicked.emit()
+	_picked = true
+	if not wished:
+		return "Three card monte: picked slot %d (no wish recorded, random pick)" % slot
+	if _target == _wanted_card:
+		return "Three card monte: picked slot %d (the wanted card)" % slot
+	return "Three card monte: picked slot %d (not the wanted card)" % slot
 
 
 func fingerprint(ctx: Dictionary) -> String:
@@ -86,11 +115,10 @@ func fingerprint(ctx: Dictionary) -> String:
 	var legal := PackedStringArray()
 	for action in _legal_actions(ctx):
 		legal.append(str(action["id"]))
-	return "stage=%s,chips=%d,cost=%d,initial=%s,legal=%s,ist=%d" % [
+	return "stage=%s,chips=%d,cost=%d,legal=%s,ist=%d" % [
 		_stage(ctx),
 		int(macro.get_player_chips()),
 		int(event.get("event_chip_cost")),
-		",".join(PackedStringArray(_initial_ids)),
 		",".join(legal),
 		int(InteractionState.current_state),
 	]
@@ -100,15 +128,17 @@ func realtime(_ctx: Dictionary) -> Variant:
 	return null
 
 
-# initialCards is what was face up before Start (slot -> id). shuffleLog holds the permutations seen during the shuffle,
-# each as indices into the previous left-to-right order. The final slot-to-card mapping is never included.
+# cards are the face-up ids by slot, recorded before Start. wantedCardId is the agent's declared card, null before the wish.
+# The shuffle and the final slot-to-card mapping are never included.
 func event_state(ctx: Dictionary) -> Variant:
-	if _event(ctx) == null:
+	var event = _event(ctx)
+	if event == null:
 		return null
+	_sync_instance(event)
 	return {
 		"stage": _stage(ctx),
-		"initialCards": _initial_ids,
-		"shuffleLog": _shuffle_log,
+		"cards": _cards,
+		"wantedCardId": _wanted_id,
 	}
 
 
@@ -119,16 +149,19 @@ func error_text(_ctx: Dictionary) -> String:
 func _legal_actions(ctx: Dictionary) -> Array[Dictionary]:
 	var actions: Array[Dictionary] = []
 	var event = _event(ctx)
-	if event == null:
+	if event == null or _stage(ctx) != STAGE_START:
 		return actions
 	if _start_legal(ctx):
-		actions.append({"id": START_ACTION, "label": "Start (pay %d chips)" % int(event.get("event_chip_cost"))})
+		var cards := _slot_cards(ctx)
+		var cost := int(event.get("event_chip_cost"))
+		for slot in cards.size():
+			var card = cards[slot]
+			actions.append({
+				"id": WANT_PREFIX + str(slot),
+				"label": "Pay %d chips and go for %s (2/3 chance to get it, else one of the other two)" % [cost, ctx["views"].plain_text(str(card.get_card_name()))],
+			})
 	if _skip_legal(ctx):
 		actions.append({"id": SKIP_ACTION, "label": "Skip (lose %d HP)" % int(event.get("event_skip_health_cost"))})
-	var cards := _slot_cards(ctx)
-	for slot in cards.size():
-		if _pick_legal(ctx, cards[slot]):
-			actions.append({"id": PICK_PREFIX + str(slot), "label": "Pick slot %d" % (slot + 1)})
 	return actions
 
 
@@ -144,7 +177,7 @@ func _skip_legal(ctx: Dictionary) -> bool:
 	return _is_playing() and ctx["views"].is_usable_button(_event(ctx).get("skip_button"))
 
 
-# Picks are offered once the shuffle has finished and the handler is connected (EventThreeCardMonte.gd:128-131, 232).
+# The pick is made by the bridge once the shuffle has finished and the handler is connected (EventThreeCardMonte.gd:128-131, 232).
 func _pick_legal(ctx: Dictionary, card) -> bool:
 	if card == null or not is_instance_valid(card) or not _is_playing():
 		return false
@@ -174,58 +207,32 @@ func _stage(ctx: Dictionary) -> String:
 	return STAGE_SHUFFLE
 
 
-# Records the face-up ids before Start and then logs every change of the left-to-right order until the cards are back
-# in their slots. Called once per frame through decision(); it is idempotent within a frame.
-func _track(ctx: Dictionary) -> void:
-	var event = _event(ctx)
-	if event == null:
+# Per-instance state is reset when the event node changes, so a new event never reuses an old wish or target.
+func _sync_instance(event) -> void:
+	if event.get_instance_id() == _event_id:
 		return
-	if event.get_instance_id() != _event_id:
-		_event_id = event.get_instance_id()
-		_initial_ids = []
-		_previous_order = []
-		_shuffle_log = []
-		_shuffle_done = false
-	if _shuffle_done:
-		return
-	var stage := _stage(ctx)
-	var order := _left_to_right(ctx)
-	if stage == STAGE_START:
-		_initial_ids = []
-		for card in order:
-			_initial_ids.append(str(card.card_id))
-		_previous_order = order
-		return
-	if _previous_order.is_empty():
-		_previous_order = order
-		return
-	if order != _previous_order:
-		var entry := []
-		for card in order:
-			entry.append(_previous_order.find(card))
-		_shuffle_log.append(entry)
-		_previous_order = order
-	if stage == STAGE_PICK and _at_slots(ctx):
-		_shuffle_done = true
+	_event_id = event.get_instance_id()
+	_cards = []
+	_wanted_card = null
+	_wanted_id = null
+	_target = null
+	_picked = false
 
 
-func _at_slots(ctx: Dictionary) -> bool:
-	var slots: Array = _event(ctx).get("original_position_array")
+func _record_cards(ctx: Dictionary) -> void:
+	var ids: Array = []
 	for card in _slot_cards(ctx):
-		var near := false
-		for slot_position in slots:
-			if card.position.distance_to(slot_position) < SETTLE_DISTANCE:
-				near = true
-		if not near:
-			return false
-	return true
+		ids.append(str(card.card_id))
+	_cards = ids
 
 
-# Cards sorted by x, left to right (EventThreeCardMonte.gd:245-248).
-func _left_to_right(ctx: Dictionary) -> Array:
-	var cards: Array = _slot_cards(ctx).duplicate()
-	cards.sort_custom(func(a, b): return a.position.x < b.position.x)
-	return cards
+# The two cards the wish did not name, chosen uniformly with the bridge's RNG.
+func _other_card(cards: Array, wanted_slot: int) -> Variant:
+	var others: Array = []
+	for index in cards.size():
+		if index != wanted_slot:
+			others.append(cards[index])
+	return others[_rng.randi_range(0, others.size() - 1)]
 
 
 func _slot_cards(ctx: Dictionary) -> Array:
@@ -241,10 +248,10 @@ func _slot_cards(ctx: Dictionary) -> Array:
 func _prompt(stage: String) -> String:
 	match stage:
 		STAGE_START:
-			return "Three card monte: watch the three face-up cards, then start the shuffle or skip it for the HP cost."
+			return "Three card monte: declare the card you want and pay to play. You get it with probability 2/3; otherwise you get one of the other two. Or skip for the HP cost."
 		STAGE_PICK:
-			return "Pick the card you tracked through the shuffle. The other two burn."
-	return "The cards are shuffling. Watch the shuffle log."
+			return "Three card monte: your card is being picked. The other two burn."
+	return "The cards are shuffling."
 
 
 func _is_playing() -> bool:

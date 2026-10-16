@@ -511,12 +511,25 @@ func _option_key(option: Variant, index: int) -> String:
 func _track_frame() -> void:
 	if _observer == null:
 		return
+	_run_handler_tick()
 	var frame := _compute_frame()
 	_last_signature = str(frame["signature"])
 	_update_phase_log(str(frame["phase"]))
 	if _clear_pending_dialogue(frame["ctx"]):
 		frame["ready"] = false
 	_update_settle(frame)
+
+
+# Optional handler hook: timed actions run once per process frame, never from observe, wait or act. A non-empty
+# return is logged as a note.
+func _run_handler_tick() -> void:
+	var ctx := _build_ctx()
+	var handler: Variant = _match_handler(ctx)
+	if handler == null or not handler.has_method("tick"):
+		return
+	var note := str(handler.tick(ctx))
+	if not note.is_empty():
+		_append_log({"kind": "note", "text": note})
 
 
 func _update_phase_log(phase: String) -> void:
