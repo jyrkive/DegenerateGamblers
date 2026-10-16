@@ -247,6 +247,11 @@ async function playEvent(run: SmokeRun, options: EventTestOptions): Promise<Stop
     await run.record({ kind: "dev_set_chips", chips: options.chips });
     console.log(`chips set to ${String(options.chips)}`);
   }
+  for (const cardId of options.addCards) {
+    await run.client.devAddCard(cardId);
+    await run.record({ kind: "dev_add_card", cardId });
+    console.log(`added card ${cardId} to the deck`);
+  }
   let entered: ActResult;
   try {
     entered = await run.client.devGotoRoom(options.room);

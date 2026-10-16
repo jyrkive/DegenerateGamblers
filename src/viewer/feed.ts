@@ -14,7 +14,7 @@ export interface ResultView {
   accepted: boolean;
   refusal: string | null;
   text: string | null;
-  // The game's log entries for the act. The feed shows dialogue and notes; phase entries stay in the record only.
+  // The game's log entries for the act. The feed shows dialogue, notes and game entries; phase entries stay in the record.
   entries: ActLogEntry[];
 }
 

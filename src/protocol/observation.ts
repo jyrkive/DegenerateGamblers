@@ -180,10 +180,17 @@ export const realtimeViewSchema = z.object({
 });
 export type RealtimeView = z.infer<typeof realtimeViewSchema>;
 
+// What a game entry is about: a card move, a stand, a bust, a round result, a value change, or an effect the game blocked.
+export const gameLogEventSchema = z.enum([
+  "card", "stand", "bust", "round", "hp", "shield", "chips", "advantage", "score", "deck", "effect_blocked",
+]);
+export type GameLogEvent = z.infer<typeof gameLogEventSchema>;
+
 export const logEntrySchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("dialogue"), text: z.string() }),
   z.object({ kind: z.literal("phase"), from: phaseSchema, to: phaseSchema }),
   z.object({ kind: z.literal("note"), text: z.string() }),
+  z.object({ kind: z.literal("game"), event: gameLogEventSchema, text: z.string() }),
 ]);
 export type LogEntry = z.infer<typeof logEntrySchema>;
 

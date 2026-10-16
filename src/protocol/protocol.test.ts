@@ -3,6 +3,7 @@ import {
   cardOptionViewSchema,
   decisionSchema,
   encounterStateSchema,
+  logEntrySchema,
   observationSchema,
   optionViewSchema,
   phaseSchema,
@@ -280,5 +281,16 @@ describe("protocol schemas", () => {
       options: [card, { hidden: true }, { hidden: true }, { hidden: true }],
     });
     expect(parsed.success).toBe(true);
+  });
+
+  it("accepts a game log entry with one of the game events", () => {
+    for (const event of ["card", "stand", "bust", "round", "hp", "shield", "chips", "advantage", "score", "deck", "effect_blocked"]) {
+      expect(logEntrySchema.safeParse({ kind: "game", event, text: "text" }).success).toBe(true);
+    }
+  });
+
+  it("rejects a game log entry with an unknown event or no text", () => {
+    expect(logEntrySchema.safeParse({ kind: "game", event: "damage", text: "text" }).success).toBe(false);
+    expect(logEntrySchema.safeParse({ kind: "game", event: "hp" }).success).toBe(false);
   });
 });

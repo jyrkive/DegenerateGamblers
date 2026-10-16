@@ -146,17 +146,35 @@ describe("parseCliArgs for dev launches and event tests", () => {
   it("parses event-test with its defaults", () => {
     expect(parseCliArgs(["event-test", "--room", "event_sofa_sleeper"])).toEqual({
       kind: "event-test",
-      options: { room: "event_sofa_sleeper", chips: undefined, policy: "explore", seed: undefined },
+      options: { room: "event_sofa_sleeper", chips: undefined, addCards: [], policy: "explore", seed: undefined },
     });
   });
 
   it("parses every event-test flag", () => {
     expect(
-      parseCliArgs(["event-test", "--room", "event_card_printer", "--chips", "500", "--policy", "first", "--seed", "9"]),
+      parseCliArgs([
+        "event-test",
+        "--room",
+        "event_card_printer",
+        "--chips",
+        "500",
+        "--add-card",
+        "305",
+        "--add-card",
+        "305",
+        "--policy",
+        "first",
+        "--seed",
+        "9",
+      ]),
     ).toEqual({
       kind: "event-test",
-      options: { room: "event_card_printer", chips: 500, policy: "first", seed: 9 },
+      options: { room: "event_card_printer", chips: 500, addCards: ["305", "305"], policy: "first", seed: 9 },
     });
+  });
+
+  it("rejects an event-test card id that is not three digits", () => {
+    expect(() => parseCliArgs(["event-test", "--room", "x", "--add-card", "RSVP"])).toThrow(/three-digit card id/);
   });
 
   it("rejects an event test without a room, a negative chip count and an unknown flag", () => {

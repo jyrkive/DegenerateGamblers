@@ -16,6 +16,7 @@ import {
   type BridgeEvent,
   type ConfigureParams,
   type ConfigureResult,
+  type DevAddCardParams,
   type DevCharmTextsResult,
   type DevGotoRoomParams,
   type DevListRoomsResult,
@@ -154,6 +155,17 @@ export class BridgeClient {
     const params: DevSetChipsParams = timeoutMs === undefined ? { chips } : { chips, timeoutMs };
     return this.request(
       "dev_set_chips",
+      waitResultSchema,
+      params,
+      (timeoutMs ?? DEFAULT_BRIDGE_TIMEOUT_MS) + CLIENT_TIMEOUT_MARGIN_MS,
+    );
+  }
+
+  // Adds a card to the run deck by its id, as the game's own logical add does. Outside encounters only.
+  devAddCard(id: string, timeoutMs?: number): Promise<Observation> {
+    const params: DevAddCardParams = timeoutMs === undefined ? { id } : { id, timeoutMs };
+    return this.request(
+      "dev_add_card",
       waitResultSchema,
       params,
       (timeoutMs ?? DEFAULT_BRIDGE_TIMEOUT_MS) + CLIENT_TIMEOUT_MARGIN_MS,

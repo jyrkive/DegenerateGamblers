@@ -33,6 +33,8 @@ export interface EventTestOptions {
   room: string;
   // Chips to set before the room is entered. Undefined keeps the run's chips.
   chips: number | undefined;
+  // Card ids to add to the run deck before the room is entered, in the order given. Empty keeps the deck.
+  addCards: string[];
   policy: SmokePolicy;
   seed: number | undefined;
 }
@@ -224,6 +226,7 @@ function parseEventTestOptions(args: readonly string[]): EventTestOptions {
   const options: EventTestOptions = {
     room: "",
     chips: undefined,
+    addCards: [],
     policy: DEFAULT_EVENT_TEST_POLICY,
     seed: undefined,
   };
@@ -236,6 +239,10 @@ function parseEventTestOptions(args: readonly string[]): EventTestOptions {
         break;
       case "--chips":
         options.chips = parseNonNegativeInteger(readValue(args, index, flag), flag);
+        index += 1;
+        break;
+      case "--add-card":
+        options.addCards.push(parseCardId(readValue(args, index, flag), flag));
         index += 1;
         break;
       case "--policy":
@@ -341,6 +348,14 @@ export function parseNonNegativeInteger(text: string, label: string): number {
     throw new Error(`${label} must be a whole number of 0 or more, got "${text}"`);
   }
   return value;
+}
+
+// A card id as the game names it: three digits, such as 305 (RSVP).
+export function parseCardId(text: string, label: string): string {
+  if (!/^\d{3}$/.test(text)) {
+    throw new Error(`${label} needs a three-digit card id, got "${text}"`);
+  }
+  return text;
 }
 
 export function parsePositiveInteger(text: string, label: string): number {

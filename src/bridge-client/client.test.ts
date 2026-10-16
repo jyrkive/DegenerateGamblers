@@ -267,6 +267,19 @@ describe("BridgeClient dev methods", () => {
     }
   });
 
+  it("sends dev_add_card with the card id and returns the settled observation", async () => {
+    const bridge = await startFakeBridge((socket, request) => {
+      socket.write(encodeResponse(request.id, OBSERVATION));
+    });
+    const client = await BridgeClient.connect(bridge.port);
+    try {
+      expect(await client.devAddCard("305")).toEqual(OBSERVATION);
+      expect(bridge.requests).toEqual([{ id: 1, method: "dev_add_card", params: { id: "305" } }]);
+    } finally {
+      await client.close();
+    }
+  });
+
   it("parses dev_charm_texts and rejects a charm without text", async () => {
     const charms = [{ id: 57, name: "Ladder", text: "Deal 3 more damage." }];
     const bridge = await startFakeBridge((socket, request) => {

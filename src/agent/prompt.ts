@@ -30,7 +30,9 @@ export function resultSection(outcome: MoveOutcome, log: readonly string[]): str
     outcome.kind === "accepted"
       ? `Accepted: ${outcome.actionId} (${outcome.label})`
       : `Refused (${outcome.refusal}): ${outcome.text}`;
-  const logLines = log.length === 0 ? ["- (no messages)"] : log.map((line) => `- ${line}`);
+  // A line with newlines keeps its bullet; its continuation lines are indented under it.
+  const logLines =
+    log.length === 0 ? ["- (no messages)"] : log.map((line) => `- ${line.split("\n").join("\n  ")}`);
   return ["## Result", headline, ...logLines].join("\n");
 }
 
@@ -41,6 +43,8 @@ export function renderLogEntry(entry: LogEntry): string {
     case "phase":
       return `phase ${entry.from} -> ${entry.to}`;
     case "note":
+      return entry.text;
+    case "game":
       return entry.text;
   }
 }

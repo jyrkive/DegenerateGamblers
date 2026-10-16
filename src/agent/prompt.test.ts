@@ -47,6 +47,41 @@ describe("move messages", () => {
     expect(renderLogEntry({ kind: "phase", from: "encounter", to: "reward" } as never)).toBe(
       "phase encounter -> reward",
     );
+    expect(renderLogEntry({ kind: "game", event: "hp", text: "Foe HP 45 -> 37 (-8)" })).toBe("Foe HP 45 -> 37 (-8)");
+  });
+
+  it("indents the continuation lines of a multi-line entry under its bullet", () => {
+    const lines = [
+      renderLogEntry({ kind: "dialogue", text: "You beat me...\nPick a card as your reward." } as never),
+      renderLogEntry({ kind: "game", event: "hp", text: "Foe HP 1 -> -9 (-10)" }),
+    ];
+    expect(resultSection({ kind: "accepted", actionId: "stand", label: "Stand" }, lines)).toBe(
+      [
+        "## Result",
+        "Accepted: stand (Stand)",
+        "- You beat me...",
+        "  Pick a card as your reward.",
+        "- Foe HP 1 -> -9 (-10)",
+      ].join("\n"),
+    );
+  });
+
+  it("lists game entries as result lines, in log order with the others", () => {
+    const lines = [
+      "You: Ace of Spades draw pile -> play pile",
+      "Foe HP 45 -> 37 (-8)",
+      "You: Dis-Card hand -> play pile",
+    ].map((text) => renderLogEntry({ kind: "game", event: "card", text }));
+    expect(resultSection({ kind: "accepted", actionId: "hit", label: "Hit" }, ["You drew a 5.", ...lines])).toBe(
+      [
+        "## Result",
+        "Accepted: hit (Hit)",
+        "- You drew a 5.",
+        "- You: Ace of Spades draw pile -> play pile",
+        "- Foe HP 45 -> 37 (-8)",
+        "- You: Dis-Card hand -> play pile",
+      ].join("\n"),
+    );
   });
 
   it("builds the re-ask and summary messages", () => {

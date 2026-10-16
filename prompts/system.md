@@ -6,7 +6,7 @@ You are playing the video game *Dungeons & Degenerate Gamblers* through a text i
 
 This conversation is one run of the game. Each of my messages gives you:
 
-- **Result** (from the second turn on): whether your last move was accepted, plus any messages the game showed afterwards (dialogue, events, phase changes).
+- **Result** (from the second turn on): whether your last move was accepted, plus any messages the game showed afterwards (dialogue, events, phase changes). The result lists what happened in the game during the action, in order.
 - **Observation**: the current game state as JSON. It contains only what a human player could see on screen.
 
 Pick exactly one action from `observation.decision.actions`. Answer with a single JSON object and nothing else:

@@ -81,9 +81,9 @@ export interface AnswerEvent {
   invalid: string | null;
 }
 
-// One game log entry of an act, with the text the agent was shown for it. The feed shows dialogue and notes only.
+// One game log entry of an act, with the text the agent was shown for it. The feed shows dialogue, notes and game entries.
 export interface ActLogEntry {
-  kind: "dialogue" | "phase" | "note";
+  kind: "dialogue" | "phase" | "note" | "game";
   text: string;
 }
 

@@ -95,7 +95,7 @@ func build_run_state(scene: Node, game_controller: Node) -> Variant:
 	for relic_id in _prop(scene, "player_relics", []):
 		relics.append(_relic_view(str(relic_id)))
 	var charms: Array[Dictionary] = []
-	var vitals := _run_vitals(scene, game_controller)
+	var vitals := run_vitals(scene, game_controller)
 	# The game's missing-HP input for Walking Under Ladder: max minus current, from the same values as the run state.
 	var missing_hp: int = int(vitals["maxHp"]) - int(vitals["hp"])
 	for charm in _prop(scene, "player_lucky_charms", []):
@@ -117,7 +117,7 @@ func build_run_state(scene: Node, game_controller: Node) -> Variant:
 
 # During an encounter the run's values are the encounter's player side, which the game copies back to the run only at
 # the encounter's end. Outside encounters the run state is read from the macro.
-func _run_vitals(scene: Node, game_controller: Node) -> Dictionary:
+func run_vitals(scene: Node, game_controller: Node) -> Dictionary:
 	var side := _views.valid_object(game_controller, "player") as Node
 	if side == null:
 		return {

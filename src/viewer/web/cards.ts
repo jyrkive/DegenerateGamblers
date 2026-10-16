@@ -66,7 +66,8 @@ function decisionElement(card: DecisionCard, onSelect: (seq: number) => void): H
 }
 
 // The result of the act. Accepted is the default and has no marker. A refusal is a red row with its kind and text once.
-// Dialogue shows in italics and notes in muted type; phase entries are not shown.
+// Dialogue shows in italics and notes in muted type; game entries follow them, smaller and dimmed. Phase entries are not
+// shown.
 function resultNodes(result: ResultView): HTMLElement[] {
   const nodes: HTMLElement[] = [];
   if (!result.accepted) {
@@ -77,6 +78,7 @@ function resultNodes(result: ResultView): HTMLElement[] {
     }
     nodes.push(refused);
   }
+  const games: HTMLElement[] = [];
   for (const entry of result.entries) {
     if (entry.text.trim() === "") {
       continue;
@@ -85,9 +87,11 @@ function resultNodes(result: ResultView): HTMLElement[] {
       nodes.push(el("p", "log-dialogue", entry.text));
     } else if (entry.kind === "note") {
       nodes.push(el("p", "log-note", entry.text));
+    } else if (entry.kind === "game") {
+      games.push(el("p", "log-game", entry.text));
     }
   }
-  return nodes;
+  return [...nodes, ...games];
 }
 
 function summaryElement(card: SummaryCard): HTMLElement {

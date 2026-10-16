@@ -7,6 +7,7 @@ const PORT_ARG_PREFIX := "--harness-port="
 const DEV_ARG := "--harness-dev"
 const OBSERVER_FILE := "Observer.gd"
 const VIEWS_FILE := "Views.gd"
+const GAME_LOG_FILE := "GameLog.gd"
 const HANDLERS_DIR := "handlers"
 const HANDLER_FILES := [
 	"Title.gd",
@@ -58,6 +59,7 @@ const DIALOGUE_MIN_FRAMES := 10
 const GRACE_FRAMES := 30
 const DEFAULT_TIMEOUT_MS := 60000
 const LOG_CAP := 200
+const STAND_ACTION := "stand"
 const PHASE_BUSY := "busy"
 const PHASE_UNKNOWN := "unknown"
 const PHASE_ENCOUNTER := "encounter"
@@ -70,6 +72,7 @@ var _client: StreamPeerTCP
 var _inbox := PackedByteArray()
 var _observer: Variant
 var _views: Variant
+var _game_log: Variant
 var _handlers: Array = []
 var _queue: Array[Dictionary] = []
 var _log: Array[Dictionary] = []
@@ -160,12 +163,15 @@ func _load_support_scripts() -> void:
 	var base_dir := _base_dir()
 	var observer_script := load(base_dir.path_join(OBSERVER_FILE)) as GDScript
 	var views_script := load(base_dir.path_join(VIEWS_FILE)) as GDScript
-	if observer_script == null or views_script == null:
-		push_error("HarnessBridge: cannot load observer or views scripts from " + base_dir)
+	var game_log_script := load(base_dir.path_join(GAME_LOG_FILE)) as GDScript
+	if observer_script == null or views_script == null or game_log_script == null:
+		push_error("HarnessBridge: cannot load observer, views or game log scripts from " + base_dir)
 		return
 	_views = views_script.new()
 	_observer = observer_script.new()
 	_observer.setup(_views)
+	_game_log = game_log_script.new()
+	_game_log.setup(_views, _observer)
 	for file in HANDLER_FILES:
 		var handler_script := load(base_dir.path_join(HANDLERS_DIR).path_join(file)) as GDScript
 		if handler_script == null:
@@ -259,7 +265,7 @@ func _handle_request(request: Dictionary) -> Dictionary:
 			return await _wait(id, params)
 		"act":
 			return await _act(id, params)
-		"dev_goto_room", "dev_set_chips", "dev_list_rooms", "dev_charm_texts":
+		"dev_goto_room", "dev_set_chips", "dev_list_rooms", "dev_charm_texts", "dev_add_card":
 			return await _dev(id, str(request["method"]), params)
 		_:
 			return _error(id, "unknown_method", "unknown method: " + str(request["method"]))
@@ -310,7 +316,15 @@ func _act(id: int, params: Dictionary) -> Dictionary:
 	if not _offers_action(str(action_id)):
 		return _error(id, "illegal_action", "action is not offered: " + str(action_id), _observation(before))
 	var handler: Variant = before["handler"]
-	if handler == null or not handler.perform(before["ctx"], str(action_id)):
+	var log_mark := _log.size()
+	var is_stand := str(action_id) == STAND_ACTION
+	if is_stand:
+		_append_log(_game_log.begin_player_stand(before["ctx"]["game_controller"]))
+	var performed: bool = handler != null and handler.perform(before["ctx"], str(action_id))
+	if is_stand:
+		_game_log.end_player_stand()
+	if not performed:
+		_log.resize(log_mark)
 		return _error(id, "internal", "handler did not perform action: " + str(action_id))
 	var ended_node: Variant = before["event_node"]
 	if is_instance_valid(ended_node) and handler.has_method("ends_event") and handler.ends_event(str(action_id)):
@@ -358,6 +372,8 @@ func _dev(id: int, method: String, params: Dictionary) -> Dictionary:
 			return _dev_charm_texts(id)
 		"dev_goto_room":
 			return await _dev_goto_room(id, params)
+		"dev_add_card":
+			return await _dev_add_card(id, params)
 		_:
 			return await _dev_set_chips(id, params)
 
@@ -433,6 +449,30 @@ func _dev_set_chips(id: int, params: Dictionary) -> Dictionary:
 	if macro == null:
 		return _error(id, "illegal_action", "no run in progress", _observation(before))
 	macro._set_player_chips_with_feedback(int(raw))
+	return await _wait(id, params)
+
+
+# Adds a card to the run deck through the game's own logical add, as the event card printer does. The card is built
+# from the CARD scene and only needs its id; it is freed at once because the deck keeps ids, not nodes.
+func _dev_add_card(id: int, params: Dictionary) -> Dictionary:
+	var card_id: Variant = params.get("id", null)
+	if typeof(card_id) != TYPE_STRING or str(card_id).is_empty():
+		return _error(id, "bad_params", "id must be a non-empty string")
+	if not CardList.CARD_DICTIONARY.has(card_id):
+		return _error(id, "bad_params", "unknown card: " + str(card_id))
+	var before := _compute_frame()
+	if not _is_settled(before):
+		return _error(id, "illegal_action", "decision is not settled", _observation(before))
+	if before["phase"] == PHASE_ENCOUNTER or before["phase"] == PHASE_ENCOUNTER_CHOICE:
+		return _error(id, "illegal_action", "dev_add_card is not allowed inside an encounter", _observation(before))
+	var macro: Variant = before["ctx"]["macro"]
+	if macro == null:
+		return _error(id, "illegal_action", "no run in progress", _observation(before))
+	var card = Scenes.get_packed_scene(Scenes.SceneTypes.CARD).instantiate()
+	macro.add_child(card)
+	card.set_card_id(card_id)
+	macro.logically_add_card_to_deck(card)
+	card.queue_free()
 	return await _wait(id, params)
 
 
@@ -772,6 +812,8 @@ func _track_frame() -> void:
 	var frame := _compute_frame()
 	_last_signature = str(frame["signature"])
 	_update_phase_log(str(frame["phase"]))
+	for entry in _game_log.track(frame["ctx"]):
+		_append_log(entry)
 	if _clear_pending_dialogue(frame["ctx"]):
 		frame["ready"] = false
 	_update_settle(frame)
@@ -889,8 +931,7 @@ func _append_log(entry: Dictionary) -> void:
 
 
 func _take_log() -> Array[Dictionary]:
-	var entries: Array[Dictionary] = []
-	entries.assign(_log)
+	var entries: Array[Dictionary] = _game_log.finish_act(_log)
 	_log.clear()
 	return entries
 
