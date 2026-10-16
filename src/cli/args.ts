@@ -1,4 +1,5 @@
 import type { LaunchOptions } from "../launcher/index.js";
+import { STUB_KINDS, type StubKind } from "../openrouter/stub.js";
 
 export const DEFAULT_SMOKE_PROFILE = "smoke";
 export const DEFAULT_MAX_DECISIONS = 200;
@@ -35,11 +36,24 @@ export interface EventTestOptions {
   seed: number | undefined;
 }
 
+export interface AgentOptions {
+  // Config file path as given. Undefined means config/agent.json at the repo root.
+  configPath: string | undefined;
+  runs: number;
+  profile: string | undefined;
+  maxDecisions: number | undefined;
+  // Replaces the OpenRouter client with the local stub. Undefined uses OpenRouter.
+  stubModel: StubKind | undefined;
+  // Seed of the random stub. Undefined lets the run pick one and record it.
+  seed: number | undefined;
+}
+
 export type CliCommand =
   | { kind: "help" }
   | { kind: "launch"; options: LaunchOptions }
   | { kind: "smoke"; options: SmokeOptions }
-  | { kind: "event-test"; options: EventTestOptions };
+  | { kind: "event-test"; options: EventTestOptions }
+  | { kind: "agent"; options: AgentOptions };
 
 export function parseCliArgs(argv: readonly string[]): CliCommand {
   const [command, ...rest] = argv;
@@ -55,7 +69,71 @@ export function parseCliArgs(argv: readonly string[]): CliCommand {
   if (command === "event-test") {
     return { kind: "event-test", options: parseEventTestOptions(rest) };
   }
+  if (command === "agent") {
+    return { kind: "agent", options: parseAgentOptions(rest) };
+  }
   throw new Error(`unknown command "${command}"`);
+}
+
+function parseAgentOptions(args: readonly string[]): AgentOptions {
+  const options: AgentOptions = {
+    configPath: undefined,
+    runs: 1,
+    profile: undefined,
+    maxDecisions: undefined,
+    stubModel: undefined,
+    seed: undefined,
+  };
+  for (let index = 0; index < args.length; index += 1) {
+    const flag = args[index] ?? "";
+    switch (flag) {
+      case "--config":
+        options.configPath = readValue(args, index, flag);
+        index += 1;
+        break;
+      case "--runs":
+        options.runs = parsePositiveInteger(readValue(args, index, flag), flag);
+        index += 1;
+        break;
+      case "--profile":
+        options.profile = parseProfileName(readValue(args, index, flag));
+        index += 1;
+        break;
+      case "--max-decisions":
+        options.maxDecisions = parsePositiveInteger(readValue(args, index, flag), flag);
+        index += 1;
+        break;
+      case "--stub-model":
+        options.stubModel = parseStubKind(readValue(args, index, flag));
+        index += 1;
+        break;
+      case "--seed":
+        options.seed = parseSeed(readValue(args, index, flag), flag);
+        index += 1;
+        break;
+      default:
+        throw new Error(`unknown option "${flag}"`);
+    }
+  }
+  if (options.seed !== undefined && options.stubModel !== "random") {
+    throw new Error("--seed needs --stub-model random");
+  }
+  return options;
+}
+
+function parseProfileName(text: string): string {
+  if (!/^[A-Za-z0-9_-]+$/.test(text)) {
+    throw new Error(`invalid profile name "${text}": use letters, digits, "_" or "-"`);
+  }
+  return text;
+}
+
+function parseStubKind(text: string): StubKind {
+  const found = STUB_KINDS.find((kind) => kind === text);
+  if (found === undefined) {
+    throw new Error(`--stub-model must be one of ${STUB_KINDS.join(", ")}, got "${text}"`);
+  }
+  return found;
 }
 
 function parseLaunchOptions(args: readonly string[]): LaunchOptions {

@@ -1,0 +1,422 @@
+import { describe, expect, it } from "vitest";
+import type { ChatMessage, ChatModel, ChatRequest, ChatResult } from "../openrouter/types.js";
+import type { ActResult, Observation } from "../protocol/index.js";
+import type { AgentConfig } from "./config.js";
+import { estimatePromptTokens, promptTokensOf, runAgentRun, STALL_WAIT_MS, type RunSummary } from "./loop.js";
+import {
+  FakeBridge,
+  MemoryRecorder,
+  ScriptedModel,
+  actOk,
+  bridgeError,
+  makeObservation,
+  reply,
+  terminal,
+  testConfig,
+} from "./test-support.js";
+
+const ANSWER_A = '{"actionId":"a"}';
+const ANSWER_B = '{"actionId":"b"}';
+const SYSTEM = "SYSTEM PROMPT";
+const SUMMARY_PROMPT = "SUMMARIZE NOW";
+
+interface Script {
+  waits: (Observation | Error)[];
+  acts?: (ActResult | Error)[];
+  replies: (ChatResult | Error)[];
+  config?: Partial<AgentConfig>;
+  signal?: AbortSignal;
+}
+
+interface Outcome {
+  summary: RunSummary;
+  bridge: FakeBridge;
+  model: ScriptedModel;
+  recorder: MemoryRecorder;
+  logs: string[];
+}
+
+async function run(script: Script, model?: ChatModel): Promise<Outcome> {
+  const bridge = new FakeBridge({ waits: script.waits, acts: script.acts ?? [] });
+  const scripted = new ScriptedModel(script.replies);
+  const recorder = new MemoryRecorder();
+  const logs: string[] = [];
+  const summary = await runAgentRun({
+    bridge,
+    model: model ?? scripted,
+    config: testConfig({ maxDecisions: 100, ...script.config }),
+    systemPrompt: SYSTEM,
+    summaryPrompt: SUMMARY_PROMPT,
+    artifacts: recorder,
+    signal: script.signal ?? new AbortController().signal,
+    log: (line: string) => {
+      logs.push(line);
+    },
+  });
+  return { summary, bridge, model: scripted, recorder, logs };
+}
+
+function at<T>(items: readonly T[], index: number): T {
+  const item = items[index];
+  if (item === undefined) {
+    throw new Error(`no item at index ${String(index)}`);
+  }
+  return item;
+}
+
+function requestAt(model: ScriptedModel, index: number): ChatRequest {
+  return at(model.requests, index);
+}
+
+function messagesAt(model: ScriptedModel, index: number): ChatMessage[] {
+  return [...requestAt(model, index).messages];
+}
+
+describe("runAgentRun: moves", () => {
+  it("plays moves until the run is lost", async () => {
+    const out = await run({
+      waits: [makeObservation(1, ["a", "b"])],
+      replies: [reply(ANSWER_A), reply(ANSWER_A)],
+      acts: [
+        actOk(makeObservation(2, ["a"]), [{ kind: "dialogue", text: "one" }]),
+        actOk(terminal(3, "run_lost")),
+      ],
+    });
+    expect(out.summary.outcome).toBe("lost");
+    expect(out.summary.decisions).toBe(2);
+    expect(out.summary.requests).toBe(2);
+    expect(out.bridge.acts).toEqual(["a", "a"]);
+    expect(out.bridge.waitTimeouts).toEqual([undefined]);
+  });
+
+  it("keeps one growing history: each request extends the previous one exactly", async () => {
+    const out = await run({
+      waits: [makeObservation(1, ["a", "b"])],
+      replies: [reply(ANSWER_A), reply(ANSWER_B), reply(ANSWER_A)],
+      acts: [
+        actOk(makeObservation(2, ["a", "b"]), [{ kind: "dialogue", text: "one" }]),
+        actOk(makeObservation(3, ["a", "b"]), [{ kind: "phase", from: "encounter", to: "run_won" }]),
+        actOk(terminal(4, "run_won")),
+      ],
+    });
+    expect(out.summary.outcome).toBe("won");
+    expect(out.model.requests).toHaveLength(3);
+
+    const first = messagesAt(out.model, 0);
+    expect(first.map((message) => message.role)).toEqual(["system", "user"]);
+    expect(first[0]).toEqual({ role: "system", content: SYSTEM });
+    expect(first[1]?.content).toBe(
+      `## Observation\n\`\`\`json\n${JSON.stringify(makeObservation(1, ["a", "b"]), null, 2)}\n\`\`\`\n\n` +
+        'Answer with one JSON object: {"actionId": <one of decision.actions[].id>}.',
+    );
+
+    const second = messagesAt(out.model, 1);
+    expect(second.slice(0, first.length)).toEqual(first);
+    expect(second.slice(first.length)).toEqual([{ role: "assistant", content: ANSWER_A }, expect.anything()]);
+    expect(at(second, 3).content).toContain("## Result\nAccepted: a (label a)\n- one\n\n## Observation\n");
+
+    const third = messagesAt(out.model, 2);
+    expect(third.slice(0, second.length)).toEqual(second);
+    expect(third.map((message) => message.role)).toEqual(["system", "user", "assistant", "user", "assistant", "user"]);
+    expect(at(third, 5).content).toContain("## Result\nAccepted: b (label b)\n- phase encounter -> run_won\n\n## Observation\n");
+    expect(out.recorder.turns.map((turn) => turn.historyLength)).toEqual([2, 4, 6]);
+  });
+
+  it("reports a refused action in the next Result section and asks again on a fresh observation", async () => {
+    const out = await run({
+      waits: [makeObservation(1, ["a", "b"]), makeObservation(2, ["a", "b"])],
+      replies: [reply(ANSWER_A), reply(ANSWER_B)],
+      acts: [bridgeError("action_rejected", "refused", { errorText: "nope" }), actOk(terminal(3, "run_won"))],
+    });
+    expect(out.summary.outcome).toBe("won");
+    expect(out.summary.rejections).toBe(1);
+    expect(out.bridge.waitTimeouts).toEqual([undefined, undefined]);
+    const second = messagesAt(out.model, 1);
+    expect(at(second, 3).content).toContain("## Result\nRefused (action_rejected): nope\n- (no messages)\n\n## Observation\n");
+    expect(out.recorder.turns[0]?.act).toEqual({ result: "action_rejected", error: "nope" });
+  });
+
+  it("records a refused action and stops after maxConsecutiveRejections in a row", async () => {
+    const refusal = (): Error => bridgeError("illegal_action", "changed", { errorText: "changed" });
+    const out = await run({
+      config: { maxConsecutiveRejections: 2 },
+      waits: [makeObservation(1, ["a"]), makeObservation(2, ["a"]), makeObservation(3, ["a"])],
+      replies: [reply(ANSWER_A), reply(ANSWER_A)],
+      acts: [refusal(), refusal()],
+    });
+    expect(out.summary.outcome).toBe("rejections");
+    expect(out.summary.rejections).toBe(2);
+    expect(out.recorder.turns.map((turn) => turn.act.result)).toEqual(["illegal_action", "illegal_action"]);
+  });
+
+  it("stops at maxDecisions", async () => {
+    const out = await run({
+      config: { maxDecisions: 1 },
+      waits: [makeObservation(1, ["a"])],
+      replies: [reply(ANSWER_A)],
+      acts: [actOk(makeObservation(2, ["a"]))],
+    });
+    expect(out.summary.outcome).toBe("max_decisions");
+    expect(out.summary.decisions).toBe(1);
+  });
+
+  it("stops with budget when the summed cost reaches the limit, before acting", async () => {
+    const out = await run({
+      config: { maxCostUsdPerRun: 0.5 },
+      waits: [makeObservation(1, ["a"])],
+      replies: [reply(ANSWER_A, 0.6)],
+    });
+    expect(out.summary.outcome).toBe("budget");
+    expect(out.bridge.acts).toEqual([]);
+    expect(out.recorder.turns[0]?.act).toEqual({ result: "not_attempted" });
+  });
+
+  it("warns once when the provider reports no cost and counts those requests as zero", async () => {
+    const out = await run({
+      waits: [makeObservation(1, ["a"])],
+      replies: [reply(ANSWER_A, null), reply(ANSWER_A, null)],
+      acts: [actOk(makeObservation(2, ["a"])), actOk(terminal(3, "run_won"))],
+    });
+    expect(out.summary.outcome).toBe("won");
+    expect(out.summary.costUsd).toBe(0);
+    expect(out.logs.filter((line) => line.includes("no usage.cost"))).toHaveLength(1);
+  });
+});
+
+describe("runAgentRun: invalid answers", () => {
+  it("re-asks an invalid answer and keeps the bad answer and the re-ask in the history", async () => {
+    const out = await run({
+      waits: [makeObservation(1, ["a", "b"])],
+      replies: [reply("not json"), reply('{"actionId":"zzz"}'), reply(ANSWER_A)],
+      acts: [actOk(terminal(2, "run_won"))],
+    });
+    expect(out.summary.outcome).toBe("won");
+    expect(out.summary.reAsks).toBe(2);
+    expect(out.recorder.turns.map((turn) => turn.attempt)).toEqual([1, 2, 3]);
+
+    const second = messagesAt(out.model, 1);
+    expect(second.slice(-2)).toEqual([
+      { role: "assistant", content: "not json" },
+      {
+        role: "user",
+        content:
+          "Your answer was invalid: the answer contained no JSON object. Valid ids: a, b. Answer again with one JSON object.",
+      },
+    ]);
+    const third = messagesAt(out.model, 2);
+    expect(third).toHaveLength(6);
+    expect(at(third, 2)).toEqual({ role: "assistant", content: "not json" });
+    expect(third.at(-2)).toEqual({ role: "assistant", content: '{"actionId":"zzz"}' });
+    expect(third.at(-1)?.content).toContain('actionId "zzz" is not offered. Valid ids: a, b.');
+    expect(out.recorder.turns[0]?.parseError).toBe("the answer contained no JSON object.");
+  });
+
+  it("treats an empty answer as invalid", async () => {
+    const out = await run({
+      waits: [makeObservation(1, ["a"])],
+      replies: [reply(""), reply(ANSWER_A)],
+      acts: [actOk(terminal(2, "run_won"))],
+    });
+    expect(out.summary.outcome).toBe("won");
+    expect(messagesAt(out.model, 1).at(-1)?.content).toContain("Your answer was invalid: the answer was empty.");
+  });
+
+  it("stops with agent_error when the re-asks run out and never picks an action", async () => {
+    const out = await run({
+      config: { maxInvalidRetries: 1 },
+      waits: [makeObservation(1, ["a"])],
+      replies: [reply("x"), reply("y")],
+    });
+    expect(out.summary.outcome).toBe("agent_error");
+    expect(out.summary.requests).toBe(2);
+    expect(out.bridge.acts).toEqual([]);
+  });
+
+  it("stops with agent_error when the model request fails", async () => {
+    const out = await run({ waits: [makeObservation(1, ["a"])], replies: [new Error("boom")] });
+    expect(out.summary.outcome).toBe("agent_error");
+    expect(out.summary.message).toBe("model request failed: boom");
+    expect(out.recorder.turns[0]?.modelError).toBe("model request failed: boom");
+  });
+
+  it("stops as interrupted when aborted during a model request", async () => {
+    const controller = new AbortController();
+    const model: ChatModel = {
+      id: "aborting",
+      complete: () => {
+        controller.abort();
+        return Promise.reject(new Error("aborted"));
+      },
+    };
+    const out = await run({ waits: [makeObservation(1, ["a"])], replies: [], signal: controller.signal }, model);
+    expect(out.summary.outcome).toBe("interrupted");
+  });
+
+  it("stops as interrupted when aborted before the first request", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const out = await run({ waits: [makeObservation(1, ["a"])], replies: [], signal: controller.signal });
+    expect(out.summary.outcome).toBe("interrupted");
+    expect(out.model.requests).toHaveLength(0);
+  });
+});
+
+describe("runAgentRun: bridge stalls and failures", () => {
+  it("waits again after a timed-out act and carries on", async () => {
+    const out = await run({
+      waits: [makeObservation(1, ["a"]), terminal(2, "run_won")],
+      replies: [reply(ANSWER_A)],
+      acts: [bridgeError("timeout", "slow")],
+    });
+    expect(out.summary.outcome).toBe("won");
+    expect(out.bridge.waitTimeouts).toEqual([undefined, STALL_WAIT_MS]);
+    expect(out.recorder.turns[0]?.act).toEqual({ result: "timeout", error: "bridge error timeout: slow" });
+  });
+
+  it("gives up after the stall waits with bridge_error and a debug dump", async () => {
+    const timeout = (): Error => bridgeError("timeout", "slow");
+    const out = await run({
+      waits: [makeObservation(1, ["a"]), timeout(), timeout(), timeout()],
+      replies: [reply(ANSWER_A)],
+      acts: [timeout()],
+    });
+    expect(out.summary.outcome).toBe("bridge_error");
+    expect(out.bridge.waitTimeouts).toEqual([undefined, STALL_WAIT_MS, STALL_WAIT_MS, STALL_WAIT_MS]);
+    expect(out.bridge.observeCalls).toBe(1);
+    expect(out.recorder.debugDumps).toHaveLength(1);
+  });
+
+  it("stops with bridge_error and a debug dump on phase unknown", async () => {
+    const out = await run({ waits: [makeObservation(1, [], { phase: "unknown", decision: null })], replies: [] });
+    expect(out.summary.outcome).toBe("bridge_error");
+    expect(out.recorder.debugDumps).toHaveLength(1);
+  });
+
+  it("stops with bridge_error and no dump when an act fails outright", async () => {
+    const out = await run({
+      waits: [makeObservation(1, ["a"])],
+      replies: [reply(ANSWER_A)],
+      acts: [new Error("socket gone")],
+    });
+    expect(out.summary.outcome).toBe("bridge_error");
+    expect(out.summary.message).toBe("socket gone");
+    expect(out.recorder.debugDumps).toHaveLength(0);
+  });
+});
+
+describe("runAgentRun: reasoning in the history", () => {
+  it.each([true, false])("includes the reasoning only when includeReasoningInHistory is %s", async (include) => {
+    const out = await run({
+      config: { includeReasoningInHistory: include },
+      waits: [makeObservation(1, ["a"])],
+      replies: [reply(ANSWER_A, 0, 10, "THINK"), reply(ANSWER_A)],
+      acts: [actOk(makeObservation(2, ["a"])), actOk(terminal(3, "run_won"))],
+    });
+    const assistant = at(messagesAt(out.model, 1), 2);
+    expect(assistant.content).toBe(ANSWER_A);
+    if (include) {
+      expect(assistant).toEqual({ role: "assistant", content: ANSWER_A, reasoning: "THINK" });
+    } else {
+      expect(assistant).not.toHaveProperty("reasoning");
+    }
+  });
+});
+
+describe("runAgentRun: summaries", () => {
+  it("summarizes once prompt tokens reach the threshold and then replaces the history", async () => {
+    const out = await run({
+      config: { summarizeAtTokens: 100, summaryMaxOutputTokens: 777 },
+      waits: [makeObservation(1, ["a", "b"])],
+      replies: [reply(ANSWER_A, 0, 150), reply("A SUMMARY", 0, 9000), reply(ANSWER_A, 0, 10)],
+      acts: [actOk(makeObservation(2, ["a", "b"])), actOk(terminal(3, "run_won"))],
+    });
+    expect(out.summary.outcome).toBe("won");
+    expect(out.summary.summaries).toBe(1);
+    expect(out.recorder.turns.map((turn) => turn.kind)).toEqual(["move", "summary", "move"]);
+
+    const first = messagesAt(out.model, 0);
+    const summaryRequest = requestAt(out.model, 1);
+    expect(summaryRequest.responseSchema).toBeNull();
+    expect(summaryRequest.maxOutputTokens).toBe(777);
+    expect(summaryRequest.messages.at(-1)).toEqual({ role: "user", content: SUMMARY_PROMPT });
+    expect(summaryRequest.messages.slice(0, -1)).toEqual([...first, { role: "assistant", content: ANSWER_A }]);
+    expect(out.recorder.turns[1]?.historyLength).toBe(4);
+    expect(out.recorder.turns[1]?.content).toBe("A SUMMARY");
+
+    const afterSummary = messagesAt(out.model, 2);
+    expect(afterSummary).toHaveLength(2);
+    expect(afterSummary[0]).toEqual({ role: "system", content: SYSTEM });
+    expect(afterSummary[1]?.role).toBe("user");
+    expect(afterSummary[1]?.content).toContain(
+      "## Summary of the run so far\n\nA SUMMARY\n\n## Result\nAccepted: a (label a)\n- (no messages)\n\n## Observation\n",
+    );
+    expect(afterSummary[1]?.content).toContain(JSON.stringify(makeObservation(2, ["a", "b"]), null, 2));
+  });
+
+  it("retries an empty summary and continues once it is not empty", async () => {
+    const out = await run({
+      config: { summarizeAtTokens: 100, maxInvalidRetries: 1 },
+      waits: [makeObservation(1, ["a"])],
+      replies: [reply(ANSWER_A, 0, 150), reply(""), reply("A SUMMARY"), reply(ANSWER_A)],
+      acts: [actOk(makeObservation(2, ["a"])), actOk(terminal(3, "run_won"))],
+    });
+    expect(out.summary.outcome).toBe("won");
+    expect(out.summary.summaries).toBe(1);
+    const summaryTurns = out.recorder.turns.filter((turn) => turn.kind === "summary");
+    expect(summaryTurns.map((turn) => turn.parseError)).toEqual(["the summary was empty.", null]);
+    // The empty attempt and its retry send the same history.
+    expect(messagesAt(out.model, 2)).toEqual(messagesAt(out.model, 1));
+  });
+
+  it("stops with agent_error when the summaries stay empty", async () => {
+    const out = await run({
+      config: { summarizeAtTokens: 100, maxInvalidRetries: 1 },
+      waits: [makeObservation(1, ["a"])],
+      replies: [reply(ANSWER_A, 0, 150), reply(""), reply("   ")],
+      acts: [actOk(makeObservation(2, ["a"]))],
+    });
+    expect(out.summary.outcome).toBe("agent_error");
+    expect(out.summary.message).toBe("no summary after 2 requests: the summary was empty.");
+    expect(out.summary.summaries).toBe(0);
+    expect(out.bridge.acts).toEqual(["a"]);
+  });
+
+  it("estimates prompt tokens from the history when the provider reports none", async () => {
+    const out = await run({
+      config: { summarizeAtTokens: 1 },
+      waits: [makeObservation(1, ["a"])],
+      replies: [reply(ANSWER_A, 0, 0), reply("A SUMMARY", 0, 0), reply(ANSWER_A, 0, 0)],
+      acts: [actOk(makeObservation(2, ["a"])), actOk(terminal(3, "run_won"))],
+    });
+    expect(out.recorder.turns.map((turn) => turn.kind)).toEqual(["move", "summary", "move"]);
+    expect(out.summary.summaries).toBe(1);
+  });
+
+  it("does not summarize below the threshold", async () => {
+    const out = await run({
+      config: { summarizeAtTokens: 100 },
+      waits: [makeObservation(1, ["a"])],
+      replies: [reply(ANSWER_A, 0, 99), reply(ANSWER_A, 0, 99)],
+      acts: [actOk(makeObservation(2, ["a"])), actOk(terminal(3, "run_won"))],
+    });
+    expect(out.recorder.turns.map((turn) => turn.kind)).toEqual(["move", "move"]);
+    expect(out.summary.summaries).toBe(0);
+  });
+});
+
+describe("prompt token estimate", () => {
+  it("is the history's characters divided by 4", () => {
+    const messages: ChatMessage[] = [
+      { role: "system", content: "12345678" },
+      { role: "user", content: "abcd" },
+      { role: "assistant", content: "ab", reasoning: "cdef" },
+    ];
+    expect(estimatePromptTokens(messages)).toBe(4);
+  });
+
+  it("uses the provider's count when it is positive, else the estimate", () => {
+    const messages: ChatMessage[] = [{ role: "system", content: "12345678" }];
+    expect(promptTokensOf(reply("x", 0, 42), messages)).toBe(42);
+    expect(promptTokensOf(reply("x", 0, 0), messages)).toBe(2);
+  });
+});

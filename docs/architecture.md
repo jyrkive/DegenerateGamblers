@@ -27,7 +27,11 @@ src/
   protocol/              TS types and zod schemas for every message (single source of truth for the schema)
   bridge-client/         BridgeClient: connect, send, correlate responses, timeouts
   launcher/              launch-dir preparation, override.cfg, spawning, connecting
-  cli/                   developer CLI: launch, observe, act, interactive play, smoke run
+  cli/                   developer CLI: launch, observe, act, interactive play, smoke run, agent
+  agent/                 OpenRouter agent loop: prompt building, answer parsing, run artifacts (§5.1)
+  openrouter/            minimal chat-completions client over fetch
+config/agent.json        agent loop configuration (§5.1)
+prompts/                 system prompt and game primer for the agent
 docs/                    this document
 output/                  logs and run artifacts (git-ignored, ESLint-ignored)
 ```
@@ -318,7 +322,71 @@ While a real-time element is active, its decision stays settled as the values ch
   - CLI subcommands:
     - `launch` keeps the game running and opens an interactive prompt that prints observations and accepts action ids.
     - `smoke` plays until the run ends or N decisions pass, logging every observation to `output/runs/`. `--policy first` (default) takes the first safe action (hit below 17, the first relic, the first choice). `--policy random --seed <n>` draws uniformly among the offered actions with a seeded generator, never `main_menu` or `try_again`; without `--seed` the run picks and logs a seed. At the end it prints action coverage (accepted actions by kind) and every rejected action with its error text. A debug dump is recorded when the run stops with no decision offered, in an unknown phase, or after a bridge timeout.
-- **Agent loop:** later milestone. It calls models via OpenRouter, renders observations into prompts, and selects action ids. It must use only non-debug observations.
+- **Agent loop:** see §5.1.
+
+### 5.1 Agent loop (milestone 4)
+
+User decisions (2026-10-16): the model is Xiaomi MiMo V2.6 Flash (`xiaomi/mimo-v2.6-flash` on OpenRouter), observations are shown as raw JSON, the reasoning level is a config knob starting at `high`, and the user judges the play. Everything else below is a harness ruling.
+
+- **Modules:** `src/agent/` holds the loop. `src/openrouter/` holds a minimal OpenRouter chat-completions client that uses Node's global `fetch`, with no SDK dependency. The CLI subcommand is `agent`.
+- **Config file:** `config/agent.json` (committed, edited by the user), validated with zod. Unknown keys are an error. CLI flags override only `--config <path>`, `--runs <n>`, `--profile <name>` and `--max-decisions <n>`. Fields and defaults:
+
+  | field | default | meaning |
+  |---|---|---|
+  | `model` | `"xiaomi/mimo-v2.6-flash"` | OpenRouter model id |
+  | `reasoningEffort` | `"high"` | sent as `reasoning: { effort }`. One of `max`, `xhigh`, `high`, `medium`, `low`, `minimal`, `none` |
+  | `maxOutputTokens` | `32768` | `max_tokens` per request (reasoning and answer share it) |
+  | `temperature` | `null` | omitted from the request when null |
+  | `providerRouting` | `{ "require_parameters": true }` | passed through as the request's `provider` object |
+  | `apiKeyEnv` | `"OPENROUTER_API_KEY"` | name of the env var holding the key (see `envFile`). The key is never written to config, logs or run artifacts |
+  | `envFile` | `".env"` | repo-relative file loaded with `process.loadEnvFile` if it exists. Variables already in the environment win. The file is git-ignored |
+  | `summarizeAtTokens` | `262144` | once a response reports `usage.prompt_tokens` at or above this, the history is summarized before the next move (a quarter of the 1M context) |
+  | `summaryMaxOutputTokens` | `16384` | `max_tokens` for a summary request |
+  | `summaryPromptFile` | `"prompts/summarize.md"` | the instruction sent to ask for a summary |
+  | `includeReasoningInHistory` | `false` | when true, each assistant message in the history also carries the `reasoning` text the model returned |
+  | `maxInvalidRetries` | `3` | re-asks per decision after an unparseable answer or an id that is not offered |
+  | `maxConsecutiveRejections` | `5` | consecutive `action_rejected`/`illegal_action` results before the run stops |
+  | `maxDecisions` | `3000` | accepted actions per run before it stops |
+  | `maxCostUsdPerRun` | `5` | the run stops once the summed `usage.cost` reaches this |
+  | `requestTimeoutMs` | `600000` | per HTTP request |
+  | `httpRetries` | `5` | retries on network errors, 408, 429 and 5xx, with exponential backoff from 2 s (honouring `Retry-After`) |
+  | `promptFiles` | `["prompts/system.md", "prompts/game-primer.md"]` | concatenated in order into the system message |
+  | `profile` | `"agent"` | launcher profile (`DnDG_harness_<profile>`) |
+  | `freshProfile` | `true` | delete the profile before each run (via the launcher's guarded delete) |
+  | `timeScale`, `animationSpeed` | `1`, `null` | passed to `configure`; null leaves the game setting alone |
+  | `windowed` | `true` | |
+
+- **User decision (2026-10-16): one growing chat history per run**, to maximize prompt caching. Cache reads for this model cost 2% of the uncached input price. The history is append-only between summaries, so every request extends the previous one and the whole prefix stays cacheable:
+  1. `system`: the prompt files, unchanged for the whole run.
+  2. `user` (first move): `## Observation` followed by the observation as `JSON.stringify(observation, null, 2)` in a ```json fence, then the answer instruction line `Answer with one JSON object: {"actionId": <one of decision.actions[].id>}.`
+  3. `assistant`: the model's `content` exactly as returned. If `includeReasoningInHistory`, the message also carries `reasoning: <text>`.
+  4. `user` (each later move): `## Result`, then one line: `Accepted: <actionId> (<label>)`, `Refused (illegal_action): <text>` or `Refused (action_rejected): <text>`. Then each log entry from that `act` as `- <text>` (phase entries as `- phase <from> -> <to>`), or `- (no messages)`. Then `## Observation` and the answer instruction line as in step 2. After a refusal, the observation is the fresh one from `wait()`.
+  5. Steps 3 and 4 repeat.
+
+  Observations are sent raw and in full every time, unmodified.
+- **Summarization (user decision, 2026-10-16).** After any model response whose `usage.prompt_tokens >= summarizeAtTokens`, the loop summarizes before sending the next move:
+  - The summary request is the full history plus one `user` message containing the text of `summaryPromptFile`.
+  - It has no `response_format`, and its `max_tokens` is `summaryMaxOutputTokens`.
+  - The answer is plain text. An empty answer is retried up to `maxInvalidRetries` times, then the run stops with `agent_error`.
+  - The history is then replaced by: `system` (unchanged); then one `user` message holding `## Summary of the run so far`, the summary text, and the pending `## Result` / `## Observation` section that would have been sent next.
+  - Each later summary therefore folds in the earlier ones.
+  - When the provider reports no `prompt_tokens` (e.g. the stub), the loop estimates it as the total characters of the history divided by 4.
+- **Answer format:** `response_format: { type: "json_schema", json_schema: { name: "move", strict: true, schema } }`. The schema is built per decision: `{ actionId: enum of the offered ids }`, required, no extra properties. Parsing doesn't depend on the provider honouring the schema: the client takes `message.content`, strips a code fence if present, `JSON.parse`s the first balanced JSON object and validates it with zod.
+- **Invalid answers:**
+  - A parse failure, an empty `content` (e.g. `finish_reason: "length"`) or an `actionId` not in `decision.actions` triggers a re-ask.
+  - The re-ask appends the assistant's bad content (or `""`) and a `user` message: `Your answer was invalid: <error>. Valid ids: <ids>. Answer again with one JSON object.` Both stay in the history.
+  - After `maxInvalidRetries` failed re-asks the run stops with outcome `agent_error`. The harness never picks an action on the agent's behalf.
+- **Acting:** the loop calls `act(actionId)`. `illegal_action` (e.g. the decision changed during model latency in a real-time event) and `action_rejected` are reported in the next `## Result` with their text. Then the loop calls `wait()` for a fresh settled observation and asks again. Real time is never frozen while the model thinks (§4.1).
+- **Observation source:** only `wait()` and `act()` results. `observe({debug:true})` is called only when a run stops abnormally (bridge timeout, unknown phase, a stall). Its dump goes to the run artifacts and is never shown to the agent. Dev methods are never enabled (§3).
+- **Run start and end:** launch the game (fresh profile if configured), `configure`, then play from the title screen. The agent chooses `new_game`, the deck, everything. A run ends at phase `run_won` or `run_lost` (outcome `won` or `lost`), and the agent is not asked to choose `try_again`/`main_menu`. Other outcomes are `max_decisions`, `budget`, `agent_error`, `rejections`, `bridge_error` and `interrupted` (Ctrl+C: finish the current write, dispose the game, exit 130). `--runs <n>` plays n runs in sequence, each with its own launch and fresh profile.
+- **Artifacts** (for the user's judging), in `output/agent-runs/<UTC timestamp>-<run index>/`:
+  - `config.json`: the effective config (without the key), the prompt file hashes, the bridge `hello`, and the git commit (`git rev-parse HEAD`, or null).
+  - `turns.jsonl`: one line per model request, with `kind: "move"` or `"summary"`. It holds `seq`, phase, `attempt`, the history length in messages, the messages appended for this request (the full observation is inside them), the model's raw `content` (for a summary, the summary text), its `reasoning` text when returned, `finish_reason`, `usage` (prompt, cached, completion and reasoning tokens, `cost`), latency in ms, the chosen `actionId` (or the parse error), and the `act` result (`log` entries or the error).
+  - `summary.json`: the outcome, the final run state (floor, HP, chips, encounters won if available), decisions, re-asks, rejections, summaries, tokens (including cached), cost and wall time. It is also printed at the end.
+- **Cost:** request `usage: { include: true }`. Cost comes from `usage.cost` when present, else 0, with a warning logged once.
+- **Bridge stalls:** a `timeout` from `act` or `wait` is followed by up to 3 more `wait({timeoutMs: 60000})` calls, because long busy stretches such as the Rat Maze race are legitimate. After that, or on phase `unknown`, the run stops with `bridge_error` and a debug dump.
+- **Stub model (testing only):** `--stub-model first|random` replaces the OpenRouter client with a local stub. The stub answers in the same JSON text format, choosing the first offered id or a seeded random one (never `main_menu`/`try_again`), For a summary request (no schema) it answers `stub summary of <n> messages`. A live game run therefore exercises the whole loop, including parsing, summarization (with a low `summarizeAtTokens` in a test config) and artifacts, at no API cost. Artifacts record `model: "stub:<kind>"`.
+- **Testing:** the OpenRouter client is an interface, so the loop is unit-tested with a scripted fake model and a fake bridge. The tests cover retries, re-asks, the budget stop, the exact history shape (append-only prefix), summarization and the history reset, and a key that never appears in the artifacts. The live test is one real run with the configured model.
 
 ## 6. Milestones
 

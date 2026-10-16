@@ -132,3 +132,55 @@ describe("parseCliArgs for dev launches and event tests", () => {
     expect(() => parseCliArgs(["event-test", "--room", "x", "--dev"])).toThrow(/unknown option "--dev"/);
   });
 });
+
+describe("parseCliArgs agent", () => {
+  it("uses the defaults when no flag is given", () => {
+    expect(parseCliArgs(["agent"])).toEqual({
+      kind: "agent",
+      options: {
+        configPath: undefined,
+        runs: 1,
+        profile: undefined,
+        maxDecisions: undefined,
+        stubModel: undefined,
+        seed: undefined,
+      },
+    });
+  });
+
+  it("parses every agent flag", () => {
+    expect(
+      parseCliArgs([
+        "agent",
+        "--config",
+        "my.json",
+        "--runs",
+        "3",
+        "--profile",
+        "trial_1",
+        "--max-decisions",
+        "150",
+        "--stub-model",
+        "random",
+        "--seed",
+        "7",
+      ]),
+    ).toEqual({
+      kind: "agent",
+      options: {
+        configPath: "my.json",
+        runs: 3,
+        profile: "trial_1",
+        maxDecisions: 150,
+        stubModel: "random",
+        seed: 7,
+      },
+    });
+  });
+
+  it("rejects --seed without --stub-model random, an unknown stub kind, and --dev", () => {
+    expect(() => parseCliArgs(["agent", "--seed", "7"])).toThrow(/--seed needs --stub-model random/);
+    expect(() => parseCliArgs(["agent", "--stub-model", "smart"])).toThrow(/--stub-model must be one of/);
+    expect(() => parseCliArgs(["agent", "--dev"])).toThrow(/unknown option "--dev"/);
+  });
+});

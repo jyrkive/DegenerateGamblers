@@ -1,6 +1,7 @@
 import { createInterface } from "node:readline";
 import { BridgeError, type BridgeClient } from "../bridge-client/index.js";
 import { launchGame, type GameLaunch, type LaunchOptions } from "../launcher/index.js";
+import { runAgent } from "../agent/run.js";
 import { parseCliArgs, parsePositiveNumber } from "./args.js";
 import { runEventTest, runSmoke } from "./smoke.js";
 
@@ -9,6 +10,8 @@ const USAGE = `usage:
   npm run cli -- smoke [--profile <name>] [--fresh] [--max-decisions <n>] [--time-scale <factor>]
                        [--animation-speed <factor>] [--headless] [--policy first|random|explore] [--seed <n>]
   npm run cli -- event-test --room <id> [--chips <n>] [--policy explore|first|random] [--seed <n>]
+  npm run cli -- agent [--config <path>] [--runs <n>] [--profile <name>] [--max-decisions <n>]
+                       [--stub-model first|random] [--seed <n>]
 
 REPL commands:
   observe                              print the current observation
@@ -40,6 +43,10 @@ async function main(): Promise<void> {
   }
   if (command.kind === "event-test") {
     process.exitCode = await runEventTest(command.options);
+    return;
+  }
+  if (command.kind === "agent") {
+    process.exitCode = await runAgent(command.options);
     return;
   }
   await runLaunch(command.options);

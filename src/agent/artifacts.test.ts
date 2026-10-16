@@ -1,0 +1,65 @@
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { RunArtifacts, readGitCommit, runDirName } from "./artifacts.js";
+
+const REPO_ROOT = fileURLToPath(new URL("../../", import.meta.url));
+const SECRET = "sk-or-test-secret-value";
+
+let root = "";
+
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), "dndg-agent-artifacts-"));
+});
+
+afterEach(async () => {
+  await rm(root, { recursive: true, force: true });
+});
+
+describe("runDirName", () => {
+  it("names the folder by UTC timestamp and run index", () => {
+    expect(runDirName(new Date("2026-10-16T08:30:03.123Z"), 2)).toBe("20261016T083003Z-2");
+  });
+});
+
+describe("RunArtifacts", () => {
+  it("never writes the secret to any file", async () => {
+    const artifacts = await RunArtifacts.create({ outputRoot: root, now: new Date(), runIndex: 1, secrets: [SECRET] });
+    await artifacts.writeConfig({ note: `key ${SECRET}` });
+    await artifacts.appendTurn({ content: SECRET, act: { result: "not_attempted" } });
+    await artifacts.writeSummary({ message: SECRET });
+    await artifacts.writeDebug({ message: SECRET });
+
+    for (const name of ["config.json", "turns.jsonl", "summary.json", "debug.json"]) {
+      const text = await readFile(join(artifacts.dir, name), "utf8");
+      expect(text).not.toContain(SECRET);
+      expect(text).toContain("[redacted]");
+    }
+  });
+
+  it("writes config.json only once per run", async () => {
+    const artifacts = await RunArtifacts.create({ outputRoot: root, now: new Date(), runIndex: 1, secrets: [] });
+    await artifacts.writeConfig({ runIndex: 1 });
+    await expect(artifacts.writeConfig({ runIndex: 1 })).rejects.toThrow(/already written/);
+  });
+
+  it("appends one JSON line per turn", async () => {
+    const artifacts = await RunArtifacts.create({ outputRoot: root, now: new Date(), runIndex: 1, secrets: [] });
+    await artifacts.appendTurn({ kind: "move", seq: 1 });
+    await artifacts.appendTurn({ kind: "summary", seq: 2 });
+    const lines = (await readFile(join(artifacts.dir, "turns.jsonl"), "utf8")).trim().split("\n");
+    expect(lines.map((line) => (JSON.parse(line) as { kind: string }).kind)).toEqual(["move", "summary"]);
+  });
+});
+
+describe("readGitCommit", () => {
+  it("returns the HEAD commit of this repository", async () => {
+    expect(await readGitCommit(REPO_ROOT)).toMatch(/^[0-9a-f]{40}$/);
+  });
+
+  it("returns null outside a repository", async () => {
+    expect(await readGitCommit(root)).toBeNull();
+  });
+});

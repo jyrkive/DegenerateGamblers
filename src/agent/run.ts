@@ -1,0 +1,289 @@
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import type { AgentOptions } from "../cli/args.js";
+import { BridgeConnectionError, BridgeError, BridgeProtocolError } from "../bridge-client/index.js";
+import { DEFAULT_LAUNCH_CONFIG, launchGame, type GameLaunch } from "../launcher/index.js";
+import { OpenRouterClient } from "../openrouter/client.js";
+import { StubModel, type StubKind } from "../openrouter/stub.js";
+import type { ChatModel } from "../openrouter/types.js";
+import { RunArtifacts, readGitCommit, readPromptFiles, type PromptFileHash } from "./artifacts.js";
+import { loadAgentConfig, type AgentConfig } from "./config.js";
+import { loadEnvFileIfPresent } from "./env.js";
+import { runAgentRun, type RunOutcome, type RunSummary } from "./loop.js";
+import { buildSystemPrompt } from "./prompt.js";
+
+const REPO_ROOT = fileURLToPath(new URL("../../", import.meta.url));
+const DEFAULT_CONFIG_PATH = join(REPO_ROOT, "config", "agent.json");
+const AGENT_RUNS_DIR = join(DEFAULT_LAUNCH_CONFIG.outputDir, "agent-runs");
+const EXIT_USAGE = 2;
+const EXIT_INTERRUPTED = 130;
+
+// A problem with the setup (config, prompt files, API key). Reported without launching the game.
+class SetupError extends Error {}
+
+interface AgentSetup {
+  config: AgentConfig;
+  systemPrompt: string;
+  summaryPrompt: string;
+  promptHashes: PromptFileHash[];
+  apiKey: string;
+  stubKind: StubKind | undefined;
+  // Seed of the random stub for the first run. Run i uses seed + i - 1.
+  seed: number | undefined;
+  runs: number;
+}
+
+// Runs the agent loop for `runs` games in sequence, each with its own launch and artifacts folder. Returns the exit code.
+export async function runAgent(options: AgentOptions): Promise<number> {
+  let setup: AgentSetup;
+  try {
+    setup = await prepareSetup(options);
+  } catch (error: unknown) {
+    console.error(errorText(error));
+    return EXIT_USAGE;
+  }
+
+  const controller = new AbortController();
+  const current: { game: GameLaunch | undefined } = { game: undefined };
+  const onInterrupt = (): void => {
+    if (controller.signal.aborted) {
+      console.log("second Ctrl+C: closing the game now");
+      const closing = current.game?.dispose() ?? Promise.resolve();
+      void closing.finally(() => {
+        process.exit(EXIT_INTERRUPTED);
+      });
+      return;
+    }
+    controller.abort();
+    console.log("Ctrl+C: finishing the current write, then closing the game");
+  };
+  process.on("SIGINT", onInterrupt);
+  try {
+    let exitCode = 0;
+    for (let runIndex = 1; runIndex <= setup.runs; runIndex += 1) {
+      const outcome = await runOnce(setup, runIndex, controller.signal, (game) => {
+        current.game = game;
+      });
+      exitCode = Math.max(exitCode, exitCodeOf(outcome));
+      if (controller.signal.aborted) {
+        break;
+      }
+    }
+    return controller.signal.aborted ? EXIT_INTERRUPTED : exitCode;
+  } catch (error: unknown) {
+    console.error(errorText(error));
+    return 1;
+  } finally {
+    process.off("SIGINT", onInterrupt);
+  }
+}
+
+async function prepareSetup(options: AgentOptions): Promise<AgentSetup> {
+  const configPath = options.configPath === undefined ? DEFAULT_CONFIG_PATH : resolve(options.configPath);
+  const loaded = await loadAgentConfig(configPath);
+  const config: AgentConfig = {
+    ...loaded,
+    profile: options.profile ?? loaded.profile,
+    maxDecisions: options.maxDecisions ?? loaded.maxDecisions,
+  };
+  const prompts = await readPromptFiles(config.promptFiles, REPO_ROOT);
+  const summaryPrompt = await readPromptFiles([config.summaryPromptFile], REPO_ROOT);
+
+  let apiKey = "";
+  if (options.stubModel === undefined) {
+    loadEnvFileIfPresent(join(REPO_ROOT, config.envFile));
+    const key = process.env[config.apiKeyEnv];
+    if (key === undefined || key === "") {
+      throw new SetupError(
+        `the environment variable ${config.apiKeyEnv} is not set; put your OpenRouter API key in it (the key is never written to disk)`,
+      );
+    }
+    apiKey = key;
+  }
+  return {
+    config,
+    systemPrompt: buildSystemPrompt(prompts.texts),
+    summaryPrompt: summaryPrompt.texts[0] ?? "",
+    promptHashes: [...prompts.hashes, ...summaryPrompt.hashes],
+    apiKey,
+    stubKind: options.stubModel,
+    seed: options.stubModel === "random" ? (options.seed ?? randomSeed()) : undefined,
+    runs: options.runs,
+  };
+}
+
+async function runOnce(
+  setup: AgentSetup,
+  runIndex: number,
+  signal: AbortSignal,
+  onGame: (active: GameLaunch | undefined) => void,
+): Promise<RunOutcome> {
+  const startedAt = new Date();
+  const artifacts = await RunArtifacts.create({
+    outputRoot: AGENT_RUNS_DIR,
+    now: startedAt,
+    runIndex,
+    secrets: setup.apiKey === "" ? [] : [setup.apiKey],
+  });
+  const seed = setup.seed === undefined ? undefined : setup.seed + runIndex - 1;
+  const model = createModel(setup, seed);
+  const config: AgentConfig = setup.stubKind === undefined ? setup.config : { ...setup.config, model: model.id };
+  console.log(
+    `run ${String(runIndex)} of ${String(setup.runs)}: profile ${config.profile}${config.freshProfile ? " (fresh)" : ""}, ` +
+      `model ${config.model}${seed === undefined ? "" : `, seed ${String(seed)}`}`,
+  );
+  console.log(`artifacts: ${artifacts.dir}`);
+
+  let game: GameLaunch;
+  try {
+    game = await launchGame({
+      profile: config.profile,
+      freshProfile: config.freshProfile,
+      windowed: config.windowed,
+      headless: false,
+      timeScale: config.timeScale,
+      dev: false,
+    });
+  } catch (error: unknown) {
+    const message = errorText(error);
+    await artifacts.writeConfig(configRecord(runIndex, startedAt, config, seed, setup.promptHashes, null));
+    await artifacts.writeSummary(summaryRecord(runIndex, startedAt, config, seed, bridgeFailure(message, startedAt)));
+    console.error(message);
+    return "bridge_error";
+  }
+  onGame(game);
+  try {
+    console.log(`game process ${String(game.child.pid)} started, log: ${game.logPath}`);
+    await artifacts.writeConfig(
+      configRecord(runIndex, startedAt, config, seed, setup.promptHashes, {
+        hello: game.hello,
+        gitCommit: await readGitCommit(REPO_ROOT),
+      }),
+    );
+    let summary: RunSummary;
+    try {
+      await game.client.configure({
+        timeScale: config.timeScale,
+        ...(config.animationSpeed === null ? {} : { animationSpeed: config.animationSpeed }),
+      });
+      summary = await runAgentRun({
+        bridge: game.client,
+        model,
+        config,
+        systemPrompt: setup.systemPrompt,
+        summaryPrompt: setup.summaryPrompt,
+        artifacts,
+        signal,
+        log: (line: string) => {
+          console.log(line);
+        },
+      });
+    } catch (error: unknown) {
+      if (!isBridgeFailure(error)) {
+        throw error;
+      }
+      summary = bridgeFailure(errorText(error), startedAt);
+    }
+    await artifacts.writeSummary(summaryRecord(runIndex, startedAt, config, seed, summary));
+    console.log(`outcome: ${summary.outcome} (${summary.message})`);
+    console.log(JSON.stringify(summary, null, 2));
+    return summary.outcome;
+  } finally {
+    onGame(undefined);
+    await game.dispose();
+    console.log("game closed");
+  }
+}
+
+function createModel(setup: AgentSetup, seed: number | undefined): ChatModel {
+  if (setup.stubKind === undefined) {
+    return new OpenRouterClient({
+      apiKey: setup.apiKey,
+      requestTimeoutMs: setup.config.requestTimeoutMs,
+      httpRetries: setup.config.httpRetries,
+    });
+  }
+  return new StubModel(setup.stubKind, seed ?? 0);
+}
+
+function configRecord(
+  runIndex: number,
+  startedAt: Date,
+  config: AgentConfig,
+  seed: number | undefined,
+  promptFiles: PromptFileHash[],
+  bridge: { hello: unknown; gitCommit: string | null } | null,
+): Record<string, unknown> {
+  return {
+    runIndex,
+    startedAt: startedAt.toISOString(),
+    seed: seed ?? null,
+    config,
+    promptFiles,
+    bridgeHello: bridge?.hello ?? null,
+    gitCommit: bridge?.gitCommit ?? null,
+  };
+}
+
+function summaryRecord(
+  runIndex: number,
+  startedAt: Date,
+  config: AgentConfig,
+  seed: number | undefined,
+  summary: RunSummary,
+): Record<string, unknown> {
+  return {
+    runIndex,
+    startedAt: startedAt.toISOString(),
+    endedAt: new Date().toISOString(),
+    model: config.model,
+    seed: seed ?? null,
+    ...summary,
+  };
+}
+
+function bridgeFailure(message: string, startedAt: Date): RunSummary {
+  return {
+    outcome: "bridge_error",
+    message,
+    decisions: 0,
+    reAsks: 0,
+    rejections: 0,
+    requests: 0,
+    summaries: 0,
+    tokens: { prompt: 0, completion: 0, reasoning: 0, cached: 0 },
+    costUsd: 0,
+    wallMs: Date.now() - startedAt.getTime(),
+    finalRun: null,
+  };
+}
+
+function isBridgeFailure(error: unknown): boolean {
+  return (
+    error instanceof BridgeError || error instanceof BridgeConnectionError || error instanceof BridgeProtocolError
+  );
+}
+
+function exitCodeOf(outcome: RunOutcome): number {
+  switch (outcome) {
+    case "won":
+    case "lost":
+    case "max_decisions":
+    case "budget":
+      return 0;
+    case "agent_error":
+    case "rejections":
+    case "bridge_error":
+      return 1;
+    case "interrupted":
+      return EXIT_INTERRUPTED;
+  }
+}
+
+function randomSeed(): number {
+  return Math.floor(Math.random() * 2 ** 32);
+}
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}

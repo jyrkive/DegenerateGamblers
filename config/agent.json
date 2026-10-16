@@ -1,0 +1,30 @@
+{
+  "model": "xiaomi/mimo-v2.6-flash",
+  "reasoningEffort": "high",
+  "maxOutputTokens": 32768,
+  "temperature": null,
+  "providerRouting": {
+    "require_parameters": true
+  },
+  "apiKeyEnv": "OPENROUTER_API_KEY",
+  "envFile": ".env",
+  "summarizeAtTokens": 262144,
+  "summaryMaxOutputTokens": 16384,
+  "summaryPromptFile": "prompts/summarize.md",
+  "includeReasoningInHistory": false,
+  "maxInvalidRetries": 3,
+  "maxConsecutiveRejections": 5,
+  "maxDecisions": 3000,
+  "maxCostUsdPerRun": 5,
+  "requestTimeoutMs": 600000,
+  "httpRetries": 5,
+  "promptFiles": [
+    "prompts/system.md",
+    "prompts/game-primer.md"
+  ],
+  "profile": "agent",
+  "freshProfile": true,
+  "timeScale": 1,
+  "animationSpeed": null,
+  "windowed": true
+}
