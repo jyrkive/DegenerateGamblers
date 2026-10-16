@@ -1,6 +1,6 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { closeSync, mkdirSync, openSync } from "node:fs";
-import { writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { BridgeClient, BridgeConnectionError, type BridgeClient as BridgeClientType } from "../bridge-client/index.js";
 import type { HelloResult } from "../protocol/index.js";
@@ -10,6 +10,7 @@ import { prepareLaunchDir } from "./launch-dir.js";
 import { renderOverrideCfg } from "./override-cfg.js";
 import { findFreePort } from "./ports.js";
 import { removeFreshProfile } from "./profile.js";
+import { findScriptErrors, scriptErrorMessage } from "./script-errors.js";
 
 const CONNECT_RETRY_INTERVAL_MS = 500;
 const KILL_TIMEOUT_MS = 10_000;
@@ -37,14 +38,25 @@ export async function launchGame(options: LaunchOptions = {}): Promise<GameLaunc
   const logPath = createLogPath(config);
   const child = spawnGame(config, port, logPath);
   const client = await connectOrKill(child, port, config, logPath);
+  const abandon = async (): Promise<void> => {
+    await client.close();
+    await killProcessTree(child);
+  };
 
   let hello: HelloResult;
   try {
     hello = await client.hello();
   } catch (error: unknown) {
-    await client.close();
-    await killProcessTree(child);
+    await abandon();
     throw error;
+  }
+
+  // A bridge script that failed to load does not stop the bridge, so the run would stall later. The log up to the
+  // handshake is checked here; the game's startup is complete by then.
+  const scriptErrors = findScriptErrors(await readFile(logPath, "utf8"));
+  if (scriptErrors.length > 0) {
+    await abandon();
+    throw new Error(scriptErrorMessage(scriptErrors, logPath));
   }
 
   let disposing: Promise<void> | undefined;
