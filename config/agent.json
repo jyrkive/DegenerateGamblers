@@ -13,7 +13,7 @@
   "summaryPromptFile": "prompts/summarize.md",
   "structuredOutput": "auto",
   "stream": true,
-  "includeReasoningInHistory": false,
+  "includeReasoningInHistory": true,
   "maxInvalidRetries": 3,
   "maxConsecutiveRejections": 5,
   "maxDecisions": 3000,
