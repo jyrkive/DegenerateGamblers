@@ -59,7 +59,19 @@ describe("statusTable", () => {
     const table = statusTable(makeObservation(1, ["a"], { run: run() }));
     expect(table.place).toBe("Floor 2 · Back Alley");
     expect(table.rows).toEqual([
-      { side: "you", name: "You", hp: 12, maxHp: 20, hpText: "12/20", shield: "–", advantage: "–", score: "–", chips: "5" },
+      {
+        side: "you",
+        name: "You",
+        hp: 12,
+        maxHp: 20,
+        hpText: "12",
+        maxHpText: "20",
+        shield: "–",
+        advantage: "–",
+        score: "–",
+        maxScore: null,
+        chips: "5",
+      },
     ]);
     expect(table.showShield).toBe(false);
     expect(table.showAdvantage).toBe(false);
@@ -70,24 +82,33 @@ describe("statusTable", () => {
     expect(table.place).toBe("Floor 2");
   });
 
-  it("in an encounter shows the player's and the foe's rows, with the foe's stands-at", () => {
-    const table = statusTable(
-      makeObservation(1, ["a"], {
-        run: run(),
-        encounter: encounter({ opponent: { name: "Mr. Vance", roomId: "room-1", standsAt: 4, deck: [] } }),
-      }),
-    );
+  it("in an encounter shows the player's and the foe's rows, with HP and score each split into parts", () => {
+    const table = statusTable(makeObservation(1, ["a"], { run: run(), encounter: encounter() }));
     expect(table.rows).toEqual([
-      { side: "you", name: "You", hp: 15, maxHp: 20, hpText: "15/20", shield: "–", advantage: "–", score: "3/21", chips: "8" },
+      {
+        side: "you",
+        name: "You",
+        hp: 15,
+        maxHp: 20,
+        hpText: "15",
+        maxHpText: "20",
+        shield: "–",
+        advantage: "–",
+        score: "3",
+        maxScore: "21",
+        chips: "8",
+      },
       {
         side: "foe",
         name: "Mr. Vance",
         hp: 9,
         maxHp: 18,
-        hpText: "9/18",
+        hpText: "9",
+        maxHpText: "18",
         shield: "–",
         advantage: "–",
-        score: "10/21 · stands at 4",
+        score: "10",
+        maxScore: "21",
         chips: "2",
       },
     ]);
@@ -95,23 +116,28 @@ describe("statusTable", () => {
     expect(table.showAdvantage).toBe(false);
   });
 
-  it("leaves the foe's stands-at out when the opponent does not stand", () => {
-    const table = statusTable(makeObservation(1, ["a"], { run: run(), encounter: encounter() }));
-    expect(table.rows[1]?.score).toBe("10/21");
-  });
-
-  it("shows a shrouded score as a question mark, with the stands-at still appended", () => {
+  it("shows a shrouded score as a question mark alone, with no maximum", () => {
     const table = statusTable(
       makeObservation(1, ["a"], {
         run: run(),
-        encounter: encounter({
-          player: side({ score: null }),
-          opponent: { name: "Mr. Vance", roomId: "room-1", standsAt: 2, deck: [] },
-          opponentSide: side({ score: null }),
-        }),
+        encounter: encounter({ player: side({ score: null }), opponentSide: side({ score: null }) }),
       }),
     );
-    expect(table.rows.map((row) => row.score)).toEqual(["?", "? · stands at 2"]);
+    expect(table.rows.map((row) => [row.score, row.maxScore])).toEqual([
+      ["?", null],
+      ["?", null],
+    ]);
+  });
+
+  it("does not show the foe's stands-at in the score", () => {
+    const table = statusTable(
+      makeObservation(1, ["a"], {
+        run: run(),
+        encounter: encounter({ opponent: { name: "Mr. Vance", roomId: "room-1", standsAt: 4, deck: [] } }),
+      }),
+    );
+    expect(table.rows[1]?.score).toBe("10");
+    expect(table.rows[1]?.maxScore).toBe("21");
   });
 
   it("shows the Shield column when a side has a shield, with a zero side as a dash", () => {
@@ -139,7 +165,9 @@ describe("statusTable", () => {
   });
 
   it("formats large counts with separators", () => {
-    const table = statusTable(makeObservation(1, ["a"], { run: run({ chips: 12345 }) }));
+    const table = statusTable(makeObservation(1, ["a"], { run: run({ chips: 12345, maxHp: 12345, hp: 12000 }) }));
     expect(table.rows[0]?.chips).toBe("12,345");
+    expect(table.rows[0]?.hpText).toBe("12,000");
+    expect(table.rows[0]?.maxHpText).toBe("12,345");
   });
 });

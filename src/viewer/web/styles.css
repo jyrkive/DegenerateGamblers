@@ -370,8 +370,10 @@ h2 {
   overflow-wrap: anywhere;
 }
 
+/* Sized to its content, so the columns do not stretch across the panel and the space is left after the last column. */
 .status-table {
-  width: 100%;
+  width: max-content;
+  max-width: 100%;
   border-collapse: collapse;
   font-size: 12px;
   font-variant-numeric: tabular-nums;
@@ -405,18 +407,34 @@ h2 {
 }
 
 .status-table .side {
+  max-width: 12em;
   font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+/* A current value sits against its slash, which has a column of its own, left-aligned, so the slashes line up. */
+.status-table .joined {
+  padding-right: 0;
+}
+
+.status-table .slash {
+  padding-left: 0;
   white-space: nowrap;
+  font-family: var(--mono);
+  color: var(--muted);
 }
 
-.hp-cell {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 6px;
+/* The HP bar is the same width in every row. */
+.status-table .bar-cell {
+  padding-right: 8px;
 }
 
-.hp-cell .bar {
+.status-table .bar {
+  width: 72px;
+  margin: 0;
+}
+
+.bar {
   width: 72px;
   flex: none;
   margin: 0;
@@ -444,87 +462,50 @@ h2 {
   color: var(--muted);
 }
 
-/* Decision panel and inventory. */
-.decision-column {
+/* The deck and relics pane, beside the status strip. In the wide layout it scrolls within its own height. */
+.deck-pane {
   min-width: 0;
   min-height: 0;
-  display: flex;
-  flex-direction: column;
-}
-
-.decision,
-.inventory {
   padding: 10px 12px;
   overflow-y: auto;
-  min-height: 0;
+  background: var(--panel);
 }
 
-.decision {
-  flex: 1 1 60%;
-}
-
-.inventory {
-  flex: 1 1 40%;
-  border-top: 1px solid var(--line);
-}
-
-.decision-phase {
+.deck-pane .pane-title {
+  margin: 0 0 8px;
   font-size: 12px;
+  font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.06em;
   color: var(--accent);
 }
 
-.prompt {
-  margin: 6px 0 10px;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
-.dialogue {
-  margin: 0 0 10px;
-  padding: 6px 8px;
-  border-left: 3px solid var(--line);
+.deck-pane .deck-size {
+  margin: 0 0 8px;
+  font-size: 12px;
   color: var(--muted);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
 }
 
-.actions {
+.deck-pane .pane-label {
+  margin: 10px 0 4px;
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+
+.deck-pane .item-list {
   list-style: none;
   margin: 0;
   padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
 }
 
-.actions li {
-  padding: 6px 8px;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: var(--panel);
-  overflow-wrap: anywhere;
-}
-
-.actions li.chosen {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-  color: var(--accent);
-  font-weight: 600;
-}
-
-.inventory-list {
-  list-style: none;
-  margin: 4px 0 12px;
-  padding: 0;
-}
-
-.inventory-list li {
+.deck-pane .item-list li {
   margin-bottom: 6px;
 }
 
-.inventory-list .item-text {
+.deck-pane .item-text {
   display: block;
   color: var(--muted);
   font-size: 12px;
@@ -561,12 +542,7 @@ h2 {
   flex: 1 1 0;
 }
 
-.layout[data-mode="wide"] .decision,
-.layout[data-mode="wide"] .inventory {
-  min-height: 0;
-}
-
-/* Single column: the game first, then the status and the decision, then the feed. */
+/* Single column: the game first, then the status and the deck, then the feed. */
 .layout[data-mode="single"] {
   display: flex;
   flex-direction: column;
@@ -599,10 +575,8 @@ h2 {
   border-bottom: 1px solid var(--line);
 }
 
-.layout[data-mode="single"] .decision,
-.layout[data-mode="single"] .inventory {
+.layout[data-mode="single"] .deck-pane {
   overflow: visible;
-  flex: none;
 }
 
 .layout[data-mode="single"] .jump {

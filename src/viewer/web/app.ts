@@ -10,7 +10,7 @@ import {
 import { GAME_HEIGHT, GAME_WIDTH, gameScale, formatSeconds } from "../format.js";
 import { cardElement } from "./cards.js";
 import { htmlElement, imageElement } from "./dom.js";
-import { renderDecision, renderHeader, renderInventory, renderStrip, type HeaderRefs } from "./panels.js";
+import { renderDeckAndRelics, renderHeader, renderStrip, type HeaderRefs } from "./panels.js";
 
 // The viewer page. It follows the run's events over /events, shows the game frames from /stream (live) or the saved
 // decision frame (replay), and renders the feed once per animation frame. It reads the session mode from /session.
@@ -43,8 +43,7 @@ const layoutEl = htmlElement("layout");
 const gameEl = imageElement("game");
 const signalEl = htmlElement("signal");
 const stripEl = htmlElement("status-strip");
-const decisionEl = htmlElement("decision");
-const inventoryEl = htmlElement("inventory");
+const deckEl = htmlElement("deck-relics");
 
 const headerRefs: HeaderRefs = {
   title: htmlElement("title"),
@@ -225,8 +224,7 @@ function renderPanels(): void {
   const observation = decision?.observation ?? feed.latest;
   renderHeader(feed, now, headerRefs);
   renderStrip(observation, stripEl);
-  renderDecision(decision, decisionEl);
-  renderInventory(observation, inventoryEl);
+  renderDeckAndRelics(observation, deckEl);
   renderGame(decision);
   renderThinking(now);
 }
