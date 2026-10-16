@@ -50,7 +50,7 @@ param(
 
     [switch]$NoBrowser,
 
-    [string]$Browser = 'F:\Vivaldi\Application\vivaldi.exe'
+    [string]$Browser = 'F:\FirefoxPortable\FirefoxPortable.exe'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -65,7 +65,7 @@ if (-not $NoBrowser -and -not (Test-Path -LiteralPath $Browser -PathType Leaf)) 
     throw "browser not found: $Browser (pass -Browser <path to the browser> or -NoBrowser)"
 }
 
-$npmArgs = @('run', 'cli', '--', 'launch')
+$npmArgs = @('run', 'cli', '--', 'agent')
 if ($PSBoundParameters.ContainsKey('ProfileName')) {
     $npmArgs += @('--profile', $ProfileName)
 }
