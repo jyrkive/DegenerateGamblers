@@ -359,6 +359,7 @@ User decisions (2026-10-16): the model is Xiaomi MiMo V2.6 Flash (`xiaomi/mimo-v
   | `summaryMaxOutputTokens` | `16384` | `max_tokens` for a summary request |
   | `summaryPromptFile` | `"prompts/summarize.md"` | the instruction sent to ask for a summary |
   | `structuredOutput` | `"auto"` | `true`, `false` or `"auto"`. With `true`, move requests always send the per-decision `response_format` JSON schema; with `false`, never. `"auto"` (user decision, 2026-10-16) sends it until a schema request comes back empty, then switches it off and resends that request without the schema. It stays off until the next summary reset, and the first move after each reset tries the schema again. Reason: the Io Net provider returns empty content for every schema request (found 2026-10-16), and parsing doesn't need the schema |
+  | `stream` | `true` | stream responses (`stream: true`, server-sent events) so the viewer shows reasoning as it arrives (§5.3). `false` uses the plain JSON response. The loop's behaviour and artifacts are the same either way |
   | `includeReasoningInHistory` | `false` | when true, each assistant message in the history also carries the `reasoning` text the model returned |
   | `maxInvalidRetries` | `3` | re-asks per decision after an unparseable answer or an id that is not offered |
   | `maxConsecutiveRejections` | `5` | consecutive `action_rejected`/`illegal_action` results before the run stops |
@@ -425,6 +426,7 @@ User request (2026-10-16): an HTML page that shows the agent's reasoning and the
   - `run_started`: the run dir name, model, reasoning effort, `summarizeAtTokens`, `maxCostUsdPerRun`.
   - `observation`: `seq`, the full observation, and `frame` (the saved frame's file name, or null).
   - `request_started`: `seq`, `kind` (`move`/`summary`), `attempt`, `structuredOutput`.
+  - `reply_delta` (§5.3): `seq`, `kind`, `attempt`, `httpAttempt`, and the new `reasoning` and `content` text. Live only: never written to `events.jsonl`.
   - `reply`: `seq`, `kind`, `attempt`, `reasoning`, `content`, `usage`, `latencyMs`, `provider`.
   - `answer`: `seq`, `actionId`, `label` (from the observation's actions), or `invalid` with the parse error.
   - `act_result`: `seq`, `accepted` or `refused` (with the refusal kind and text), and the rendered log lines (exactly the `## Result` lines the agent sees).
@@ -444,6 +446,31 @@ User request (2026-10-16): an HTML page that shows the agent's reasoning and the
 - **Build:** `npm run build:web` compiles the page. The `cli` script runs it first, so `npm run cli -- agent` always serves a fresh page. ESLint covers `src/viewer/web/` with browser globals and the same rules.
 - **Testing:** unit tests for the event stream and replay, multipart stream framing, static path normalization, the frame line parsing in `BridgeClient`, and the feed's pure formatting helpers. The live checks are a stub agent run with the page open (verified by fetching `/events` and `/stream`, and by saving one frame for the orchestrator to look at) and the frame-rate cost of capture (the game's FPS with frames at 0 and at 5).
 
+### 5.3 Streaming replies (milestone 6)
+
+User request (2026-10-16): see the agent's reasoning as it comes in. The rest of this section is a harness ruling. Streaming changes only what the viewer shows and when. The history, the parsing, the retries, `turns.jsonl`, `events.jsonl` and `summary.json` are the same as without it.
+
+- **Request.** `ChatRequest` gains `stream: boolean`, set from the config's `stream`. When true, `buildChatBody` adds `stream: true`. Nothing else in the body changes; `usage: { include: true }` stays, so the final chunk carries the usage and cost.
+- **`ChatModel.complete(req, signal?, onDelta?)`.** `onDelta(delta)` gets `{ httpAttempt, reasoning, content }`: the text that arrived in one chunk (either may be `""`; a chunk with both empty is not reported). `httpAttempt` starts at 1 and goes up with each of the client's HTTP retries, so a listener knows to throw away the partial text of a failed attempt. A throwing `onDelta` is caught and ignored; it never fails the request. The resolved `ChatResult` is the same as for a plain request: `content` and `reasoning` are the concatenated deltas (null when nothing arrived), with `finishReason`, `usage`, `provider` and `generationId` from the chunks, and `raw` is the assembled response in the non-streaming shape: `{ id, provider, choices: [{ message: { content, reasoning }, finish_reason }], usage }` with the wire `usage` object of the last chunk that had one.
+- **Parsing the stream** (`src/openrouter/`):
+  - A non-2xx status is read as a JSON body and handled exactly as today (no stream starts).
+  - A 2xx response whose `content-type` is not `text/event-stream` is parsed as a plain JSON response (as today), with no deltas.
+  - Otherwise the body is read as UTF-8 server-sent events: lines are split on `\n` with a trailing `\r` dropped, lines starting with `:` are comments (OpenRouter sends `: OPENROUTER PROCESSING` keep-alives) and are skipped, `data:` lines are joined into one payload per event, and a blank line ends the event. `data: [DONE]` ends the stream. A chunk boundary can split a line or a multibyte character anywhere.
+  - Each payload is camelized and validated like a response: `{ id?, provider?, error?, choices?: [{ delta?: { content?, reasoning? }, finishReason?, error? }], usage? }`, everything nullish and loose. `choices` may be empty (the usage chunk). A payload that is not JSON or fails the schema is skipped, counted, and named in the error if the stream then ends without a result.
+  - A chunk with `error` (top level or in the choice), or with `finishReason: "error"`, is a mid-stream failure. It is retried like a network error unless its code is a number from 400 to 499 other than 408 and 429, which throws `OpenRouterError`.
+  - The stream ending (with or without `[DONE]`) before any chunk carried a `finishReason` is retried as `stream ended early`. A network error or a timeout while reading is retried as today. An abort through the caller's signal throws the abort error at once.
+  - `requestTimeoutMs` still bounds a whole attempt, the body included. The API key is scrubbed from every message as today.
+- **Loop.** `callModel` passes an `onDelta` that emits `reply_delta` with the request's `seq`, `kind` and `attempt` plus the delta's `httpAttempt`, `reasoning` and `content`. Nothing else in the loop changes.
+- **Stub model.** When `req.stream` is true and `onDelta` is given, the stub reports a reasoning text in two deltas before resolving (`stub reasoning: ` then `picked <id>`, or `writing a summary` for a summary request), and returns the same text as `reasoning`. When `stream` is false its reasoning stays null. A stub run thus exercises the whole streaming path in the viewer at no cost.
+- **RunViewer (coalescing).** Deltas arrive per token, so `RunViewer` merges consecutive `reply_delta` events with the same `seq`, `kind`, `attempt` and `httpAttempt` (concatenating their texts) and publishes the merged event at most every 100 ms (a `deltaIntervalMs` option, timers unref'd). Before any other event is recorded, the pending merged delta is published first, so order is kept. A delta for a different request publishes the pending one at once. `reply_delta` events go to the hub as transient events and are never appended to `events.jsonl`, because the following `reply` holds the full text.
+- **Hub.** `publishTransient(event)` sends a `reply_delta` to the listeners without adding it to the run's events. The hub also keeps the current request's partial text: a delta for the same `seq`/`kind`/`attempt`/`httpAttempt` is appended to it, any other delta replaces it, and any `publish` (a non-transient event) or `beginRun` clears it. `snapshot()` returns the run's events followed by the partial as one merged `reply_delta` when there is one, so a page opened in the middle of a request sees what has arrived so far. Replay never has deltas.
+- **Feed and page.**
+  - A `move` delta goes to the decision card of its `seq`. The card gains `streamKey` (`"<attempt>/<httpAttempt>"`, or null when not streaming). A delta with a new key replaces the card's reasoning with the delta's reasoning text; the same key appends to it. The card shows the reasoning block as it grows (an empty string shows no block) with a blinking caret at its end while `streamKey` is set. Move content is never shown, as before. The `reply` sets `streamKey` to null and the reasoning to the reply's reasoning (or keeps the shown text when the reply has none).
+  - A `summary` delta goes to one provisional summary card (key `"ps"`, at the bottom of the feed, styled as a summary card with the heading "Summarizing…"). It shows the streamed reasoning (dimmed) and the streamed summary text, with the same reset rule and caret. It is removed when the `summary` event arrives (the real summary card takes its place) and on `run_finished`. The page removes the element of a touched key that is no longer in the feed.
+  - The feed keeps autoscrolling while the user is at the bottom as a card grows, not only when a card is added.
+  - The status tile and the "is thinking… <elapsed>s" bar are unchanged.
+- **Testing.** Client unit tests with a fake `fetch` whose body is a `ReadableStream` that splits the SSE text at awkward places (inside a line, inside `data:`, inside a multibyte character): assembly of content, reasoning, usage, provider, id and finish reason; comments and blank lines; the `[DONE]` end; a retryable mid-stream error retried with `httpAttempt` 2; a 4xx mid-stream error thrown; an early end retried; the JSON fallback; abort; a throwing `onDelta`; `stream: true` in the body only when requested. Viewer unit tests for the feed (reset by key, append, reply ends streaming, the provisional summary card added and removed), the hub (partial merge, snapshot with partial, cleared by publish and beginRun) and RunViewer (coalescing with fake timers, order kept, deltas never stored). The loop test checks that `reply_delta` events carry the request's `seq`/`kind`/`attempt`. Live checks: a stub run with the page open (the `/events` stream shows `reply_delta` events before each `reply`), then a short real run (`--max-decisions 5`) to confirm OpenRouter streaming end to end, with the reasoning in `turns.jsonl` matching the streamed text.
+
 ## 6. Milestones
 
 1. **Scaffold and observation.** Repo tooling, protocol types and schemas, BridgeClient, launcher, and Bridge.gd with `hello`, `observe` (phase detection plus run state) and `configure`. Done when the CLI launches the game and shows `phase:"title"`.
@@ -451,6 +478,7 @@ User request (2026-10-16): an HTML page that shows the agent's reasoning and the
 3. **Long tail.** Adapters for unique-UI events, land card choice, rendered card and relic text, and error-message capture for rejected actions.
 4. **Agent loop** on OpenRouter.
 5. **Viewer** (§5.2): bridge frames, the live page and replay.
+6. **Streaming replies** (§5.3): reasoning shown in the viewer as it arrives.
 
 ## 7. Milestone 2b deviations and decisions
 

@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { mulberry32 } from "../cli/prng.js";
-import type { ChatModel, ChatRequest, ChatResult } from "./types.js";
+import type { ChatDelta, ChatModel, ChatRequest, ChatResult } from "./types.js";
 
 export const STUB_KINDS = ["first", "random"] as const;
 export type StubKind = (typeof STUB_KINDS)[number];
@@ -36,15 +36,20 @@ export class StubModel implements ChatModel {
     this.random = mulberry32(seed);
   }
 
-  complete(req: ChatRequest, signal?: AbortSignal): Promise<ChatResult> {
+  complete(req: ChatRequest, signal?: AbortSignal, onDelta?: (delta: ChatDelta) => void): Promise<ChatResult> {
     if (signal?.aborted === true) {
       return Promise.reject(new Error("stub request aborted"));
     }
     try {
-      const content = this.answer(req);
+      const { content, thought } = this.answer(req);
+      // A streamed request shows its reasoning as two deltas, as a streaming model would, before the reply resolves.
+      const reasoning = req.stream && onDelta !== undefined ? STUB_REASONING_PREFIX + thought : null;
+      if (reasoning !== null) {
+        deliverStubDeltas(onDelta, [STUB_REASONING_PREFIX, thought]);
+      }
       return Promise.resolve({
         content,
-        reasoning: null,
+        reasoning,
         finishReason: "stop",
         usage: { promptTokens: 0, completionTokens: 0, reasoningTokens: 0, cachedTokens: 0, costUsd: 0 },
         latencyMs: 0,
@@ -57,15 +62,20 @@ export class StubModel implements ChatModel {
     }
   }
 
-  private answer(req: ChatRequest): string {
+  private answer(req: ChatRequest): { content: string; thought: string } {
     if (req.responseSchema !== null) {
-      return JSON.stringify({ actionId: this.pick(legalIdsFromSchema(req.responseSchema.schema)) });
+      const actionId = this.pick(legalIdsFromSchema(req.responseSchema.schema));
+      return { content: JSON.stringify({ actionId }), thought: `picked ${actionId}` };
     }
     if (asksForMove(req)) {
-      return JSON.stringify({ actionId: this.pick(legalIdsFromObservation(req)) });
+      const actionId = this.pick(legalIdsFromObservation(req));
+      return { content: JSON.stringify({ actionId }), thought: `picked ${actionId}` };
     }
     // A summary request. Its usage reports no prompt tokens, so the loop estimates them from the history.
-    return `stub summary of ${String(req.messages.length)} messages`;
+    return {
+      content: `stub summary of ${String(req.messages.length)} messages`,
+      thought: "writing a summary",
+    };
   }
 
   private pick(ids: readonly string[]): string {
@@ -76,6 +86,19 @@ export class StubModel implements ChatModel {
     const pool = preferred.length > 0 ? preferred : ids;
     const index = Math.min(pool.length - 1, Math.floor(this.random() * pool.length));
     return pool[index] ?? "";
+  }
+}
+
+const STUB_REASONING_PREFIX = "stub reasoning: ";
+
+// Each delta is sent on its own. A listener that throws does not stop the stub.
+function deliverStubDeltas(onDelta: ((delta: ChatDelta) => void) | undefined, reasoningParts: string[]): void {
+  for (const reasoning of reasoningParts) {
+    try {
+      onDelta?.({ httpAttempt: 1, reasoning, content: "" });
+    } catch {
+      // Ignored, as the client ignores it.
+    }
   }
 }
 

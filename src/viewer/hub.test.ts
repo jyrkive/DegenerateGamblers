@@ -1,0 +1,85 @@
+import { describe, expect, it } from "vitest";
+import type { ViewerEvent } from "./events.js";
+import { ViewerHub, type ReplyDeltaViewerEvent } from "./hub.js";
+
+function delta(overrides: Partial<ReplyDeltaViewerEvent> = {}): ReplyDeltaViewerEvent {
+  return {
+    type: "reply_delta",
+    seq: 1,
+    kind: "move",
+    attempt: 1,
+    httpAttempt: 1,
+    reasoning: "",
+    content: "",
+    t: 100,
+    ...overrides,
+  };
+}
+
+const notice: ViewerEvent = { type: "notice", seq: 1, text: "a note", t: 1 };
+
+describe("ViewerHub streamed text", () => {
+  it("sends a transient delta to listeners without recording it as an event", () => {
+    const hub = new ViewerHub("live");
+    const seen: ViewerEvent[] = [];
+    hub.subscribeEvents((event) => {
+      seen.push(event);
+    });
+    hub.publishTransient(delta({ reasoning: "a" }));
+    expect(seen).toEqual([expect.objectContaining({ type: "reply_delta", reasoning: "a" })]);
+    expect(hub.snapshot()).toEqual([expect.objectContaining({ type: "reply_delta", reasoning: "a" })]);
+  });
+
+  it("appends deltas of the same attempt to the partial text, and keeps the latest time", () => {
+    const hub = new ViewerHub("live");
+    hub.publishTransient(delta({ reasoning: "pick", t: 100 }));
+    hub.publishTransient(delta({ reasoning: "ed", content: "{}", t: 200 }));
+    expect(hub.snapshot()).toEqual([
+      expect.objectContaining({ reasoning: "picked", content: "{}", t: 200 }),
+    ]);
+  });
+
+  it("replaces the partial text when the request or the HTTP attempt changes", () => {
+    const hub = new ViewerHub("live");
+    hub.publishTransient(delta({ reasoning: "old" }));
+    hub.publishTransient(delta({ seq: 2, reasoning: "other request" }));
+    expect(hub.snapshot()).toEqual([expect.objectContaining({ seq: 2, reasoning: "other request" })]);
+
+    hub.publishTransient(delta({ seq: 2, httpAttempt: 2, reasoning: "retry" }));
+    expect(hub.snapshot()).toEqual([expect.objectContaining({ seq: 2, httpAttempt: 2, reasoning: "retry" })]);
+  });
+
+  it("snapshots the run's events followed by the partial text", () => {
+    const hub = new ViewerHub("live");
+    hub.publish(notice);
+    hub.publishTransient(delta({ reasoning: "thinking" }));
+    const snapshot = hub.snapshot();
+    expect(snapshot.map((event) => event.type)).toEqual(["notice", "reply_delta"]);
+    expect(snapshot[1]).toEqual(expect.objectContaining({ reasoning: "thinking" }));
+  });
+
+  it("clears the partial text when an event is published", () => {
+    const hub = new ViewerHub("live");
+    hub.publishTransient(delta({ reasoning: "thinking" }));
+    hub.publish(notice);
+    expect(hub.snapshot()).toEqual([notice]);
+  });
+
+  it("clears the partial text when a new run begins", () => {
+    const hub = new ViewerHub("live");
+    hub.beginRun("first");
+    hub.publishTransient(delta({ reasoning: "thinking" }));
+    hub.beginRun("second");
+    expect(hub.snapshot()).toEqual([]);
+  });
+
+  it("gives the partial text to a copy, so a caller cannot change it", () => {
+    const hub = new ViewerHub("live");
+    hub.publishTransient(delta({ reasoning: "a" }));
+    const [first] = hub.snapshot();
+    if (first?.type === "reply_delta") {
+      first.reasoning = "changed";
+    }
+    expect(hub.snapshot()).toEqual([expect.objectContaining({ reasoning: "a" })]);
+  });
+});

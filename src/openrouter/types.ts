@@ -22,6 +22,16 @@ export interface ChatRequest {
   providerRouting: Record<string, unknown>;
   // Null sends no response_format; the answer is then parsed from the text alone.
   responseSchema: ResponseSchemaSpec | null;
+  // Asks for a server-sent event stream. Only the wire request changes; the result is the same.
+  stream: boolean;
+}
+
+// The text that arrived in one streamed chunk. Either text may be empty. httpAttempt is 1 for the first HTTP attempt
+// and goes up with each retry, so a listener can discard the partial text of a failed attempt.
+export interface ChatDelta {
+  httpAttempt: number;
+  reasoning: string;
+  content: string;
 }
 
 export interface ChatUsage {
@@ -47,5 +57,6 @@ export interface ChatResult {
 
 export interface ChatModel {
   readonly id: string;
-  complete(req: ChatRequest, signal?: AbortSignal): Promise<ChatResult>;
+  // onDelta receives the text of each streamed chunk as it arrives. It is never called for a plain JSON reply.
+  complete(req: ChatRequest, signal?: AbortSignal, onDelta?: (delta: ChatDelta) => void): Promise<ChatResult>;
 }

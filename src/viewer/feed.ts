@@ -31,6 +31,8 @@ export interface DecisionCard extends CardBase {
   observation: Observation;
   // The model's reasoning text, or null when it sent none. The reply's content is never shown on a card.
   reasoning: string | null;
+  // "<attempt>/<httpAttempt>" of the request whose reasoning is streaming in, or null when none is.
+  streamKey: string | null;
   thinkingMs: number;
   actionId: string | null;
   label: string | null;
@@ -52,7 +54,18 @@ export interface NoticeCard extends CardBase {
   text: string;
 }
 
-export type FeedCard = DecisionCard | SummaryCard | NoticeCard;
+// The summary being written, shown while its request streams. It has one fixed key and is replaced by the summary
+// card when the summary arrives, or removed when the run finishes first.
+export interface ProvisionalSummaryCard extends CardBase {
+  kind: "provisional";
+  reasoning: string;
+  text: string;
+  streamKey: string | null;
+}
+
+export const PROVISIONAL_KEY = "ps";
+
+export type FeedCard = DecisionCard | SummaryCard | NoticeCard | ProvisionalSummaryCard;
 
 export interface Totals {
   decisions: number;
@@ -135,6 +148,8 @@ export function applyEvent(state: FeedState, event: ViewerEvent): FeedState {
       };
     case "reply":
       return replied(state, event);
+    case "reply_delta":
+      return streamed(state, event);
     case "answer":
       return answered(state, event);
     case "act_result":
@@ -144,7 +159,7 @@ export function applyEvent(state: FeedState, event: ViewerEvent): FeedState {
     case "notice":
       return noticed(state, event);
     case "run_finished":
-      return { ...state, status: "finished", pending: null, finished: event, touched: [] };
+      return runFinished(state, event);
   }
 }
 
@@ -239,6 +254,7 @@ function observed(
     phase: observation.phase,
     observation,
     reasoning: null,
+    streamKey: null,
     thinkingMs: 0,
     actionId: null,
     label: null,
@@ -273,8 +289,16 @@ function replied(state: FeedState, event: Extract<ViewerEvent, { type: "reply" }
     status: event.kind === "move" ? "acting" : state.status,
     touched: [],
   };
-  if (event.kind !== "move") {
-    return next;
+  if (event.kind === "summary") {
+    const provisional = findProvisional(state);
+    if (provisional === null) {
+      return next;
+    }
+    return withCard(next, {
+      ...provisional,
+      reasoning: event.reasoning ?? provisional.reasoning,
+      streamKey: null,
+    });
   }
   const card = findDecision(state, event.seq);
   if (card === null) {
@@ -283,8 +307,47 @@ function replied(state: FeedState, event: Extract<ViewerEvent, { type: "reply" }
   return withCard(next, {
     ...card,
     reasoning: event.reasoning ?? card.reasoning,
+    streamKey: null,
     thinkingMs: card.thinkingMs + (event.latencyMs ?? 0),
   });
+}
+
+// Streamed text. A move's reasoning goes to its decision card; a summary's goes to the provisional summary card. Text
+// of the same request and attempt is appended; text of any other one replaces what was shown.
+function streamed(state: FeedState, event: Extract<ViewerEvent, { type: "reply_delta" }>): FeedState {
+  const streamKey = `${String(event.attempt)}/${String(event.httpAttempt)}`;
+  const next: FeedState = { ...state, touched: [] };
+  if (event.kind === "summary") {
+    return streamedSummary(next, event, streamKey);
+  }
+  const decision = findDecision(state, event.seq);
+  if (decision === null) {
+    return next;
+  }
+  const continuing = decision.streamKey === streamKey;
+  return withCard(next, {
+    ...decision,
+    reasoning: (continuing ? (decision.reasoning ?? "") : "") + event.reasoning,
+    streamKey,
+  });
+}
+
+function streamedSummary(
+  state: FeedState,
+  event: Extract<ViewerEvent, { type: "reply_delta" }>,
+  streamKey: string,
+): FeedState {
+  const current = findProvisional(state);
+  const continuing = current !== null && current.streamKey === streamKey;
+  const provisional: ProvisionalSummaryCard = {
+    kind: "provisional",
+    key: PROVISIONAL_KEY,
+    t: current?.t ?? event.t,
+    reasoning: (continuing ? current.reasoning : "") + event.reasoning,
+    text: (continuing ? current.text : "") + event.content,
+    streamKey,
+  };
+  return withCard(state, provisional);
 }
 
 function answered(state: FeedState, event: Extract<ViewerEvent, { type: "answer" }>): FeedState {
@@ -313,10 +376,49 @@ function acted(state: FeedState, event: Extract<ViewerEvent, { type: "act_result
 
 function summarized(state: FeedState, event: Extract<ViewerEvent, { type: "summary" }>): FeedState {
   const card: SummaryCard = { kind: "summary", key: `s${String(event.index)}`, t: event.t, index: event.index, text: event.text };
+  const dropped = withoutProvisional(state);
+  const next = withCard(dropped, card);
   return {
-    ...withCard(state, card),
+    ...next,
+    touched: [...dropped.touched, card.key],
     totals: { ...state.totals, summaries: state.totals.summaries + 1 },
   };
+}
+
+// The run ended. A request that failed mid-stream sends no reply to close its streaming, so every decision card still
+// streaming stops here and keeps the text it has. The keys of the cards changed here are touched.
+function runFinished(state: FeedState, event: Extract<ViewerEvent, { type: "run_finished" }>): FeedState {
+  const dropped = withoutProvisional(state);
+  const stopped = decisionCards(dropped.cards)
+    .filter((card) => card.streamKey !== null)
+    .map((card) => card.key);
+  const cards = dropped.cards.map((card) =>
+    card.kind === "decision" && card.streamKey !== null ? { ...card, streamKey: null } : card,
+  );
+  return {
+    ...dropped,
+    cards,
+    touched: [...dropped.touched, ...stopped],
+    status: "finished",
+    pending: null,
+    finished: event,
+  };
+}
+
+// The state without the provisional summary card. Its key is touched when the card was there, so the page drops it.
+function withoutProvisional(state: FeedState): FeedState {
+  if (findProvisional(state) === null) {
+    return { ...state, touched: [] };
+  }
+  return {
+    ...state,
+    cards: state.cards.filter((card) => card.key !== PROVISIONAL_KEY),
+    touched: [PROVISIONAL_KEY],
+  };
+}
+
+function findProvisional(state: FeedState): ProvisionalSummaryCard | null {
+  return state.cards.find((card): card is ProvisionalSummaryCard => card.kind === "provisional") ?? null;
 }
 
 function noticed(state: FeedState, event: Extract<ViewerEvent, { type: "notice" }>): FeedState {

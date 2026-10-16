@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { StubModel } from "./stub.js";
-import type { ChatMessage, ChatRequest } from "./types.js";
+import type { ChatDelta, ChatMessage, ChatRequest } from "./types.js";
 
 function moveRequest(ids: string[]): ChatRequest {
   return {
@@ -10,6 +10,7 @@ function moveRequest(ids: string[]): ChatRequest {
     maxOutputTokens: 100,
     temperature: null,
     providerRouting: {},
+    stream: false,
     responseSchema: {
       name: "move",
       schema: {
@@ -96,6 +97,50 @@ describe("StubModel", () => {
     const result = await new StubModel("first", 1).complete(moveRequest(["a"]));
     expect(result.provider).toBeNull();
     expect(result.generationId).toBeNull();
+  });
+
+  it("streams its reasoning as two deltas before a move resolves, when the request streams", async () => {
+    const deltas: ChatDelta[] = [];
+    const result = await new StubModel("first", 1).complete({ ...moveRequest(["a"]), stream: true }, undefined, (delta) => {
+      deltas.push(delta);
+    });
+    expect(deltas).toEqual([
+      { httpAttempt: 1, reasoning: "stub reasoning: ", content: "" },
+      { httpAttempt: 1, reasoning: "picked a", content: "" },
+    ]);
+    expect(result.reasoning).toBe("stub reasoning: picked a");
+    expect(result.content).toBe('{"actionId":"a"}');
+  });
+
+  it("streams a summary's reasoning as its own text", async () => {
+    const deltas: ChatDelta[] = [];
+    const request: ChatRequest = {
+      ...moveRequest(["a"]),
+      stream: true,
+      responseSchema: null,
+      messages: [{ role: "user", content: "summarize" }],
+    };
+    const result = await new StubModel("first", 1).complete(request, undefined, (delta) => {
+      deltas.push(delta);
+    });
+    expect(deltas.map((delta) => delta.reasoning)).toEqual(["stub reasoning: ", "writing a summary"]);
+    expect(result.reasoning).toBe("stub reasoning: writing a summary");
+  });
+
+  it("reports no reasoning and sends no deltas when the request does not stream", async () => {
+    const deltas: ChatDelta[] = [];
+    const result = await new StubModel("first", 1).complete(moveRequest(["a"]), undefined, (delta) => {
+      deltas.push(delta);
+    });
+    expect(deltas).toEqual([]);
+    expect(result.reasoning).toBeNull();
+  });
+
+  it("resolves when a delta listener throws", async () => {
+    const result = await new StubModel("first", 1).complete({ ...moveRequest(["a"]), stream: true }, undefined, () => {
+      throw new Error("listener failed");
+    });
+    expect(result.content).toBe('{"actionId":"a"}');
   });
 });
 

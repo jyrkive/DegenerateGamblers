@@ -27,7 +27,19 @@ describe("loadAgentConfig", () => {
     expect(config.summaryMaxOutputTokens).toBe(16384);
     expect(config.summaryPromptFile).toBe("prompts/summarize.md");
     expect(config.structuredOutput).toBe("auto");
+    expect(config.stream).toBe(true);
     expect(config.includeReasoningInHistory).toBe(false);
+  });
+
+  it("accepts stream as true or false and requires it to be a boolean", async () => {
+    const original = JSON.parse(await readFile(join(REPO_ROOT, "config", "agent.json"), "utf8")) as Record<string, unknown>;
+    const path = join(dir, "agent.json");
+    for (const stream of [true, false]) {
+      await writeFile(path, JSON.stringify({ ...original, stream }));
+      expect((await loadAgentConfig(path)).stream).toBe(stream);
+    }
+    await writeFile(path, JSON.stringify({ ...original, stream: "yes" }));
+    await expect(loadAgentConfig(path)).rejects.toThrow(/stream/);
   });
 
   it("accepts structuredOutput as true, false or \"auto\" and rejects other values", async () => {

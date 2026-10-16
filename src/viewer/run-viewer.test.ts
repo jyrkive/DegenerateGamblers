@@ -1,8 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeObservation } from "../agent/test-support.js";
 import type { ViewerEvent, ViewerEventBody } from "./events.js";
 import { ViewerHub } from "./hub.js";
-import { DECISION_FRAME_MAX_AGE_MS, RunViewer, type RunEventStore } from "./run-viewer.js";
+import { DECISION_FRAME_MAX_AGE_MS, DEFAULT_DELTA_INTERVAL_MS, RunViewer, type RunEventStore } from "./run-viewer.js";
 
 interface FakeStore extends RunEventStore {
   frames: { seq: number; bytes: number }[];
@@ -123,6 +123,83 @@ describe("RunViewer", () => {
     expect(logs).toHaveLength(1);
     expect(logs[0]).toContain("disk full");
     expect(hub.snapshot()).toHaveLength(2);
+  });
+});
+
+function streamed(seq: number, reasoning: string, content = "", kind: "move" | "summary" = "move"): ViewerEventBody {
+  return { type: "reply_delta", seq, kind, attempt: 1, httpAttempt: 1, reasoning, content };
+}
+
+// The events the hub publishes to listeners, in order, from now on.
+function listen(hub: ViewerHub): ViewerEvent[] {
+  const seen: ViewerEvent[] = [];
+  hub.subscribeEvents((event) => {
+    seen.push(event);
+  });
+  return seen;
+}
+
+function reasoningOf(events: ViewerEvent[]): (string | null)[] {
+  return events.map((event) => (event.type === "reply_delta" ? event.reasoning : null));
+}
+
+describe("RunViewer streamed text", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("merges a request's deltas and publishes the merged text at most once per interval, never storing it", async () => {
+    const { hub, store, viewer } = build({});
+    const seen = listen(hub);
+    viewer.emit(streamed(1, "a"));
+    viewer.emit(streamed(1, "b"));
+    expect(seen).toEqual([]);
+
+    vi.advanceTimersByTime(DEFAULT_DELTA_INTERVAL_MS);
+    expect(reasoningOf(seen)).toEqual(["ab"]);
+
+    viewer.emit(streamed(1, "c"));
+    vi.advanceTimersByTime(DEFAULT_DELTA_INTERVAL_MS);
+    expect(reasoningOf(seen)).toEqual(["ab", "c"]);
+    expect(hub.snapshot()).toEqual([expect.objectContaining({ type: "reply_delta", reasoning: "abc" })]);
+
+    await viewer.flush();
+    expect(store.lines).toEqual([]);
+  });
+
+  it("publishes the waiting text before any other event, so the order is kept", () => {
+    const { hub, viewer } = build({});
+    const seen = listen(hub);
+    viewer.emit(streamed(1, "a"));
+    viewer.emit(observation(1));
+    expect(seen.map((event) => event.type)).toEqual(["reply_delta", "observation"]);
+
+    vi.advanceTimersByTime(DEFAULT_DELTA_INTERVAL_MS);
+    expect(seen).toHaveLength(2);
+  });
+
+  it("publishes the waiting text at once when a delta of another request arrives", () => {
+    const { hub, viewer } = build({});
+    const seen = listen(hub);
+    viewer.emit(streamed(1, "a"));
+    viewer.emit(streamed(2, "b"));
+    expect(seen.map((event) => [event.type === "reply_delta" && event.seq, event.type === "reply_delta" && event.reasoning]))
+      .toEqual([[1, "a"]]);
+
+    vi.advanceTimersByTime(DEFAULT_DELTA_INTERVAL_MS);
+    expect(reasoningOf(seen)).toEqual(["a", "b"]);
+  });
+
+  it("flush publishes the waiting text", async () => {
+    const { hub, viewer } = build({});
+    const seen = listen(hub);
+    viewer.emit(streamed(1, "", "text"));
+    await viewer.flush();
+    expect(seen).toEqual([expect.objectContaining({ type: "reply_delta", content: "text" })]);
   });
 });
 

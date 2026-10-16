@@ -51,6 +51,23 @@ export interface ReplyEvent {
   provider: string | null;
 }
 
+// Text streamed for a request as it arrives. Live only: it goes to the page and is never written to events.jsonl.
+// `httpAttempt` is 1 for the first HTTP attempt of the request and goes up with each retry; either text may be "".
+export interface ReplyDeltaEvent {
+  type: "reply_delta";
+  seq: number;
+  kind: TurnKind;
+  attempt: number;
+  httpAttempt: number;
+  reasoning: string;
+  content: string;
+}
+
+// Whether two deltas belong to the same HTTP attempt of the same request, so their text is one stream.
+export function sameDelta(a: ReplyDeltaEvent, b: ReplyDeltaEvent): boolean {
+  return a.seq === b.seq && a.kind === b.kind && a.attempt === b.attempt && a.httpAttempt === b.httpAttempt;
+}
+
 // The parsed answer: the chosen action, or the parse error (or the empty-answer message) when there is none.
 export interface AnswerEvent {
   type: "answer";
@@ -111,6 +128,7 @@ export type ViewerEventBody =
   | ObservationEvent
   | RequestStartedEvent
   | ReplyEvent
+  | ReplyDeltaEvent
   | AnswerEvent
   | ActResultEvent
   | SummaryEvent

@@ -284,6 +284,37 @@ h2 {
   padding: 4px 10px;
 }
 
+.card.summary.provisional .summary-heading {
+  color: var(--summary);
+  font-weight: 600;
+}
+
+.reasoning.dimmed {
+  color: var(--muted);
+}
+
+.caret {
+  display: inline-block;
+  width: 0.5em;
+  height: 1em;
+  margin-left: 2px;
+  vertical-align: text-bottom;
+  background: currentColor;
+  animation: caret-blink 1s steps(2, start) infinite;
+}
+
+@keyframes caret-blink {
+  to {
+    visibility: hidden;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .caret {
+    animation: none;
+  }
+}
+
 .jump {
   position: absolute;
   right: 16px;

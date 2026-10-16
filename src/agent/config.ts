@@ -27,6 +27,8 @@ export const agentConfigSchema = z
     summaryMaxOutputTokens: z.number().int().positive(),
     summaryPromptFile: z.string().min(1),
     structuredOutput: z.union([z.literal(true), z.literal(false), z.literal("auto")]),
+    // true asks for a server-sent event stream, so the viewer shows the reply as it arrives; false asks for plain JSON.
+    stream: z.boolean(),
     includeReasoningInHistory: z.boolean(),
     maxInvalidRetries: z.number().int().nonnegative(),
     maxConsecutiveRejections: z.number().int().positive(),

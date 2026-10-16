@@ -1,5 +1,13 @@
 import { clockTime } from "../format.js";
-import { phaseLabel, type DecisionCard, type FeedCard, type NoticeCard, type ResultView, type SummaryCard } from "../feed.js";
+import {
+  phaseLabel,
+  type DecisionCard,
+  type FeedCard,
+  type NoticeCard,
+  type ProvisionalSummaryCard,
+  type ResultView,
+  type SummaryCard,
+} from "../feed.js";
 import { el } from "./dom.js";
 
 // One feed card as an element. The page replaces a card's element when its state changes.
@@ -11,7 +19,14 @@ export function cardElement(card: FeedCard, onSelect: (seq: number) => void): HT
       return summaryElement(card);
     case "notice":
       return noticeElement(card);
+    case "provisional":
+      return provisionalElement(card);
   }
+}
+
+// The blinking mark at the end of text that is still arriving.
+function caretElement(): HTMLElement {
+  return el("span", "caret");
 }
 
 function decisionElement(card: DecisionCard, onSelect: (seq: number) => void): HTMLElement {
@@ -31,8 +46,12 @@ function decisionElement(card: DecisionCard, onSelect: (seq: number) => void): H
   for (const warning of card.warnings) {
     node.append(el("div", "warn", warning));
   }
-  if (card.reasoning !== null) {
-    node.append(el("p", "reasoning", card.reasoning));
+  if (card.reasoning !== null && card.reasoning !== "") {
+    const reasoning = el("p", "reasoning", card.reasoning);
+    if (card.streamKey !== null) {
+      reasoning.append(caretElement());
+    }
+    node.append(reasoning);
   }
   if (card.label !== null) {
     node.append(el("div", "action", `→ ${card.label}`));
@@ -84,5 +103,29 @@ function summaryElement(card: SummaryCard): HTMLElement {
 function noticeElement(card: NoticeCard): HTMLElement {
   const node = el("div", "card notice", `${clockTime(card.t)}  ${card.text}`);
   node.dataset.key = card.key;
+  return node;
+}
+
+// The summary being written. Its reasoning shows dimmed until the summary text starts; the caret follows the text that
+// is arriving.
+function provisionalElement(card: ProvisionalSummaryCard): HTMLElement {
+  const node = el("div", "card summary provisional");
+  node.dataset.key = card.key;
+  node.append(el("div", "summary-heading", "Summarizing…"));
+  const streaming = card.streamKey !== null;
+  if (card.reasoning !== "") {
+    const reasoning = el("p", "reasoning dimmed", card.reasoning);
+    if (streaming && card.text === "") {
+      reasoning.append(caretElement());
+    }
+    node.append(reasoning);
+  }
+  if (card.text !== "") {
+    const text = el("p", "summary-text", card.text);
+    if (streaming) {
+      text.append(caretElement());
+    }
+    node.append(text);
+  }
   return node;
 }

@@ -222,6 +222,133 @@ describe("selection", () => {
   });
 });
 
+function streamDelta(overrides: Partial<Extract<ViewerEvent, { type: "reply_delta" }>> = {}): ViewerEvent {
+  return { type: "reply_delta", seq: 1, kind: "move", attempt: 1, httpAttempt: 1, reasoning: "", content: "", t: 1500, ...overrides };
+}
+
+function requestStarted(seq: number, kind: "move" | "summary", t: number): ViewerEvent {
+  return { type: "request_started", seq, kind, attempt: 1, structuredOutput: false, t };
+}
+
+function provisionalCard(state: FeedState): Extract<FeedState["cards"][number], { kind: "provisional" }> | undefined {
+  return state.cards.find((card) => card.key === "ps") as Extract<FeedState["cards"][number], { kind: "provisional" }> | undefined;
+}
+
+describe("streamed text", () => {
+  it("grows a move's reasoning while the attempt holds, and starts again when the attempt changes", () => {
+    const state = run(emptyFeed(), [
+      started(),
+      observation(1, 1100),
+      requestStarted(1, "move", 1200),
+      streamDelta({ reasoning: "pick" }),
+    ]);
+    expect(currentDecision(state)).toMatchObject({ reasoning: "pick", streamKey: "1/1" });
+
+    const grown = run(state, [streamDelta({ reasoning: "ed a" })]);
+    expect(currentDecision(grown)).toMatchObject({ reasoning: "picked a", streamKey: "1/1" });
+    expect(grown.touched).toEqual(["d1"]);
+
+    const retried = run(grown, [streamDelta({ httpAttempt: 2, reasoning: "fresh" })]);
+    expect(currentDecision(retried)).toMatchObject({ reasoning: "fresh", streamKey: "1/2" });
+  });
+
+  it("ends the streaming when the reply arrives, keeping the shown text when the reply has no reasoning", () => {
+    const streaming = run(emptyFeed(), [
+      started(),
+      observation(1, 1100),
+      streamDelta({ reasoning: "picked a" }),
+    ]);
+    const kept = run(streaming, [reply(1, 1800, { reasoning: null })]);
+    expect(currentDecision(kept)).toMatchObject({ reasoning: "picked a", streamKey: null });
+
+    const replaced = run(streaming, [reply(1, 1800, { reasoning: "final" })]);
+    expect(currentDecision(replaced)).toMatchObject({ reasoning: "final", streamKey: null });
+  });
+
+  it("keeps an empty reasoning text as an empty string, which the page shows as no block", () => {
+    const state = run(emptyFeed(), [started(), observation(1, 1100), streamDelta({ reasoning: "" })]);
+    expect(currentDecision(state)).toMatchObject({ reasoning: "", streamKey: "1/1" });
+  });
+
+  it("ignores deltas for a decision the feed has not seen", () => {
+    const state = run(emptyFeed(), [started(), streamDelta({ seq: 9, reasoning: "x" })]);
+    expect(state.cards).toEqual([]);
+  });
+
+  it("shows a summary being written on one provisional card, replaced by the summary card", () => {
+    let state = run(emptyFeed(), [started(), requestStarted(1, "summary", 1200), streamDelta({ kind: "summary", reasoning: "w" })]);
+    expect(provisionalCard(state)).toMatchObject({ kind: "provisional", reasoning: "w", text: "", streamKey: "1/1" });
+    expect(state.touched).toEqual(["ps"]);
+
+    state = run(state, [
+      streamDelta({ kind: "summary", content: "Sum" }),
+      streamDelta({ kind: "summary", content: "mary" }),
+    ]);
+    expect(provisionalCard(state)).toMatchObject({ reasoning: "w", text: "Summary", streamKey: "1/1" });
+
+    state = run(state, [{ type: "summary", index: 1, text: "Summary", t: 1900 }]);
+    expect(provisionalCard(state)).toBeUndefined();
+    expect(state.cards.map((card) => card.key)).toEqual(["s1"]);
+    expect(state.touched).toEqual(["ps", "s1"]);
+  });
+
+  it("ends the provisional card's streaming with the summary reply, and removes it when the run finishes first", () => {
+    const streaming = run(emptyFeed(), [
+      started(),
+      requestStarted(1, "summary", 1200),
+      streamDelta({ kind: "summary", content: "S" }),
+    ]);
+    const replied = run(streaming, [reply(1, 1800, { kind: "summary", reasoning: null })]);
+    expect(provisionalCard(replied)).toMatchObject({ text: "S", streamKey: null });
+
+    const finished = run(replied, [
+      {
+        type: "run_finished",
+        outcome: "won",
+        message: "done",
+        decisions: 0,
+        reAsks: 0,
+        rejections: 0,
+        requests: 0,
+        summaries: 0,
+        tokens: { prompt: 0, completion: 0, reasoning: 0, cached: 0 },
+        costUsd: 0,
+        wallMs: 1,
+        t: 2000,
+      },
+    ]);
+    expect(provisionalCard(finished)).toBeUndefined();
+    expect(finished.touched).toEqual(["ps"]);
+  });
+
+  it("stops a move's streaming when the run ends with no reply, keeping its text and touching its key", () => {
+    const streaming = run(emptyFeed(), [
+      started(),
+      observation(1, 1100),
+      requestStarted(1, "move", 1200),
+      streamDelta({ reasoning: "picked a" }),
+    ]);
+    const finished = run(streaming, [
+      {
+        type: "run_finished",
+        outcome: "agent_error",
+        message: "request failed",
+        decisions: 1,
+        reAsks: 0,
+        rejections: 0,
+        requests: 1,
+        summaries: 0,
+        tokens: { prompt: 0, completion: 0, reasoning: 0, cached: 0 },
+        costUsd: 0,
+        wallMs: 1,
+        t: 1900,
+      },
+    ]);
+    expect(currentDecision(finished)).toMatchObject({ reasoning: "picked a", streamKey: null });
+    expect(finished.touched).toEqual(["d1"]);
+  });
+});
+
 describe("feed labels", () => {
   it("builds the title from the model and the effort", () => {
     const state = run(emptyFeed(), [started()]);

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildChatBody, OpenRouterClient, OpenRouterError, parseRetryAfter } from "./client.js";
-import type { ChatRequest } from "./types.js";
+import type { ChatDelta, ChatRequest } from "./types.js";
 
 const SECRET = "sk-or-test-secret-value";
 
@@ -20,6 +20,7 @@ const request: ChatRequest = {
   temperature: null,
   providerRouting: wire([["require_parameters", true]]),
   responseSchema: null,
+  stream: false,
 };
 
 interface Call {
@@ -121,6 +122,11 @@ describe("buildChatBody", () => {
     expect(body.reasoning).toEqual({ effort: "high" });
     expect(body.usage).toEqual({ include: true });
     expect(body.provider).toEqual(wire([["require_parameters", true]]));
+  });
+
+  it("sends stream only when the request asks for it", () => {
+    expect(buildChatBody(request)).not.toHaveProperty("stream");
+    expect(buildChatBody({ ...request, stream: true })).toHaveProperty("stream", true);
   });
 });
 
@@ -227,6 +233,228 @@ describe("OpenRouterClient.complete", () => {
     const { client } = clientWith([json({ choices: "nope" })]);
     const error: unknown = await client.complete(request).catch((caught: unknown) => caught);
     expect((error as OpenRouterError).message).toBe("OpenRouter returned an unexpected response shape");
+  });
+});
+
+// Server-sent events as the API writes them: one "data:" line per payload, and a blank line after each.
+function sse(...payloads: string[]): string {
+  return payloads.map((payload) => `data: ${payload}\n\n`).join("");
+}
+
+// A streamed reply whose bytes arrive in pieces of chunkSize bytes, so a piece can split a line, a field or a character.
+function streamResponse(text: string, chunkSize = Number.MAX_SAFE_INTEGER): Response {
+  const bytes = new TextEncoder().encode(text);
+  let offset = 0;
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (offset >= bytes.length) {
+        controller.close();
+        return;
+      }
+      controller.enqueue(bytes.slice(offset, offset + chunkSize));
+      offset += chunkSize;
+    },
+  });
+  return new Response(body, { status: 200, headers: [["content-type", "text/event-stream; charset=utf-8"]] });
+}
+
+// A fetch whose body sends the text and then errors when the request's signal aborts, as fetch does.
+function abortableFetch(text: string): typeof fetch {
+  const fetchFn: typeof fetch = (input: RequestInfo | URL, init?: RequestInit) => {
+    const signal = init?.signal ?? undefined;
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(text));
+        signal?.addEventListener("abort", () => {
+          controller.error(new DOMException("The operation was aborted.", "AbortError"));
+        });
+      },
+    });
+    return Promise.resolve(new Response(body, { status: 200, headers: [["content-type", "text/event-stream"]] }));
+  };
+  return fetchFn;
+}
+
+// The JSON body the client sent in a call.
+function sentBody(call: Call | undefined): Record<string, unknown> {
+  const text = typeof call?.init.body === "string" ? call.init.body : "{}";
+  return JSON.parse(text) as Record<string, unknown>;
+}
+
+const streamedText =
+  ": OPENROUTER PROCESSING\n\n" +
+  sse(
+    '{"id":"gen-9","provider":"Io Net","choices":[{"delta":{"content":"","reasoning":"Think "}}]}',
+    '{"id":"gen-9","choices":[{"delta":{"content":"Hi \u{1F642}","reasoning":"more"}}]}',
+    '{"id":"gen-9","choices":[{"delta":{},"finish_reason":"stop"}]}',
+    '{"id":"gen-9","choices":[],"usage":{"prompt_tokens":10,"completion_tokens":4,"cost":0.002,"completion_tokens_details":{"reasoning_tokens":2},"prompt_tokens_details":{"cached_tokens":1}}}',
+    "[DONE]",
+  ) +
+  "\n";
+
+const streamedFinalChoice = sse('{"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}', "[DONE]");
+
+describe("OpenRouterClient streaming", () => {
+  const streamed: ChatRequest = { ...request, stream: true };
+
+  it("assembles the reply, usage, provider and id from chunks split at any byte", async () => {
+    for (const chunkSize of [1, 2, 3, 7, 64]) {
+      const { client } = clientWith([streamResponse(streamedText, chunkSize)]);
+      const deltas: ChatDelta[] = [];
+      const result = await client.complete(streamed, undefined, (delta) => {
+        deltas.push(delta);
+      });
+      expect(result.content).toBe("Hi \u{1F642}");
+      expect(result.reasoning).toBe("Think more");
+      expect(result.finishReason).toBe("stop");
+      expect(result.provider).toBe("Io Net");
+      expect(result.generationId).toBe("gen-9");
+      expect(result.usage).toEqual({ promptTokens: 10, completionTokens: 4, reasoningTokens: 2, cachedTokens: 1, costUsd: 0.002 });
+      expect(deltas).toEqual([
+        { httpAttempt: 1, reasoning: "Think ", content: "" },
+        { httpAttempt: 1, reasoning: "more", content: "Hi \u{1F642}" },
+      ]);
+    }
+  });
+
+  it("keeps the raw reply in the wire shape of a plain response", async () => {
+    const { client } = clientWith([streamResponse(streamedText, 5)]);
+    const result = await client.complete(streamed);
+    expect(result.raw).toEqual(
+      wire([
+        ["id", "gen-9"],
+        ["provider", "Io Net"],
+        [
+          "choices",
+          [
+            {
+              message: wire([
+                ["content", "Hi \u{1F642}"],
+                ["reasoning", "Think more"],
+              ]),
+              ...wire([["finish_reason", "stop"]]),
+            },
+          ],
+        ],
+        [
+          "usage",
+          wire([
+            ["prompt_tokens", 10],
+            ["completion_tokens", 4],
+            ["cost", 0.002],
+            ["completion_tokens_details", wire([["reasoning_tokens", 2]])],
+            ["prompt_tokens_details", wire([["cached_tokens", 1]])],
+          ]),
+        ],
+      ]),
+    );
+  });
+
+  it("retries a mid-stream 502 as HTTP attempt 2 and reports the new attempt's text", async () => {
+    const failing = sse('{"choices":[{"delta":{"content":"partial"}}]}', '{"error":{"code":502,"message":"upstream"}}');
+    const { client, sleeps } = clientWith([streamResponse(failing), streamResponse(streamedFinalChoice)]);
+    const deltas: ChatDelta[] = [];
+    const result = await client.complete(streamed, undefined, (delta) => {
+      deltas.push(delta);
+    });
+    expect(result.content).toBe("ok");
+    expect(sleeps).toHaveLength(1);
+    expect(deltas).toEqual([
+      { httpAttempt: 1, reasoning: "", content: "partial" },
+      { httpAttempt: 2, reasoning: "", content: "ok" },
+    ]);
+  });
+
+  it("retries a stream whose chunk reports finish_reason error", async () => {
+    const failing = sse('{"choices":[{"delta":{},"finish_reason":"error"}]}');
+    const { client, sleeps } = clientWith([streamResponse(failing), streamResponse(streamedFinalChoice)]);
+    const result = await client.complete(streamed);
+    expect(result.content).toBe("ok");
+    expect(sleeps).toHaveLength(1);
+  });
+
+  it("throws a mid-stream 402 at once, with the key scrubbed", async () => {
+    const failing = sse(`{"error":{"code":402,"message":"no credits for ${SECRET}"}}`);
+    const { client, calls } = clientWith([streamResponse(failing)]);
+    const error: unknown = await client.complete(streamed).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(OpenRouterError);
+    expect((error as OpenRouterError).message).toBe("OpenRouter error 402: no credits for [redacted]");
+    expect(calls).toHaveLength(1);
+  });
+
+  it("retries a stream that ends before any chunk has a finish reason", async () => {
+    const early = sse('{"choices":[{"delta":{"content":"x"}}]}');
+    const { client, sleeps } = clientWith([streamResponse(early), streamResponse(streamedFinalChoice)]);
+    const result = await client.complete(streamed);
+    expect(result.content).toBe("ok");
+    expect(sleeps).toHaveLength(1);
+  });
+
+  it("names an early end, and the unreadable payloads skipped before it, when retries run out", async () => {
+    const early = sse("not json", '{"choices":[{"delta":{"content":"x"}}]}');
+    const { client } = clientWith([streamResponse(early)], 0);
+    const error: unknown = await client.complete(streamed).catch((caught: unknown) => caught);
+    expect((error as OpenRouterError).message).toBe(
+      "stream ended early after skipping 1 unreadable payload(s), the first being a payload that is not JSON; gave up after 0 retries",
+    );
+  });
+
+  it("skips unreadable payloads and keeps reading", async () => {
+    const text = sse("not json", '{"unexpected":true,"choices":"nope"}', '{"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}');
+    const { client } = clientWith([streamResponse(text)]);
+    const result = await client.complete(streamed);
+    expect(result.content).toBe("ok");
+  });
+
+  it("reads a plain JSON reply when the request asks for a stream", async () => {
+    const { client } = clientWith([json(okBody)]);
+    const deltas: ChatDelta[] = [];
+    const result = await client.complete(streamed, undefined, (delta) => {
+      deltas.push(delta);
+    });
+    expect(result.content).toBe('{"actionId":"a"}');
+    expect(deltas).toEqual([]);
+  });
+
+  it("stops at once when the caller aborts mid-stream", async () => {
+    const controller = new AbortController();
+    const fetchFn = abortableFetch(sse('{"choices":[{"delta":{"content":"a"}}]}'));
+    const client = new OpenRouterClient({ apiKey: SECRET, requestTimeoutMs: 5000, httpRetries: 2, fetchFn, sleep: () => Promise.resolve() });
+    const error: unknown = await client
+      .complete(streamed, controller.signal, () => {
+        controller.abort();
+      })
+      .catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).name).toBe("AbortError");
+  });
+
+  it("gives up on a stream that stops sending within the request timeout", async () => {
+    const client = new OpenRouterClient({
+      apiKey: SECRET,
+      requestTimeoutMs: 20,
+      httpRetries: 0,
+      fetchFn: abortableFetch(""),
+    });
+    const error: unknown = await client.complete(streamed).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(OpenRouterError);
+    expect((error as OpenRouterError).message).toContain("gave up after 0 retries");
+  });
+
+  it("keeps the reply when a listener throws", async () => {
+    const { client } = clientWith([streamResponse(streamedText)]);
+    const result = await client.complete(streamed, undefined, () => {
+      throw new Error("listener failed");
+    });
+    expect(result.content).toBe("Hi \u{1F642}");
+  });
+
+  it("sends stream in the request body only when the request asks for it", async () => {
+    const { client, calls } = clientWith([streamResponse(streamedFinalChoice), json(okBody)]);
+    await client.complete(streamed);
+    await client.complete(request);
+    expect(sentBody(calls[0])).toHaveProperty("stream", true);
+    expect(sentBody(calls[1])).not.toHaveProperty("stream");
   });
 });
 

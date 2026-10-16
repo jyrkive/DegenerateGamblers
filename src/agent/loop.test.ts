@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { ChatMessage, ChatModel, ChatRequest, ChatResult } from "../openrouter/types.js";
+import type { ChatMessage, ChatModel, ChatRequest } from "../openrouter/types.js";
 import type { ActResult, Observation } from "../protocol/index.js";
 import type { AgentConfig } from "./config.js";
 import { buildMoveSchema } from "./prompt.js";
@@ -9,6 +9,7 @@ import {
   MemoryRecorder,
   RecordingSink,
   ScriptedModel,
+  type ScriptedReply,
   actOk,
   bridgeError,
   makeObservation,
@@ -25,7 +26,7 @@ const SUMMARY_PROMPT = "SUMMARIZE NOW";
 interface Script {
   waits: (Observation | Error)[];
   acts?: (ActResult | Error)[];
-  replies: (ChatResult | Error)[];
+  replies: ScriptedReply[];
   config?: Partial<AgentConfig>;
   signal?: AbortSignal;
 }
@@ -686,6 +687,61 @@ describe("runAgentRun: viewer events", () => {
     const next = out.viewer.events[summaryAt + 1];
     expect(next).toMatchObject({ type: "notice", seq: 2 });
     expect(next?.type === "notice" ? next.text : "").toContain("summary 1 written");
+  });
+});
+
+describe("runAgentRun: streamed replies", () => {
+  it("emits each streamed text as a reply_delta, with its request's seq, kind and attempt, before the reply", async () => {
+    const out = await run({
+      waits: [makeObservation(1, ["a", "b"])],
+      replies: [
+        { result: reply(ANSWER_A, 0, 10, "picked a"), deltas: [{ reasoning: "pick" }, { reasoning: "ed a", content: ANSWER_A }] },
+      ],
+      acts: [actOk(terminal(2, "run_won"))],
+    });
+    expect(out.viewer.events.map((event) => event.type)).toEqual([
+      "observation",
+      "request_started",
+      "reply_delta",
+      "reply_delta",
+      "reply",
+      "answer",
+      "act_result",
+    ]);
+    expect(out.viewer.events[2]).toEqual({
+      type: "reply_delta",
+      seq: 1,
+      kind: "move",
+      attempt: 1,
+      httpAttempt: 1,
+      reasoning: "pick",
+      content: "",
+    });
+    expect(out.viewer.events[3]).toEqual({
+      type: "reply_delta",
+      seq: 1,
+      kind: "move",
+      attempt: 1,
+      httpAttempt: 1,
+      reasoning: "ed a",
+      content: ANSWER_A,
+    });
+  });
+
+  it("tags the deltas of a re-asked move with the re-ask's attempt", async () => {
+    const out = await run({
+      waits: [makeObservation(1, ["a", "b"])],
+      replies: [
+        { result: reply("no json here"), deltas: [{ content: "no json" }] },
+        { result: reply(ANSWER_A), deltas: [{ reasoning: "second try" }] },
+      ],
+      acts: [actOk(terminal(2, "run_won"))],
+    });
+    const deltas = out.viewer.events.filter((event) => event.type === "reply_delta");
+    expect(deltas.map((event) => [event.seq, event.kind, event.attempt])).toEqual([
+      [1, "move", 1],
+      [1, "move", 2],
+    ]);
   });
 });
 

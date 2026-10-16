@@ -1,6 +1,6 @@
 // Shared fakes for the agent tests: a scripted chat model, a scripted bridge, an in-memory recorder and builders.
 import { BridgeError } from "../bridge-client/index.js";
-import type { ChatModel, ChatRequest, ChatResult } from "../openrouter/types.js";
+import type { ChatDelta, ChatModel, ChatRequest, ChatResult } from "../openrouter/types.js";
 import type { ActResult, ErrorCode, LogEntry, Observation } from "../protocol/index.js";
 import type { ViewerEventBody, ViewerSink } from "../viewer/events.js";
 import type { AgentConfig } from "./config.js";
@@ -19,6 +19,7 @@ export function testConfig(overrides: Partial<AgentConfig> = {}): AgentConfig {
     summaryMaxOutputTokens: 1000,
     summaryPromptFile: "prompts/summarize.md",
     structuredOutput: false,
+    stream: true,
     includeReasoningInHistory: false,
     maxInvalidRetries: 3,
     maxConsecutiveRejections: 5,
@@ -86,23 +87,47 @@ export function bridgeError(code: ErrorCode, message: string, details?: unknown)
   return new BridgeError(code, message, details);
 }
 
+// A reply whose text is streamed first. The deltas go to onDelta on a streamed request (as HTTP attempt 1), then the
+// result resolves. On a plain request the deltas are not sent.
+export interface StreamedReply {
+  result: ChatResult;
+  deltas: { reasoning?: string; content?: string }[];
+}
+
+export type ScriptedReply = ChatResult | Error | StreamedReply;
+
+function isStreamedReply(item: ScriptedReply): item is StreamedReply {
+  return "deltas" in item;
+}
+
 // Answers requests from a fixed list. Each request is copied, so later mutation of the conversation does not show.
 export class ScriptedModel implements ChatModel {
   readonly id = "scripted";
   readonly requests: ChatRequest[] = [];
-  private readonly replies: (ChatResult | Error)[];
+  private readonly replies: ScriptedReply[];
 
-  constructor(replies: (ChatResult | Error)[]) {
+  constructor(replies: ScriptedReply[]) {
     this.replies = [...replies];
   }
 
-  complete(req: ChatRequest): Promise<ChatResult> {
+  complete(req: ChatRequest, signal?: AbortSignal, onDelta?: (delta: ChatDelta) => void): Promise<ChatResult> {
     this.requests.push({ ...req, messages: req.messages.map((message) => ({ ...message })) });
     const next = this.replies.shift();
     if (next === undefined) {
       return Promise.reject(new Error("the scripted model has no reply left"));
     }
-    return next instanceof Error ? Promise.reject(next) : Promise.resolve(next);
+    if (next instanceof Error) {
+      return Promise.reject(next);
+    }
+    if (!isStreamedReply(next)) {
+      return Promise.resolve(next);
+    }
+    if (req.stream && onDelta !== undefined) {
+      for (const delta of next.deltas) {
+        onDelta({ httpAttempt: 1, reasoning: delta.reasoning ?? "", content: delta.content ?? "" });
+      }
+    }
+    return Promise.resolve(next.result);
   }
 }
 

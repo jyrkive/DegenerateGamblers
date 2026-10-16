@@ -1,5 +1,5 @@
 import { BridgeError } from "../bridge-client/index.js";
-import type { ChatMessage, ChatModel, ChatRequest, ChatResult } from "../openrouter/types.js";
+import type { ChatDelta, ChatMessage, ChatModel, ChatRequest, ChatResult } from "../openrouter/types.js";
 import type { ActResult, Decision, Observation, Phase, RunState } from "../protocol/index.js";
 import { noopViewerSink, type ActLogEntry, type ViewerEventBody, type ViewerSink } from "../viewer/events.js";
 import { parseAnswer } from "./answer.js";
@@ -287,6 +287,7 @@ class AgentRun {
         temperature: config.temperature,
         providerRouting: config.providerRouting,
         responseSchema: sendsSchema ? buildMoveSchema(legalIds) : null,
+        stream: config.stream,
       };
       const base: RequestBase = {
         kind: "move",
@@ -444,6 +445,7 @@ class AgentRun {
         temperature: config.temperature,
         providerRouting: config.providerRouting,
         responseSchema: null,
+        stream: config.stream,
       };
       const base: RequestBase = {
         kind: "summary",
@@ -493,8 +495,20 @@ class AgentRun {
       attempt: base.attempt,
       structuredOutput: base.structuredOutput,
     });
+    // Streamed text goes to the viewer only; it is never written to the run's events or artifacts.
+    const onDelta = (delta: ChatDelta): void => {
+      this.emit({
+        type: "reply_delta",
+        seq: base.seq,
+        kind: base.kind,
+        attempt: base.attempt,
+        httpAttempt: delta.httpAttempt,
+        reasoning: delta.reasoning,
+        content: delta.content,
+      });
+    };
     try {
-      const result = await this.deps.model.complete(request, this.deps.signal);
+      const result = await this.deps.model.complete(request, this.deps.signal, onDelta);
       this.requests += 1;
       this.addUsage(result);
       this.emit({
