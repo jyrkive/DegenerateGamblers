@@ -4,7 +4,8 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { ViewerEvent } from "./events.js";
 import { ViewerHub } from "./hub.js";
-import { framePart, sseData, startViewerServer, STREAM_BOUNDARY, type ViewerServer } from "./server.js";
+import { framePart, sseData, startViewerServer, type ViewerServer } from "./server.js";
+import { STREAM_BOUNDARY } from "./multipart.js";
 
 let dir = "";
 let webRoot = "";

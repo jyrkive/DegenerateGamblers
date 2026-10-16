@@ -4,13 +4,13 @@ import { join } from "node:path";
 import type { OutgoingHttpHeaders } from "node:http";
 import type { ViewerEvent } from "./events.js";
 import type { ViewerHub } from "./hub.js";
+import { STREAM_BOUNDARY } from "./multipart.js";
 import { assetRelativePath, contentTypeOf } from "./static.js";
 
 // The viewer's HTTP server: the page, its assets, the game frame stream, the event stream and saved decision frames.
 // It binds to 127.0.0.1 only.
 
 const HOST = "127.0.0.1";
-export const STREAM_BOUNDARY = "dndgframe";
 const HEARTBEAT_MS = 15_000;
 const RETRY_MS = 2000;
 const FRAME_NAME = /^\d+\.png$/;

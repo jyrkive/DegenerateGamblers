@@ -8,6 +8,7 @@ import {
   type FeedState,
 } from "../feed.js";
 import { GAME_HEIGHT, GAME_WIDTH, gameScale, formatSeconds } from "../format.js";
+import { MultipartFrameParser, STREAM_BOUNDARY } from "../multipart.js";
 import { cardElement } from "./cards.js";
 import { htmlElement, imageElement } from "./dom.js";
 import { renderDeckAndRelics, renderHeader, renderStrip, type HeaderRefs } from "./panels.js";
@@ -20,6 +21,8 @@ type Mode = "live" | "replay";
 // The game view says "No signal" when no frame has come for this long.
 const SIGNAL_AFTER_MS = 3000;
 const TICK_MS = 500;
+// After the frame stream ends or fails, the page reconnects after this long.
+const RECONNECT_MS = 1000;
 // The feed follows new cards while the reader is within this distance of the bottom.
 const STICK_PX = 48;
 
@@ -29,6 +32,10 @@ let feed: FeedState = emptyFeed();
 let lastEventT = 0;
 let renderedGeneration = -1;
 let lastFrameAt = 0;
+// Live: the blob URL of the frame on screen, the one loading into the image, and whether any frame has loaded yet.
+let shownFrameUrl: string | null = null;
+let loadingFrameUrl: string | null = null;
+let liveFrameReady = false;
 const startedAt = Date.now();
 let stuck = true;
 let renderScheduled = false;
@@ -64,7 +71,7 @@ void start();
 async function start(): Promise<void> {
   mode = await fetchMode();
   if (mode === "live") {
-    gameEl.src = "/stream";
+    void followStream();
   }
   const source = new EventSource("/events");
   source.onmessage = (message: MessageEvent<string>) => {
@@ -75,16 +82,21 @@ async function start(): Promise<void> {
   };
   gameEl.addEventListener("load", () => {
     if (mode === "live") {
-      lastFrameAt = Date.now();
+      liveFrameLoaded();
+    } else {
+      gameEl.hidden = false;
+      signalEl.hidden = true;
     }
-    gameEl.hidden = false;
-    signalEl.hidden = true;
     applyLayout();
   });
   gameEl.addEventListener("error", () => {
+    if (mode === "live") {
+      liveFrameFailed();
+      return;
+    }
     gameEl.hidden = true;
     signalEl.hidden = false;
-    signalEl.textContent = mode === "live" ? "No signal" : "The saved frame could not be loaded";
+    signalEl.textContent = "The saved frame could not be loaded";
   });
   // The header's height changes with its text, and the window's size changes both.
   new ResizeObserver(() => {
@@ -269,7 +281,76 @@ function renderThinking(now: number): void {
   thinkingEl.textContent = `${who} ${verb}… ${formatSeconds(now - pending.since)}`;
 }
 
-// Live: "No signal" once no frame has come for SIGNAL_AFTER_MS.
+// Live: reads the frame stream with fetch and shows each frame as it arrives. The stream is not the image's source, since
+// an image does not report each part. When the stream ends or fails, the page reconnects after RECONNECT_MS, for as long
+// as it is open.
+async function followStream(): Promise<void> {
+  for (;;) {
+    try {
+      const response = await fetch("/stream", { cache: "no-store" });
+      if (response.body === null) {
+        throw new Error("the frame stream has no body");
+      }
+      const reader = response.body.getReader();
+      const parser = new MultipartFrameParser(STREAM_BOUNDARY);
+      for (;;) {
+        const chunk = await reader.read();
+        if (chunk.done) {
+          break;
+        }
+        for (const frame of parser.push(chunk.value)) {
+          showLiveFrame(frame);
+        }
+      }
+    } catch {
+      // The stream failed; the page reconnects below.
+    }
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, RECONNECT_MS);
+    });
+  }
+}
+
+// A complete frame counts as arrived. It is loaded into the image; a frame still loading when a newer one arrives is dropped.
+function showLiveFrame(png: Uint8Array): void {
+  lastFrameAt = Date.now();
+  if (loadingFrameUrl !== null) {
+    URL.revokeObjectURL(loadingFrameUrl);
+  }
+  // A copy with an ArrayBuffer behind it, which the Blob constructor requires.
+  loadingFrameUrl = URL.createObjectURL(new Blob([new Uint8Array(png)], { type: "image/png" }));
+  gameEl.src = loadingFrameUrl;
+}
+
+// The loaded frame replaces the one on screen, and the one it replaces is revoked. A load for a frame already dropped is
+// ignored.
+function liveFrameLoaded(): void {
+  if (loadingFrameUrl === null || gameEl.src !== loadingFrameUrl) {
+    return;
+  }
+  if (shownFrameUrl !== null) {
+    URL.revokeObjectURL(shownFrameUrl);
+  }
+  shownFrameUrl = loadingFrameUrl;
+  loadingFrameUrl = null;
+  liveFrameReady = true;
+  updateSignal(Date.now());
+}
+
+// A frame the browser cannot decode is dropped and the frame on screen stays. The overlay is left to updateSignal.
+function liveFrameFailed(): void {
+  if (loadingFrameUrl === null || gameEl.src !== loadingFrameUrl) {
+    return;
+  }
+  URL.revokeObjectURL(loadingFrameUrl);
+  loadingFrameUrl = null;
+  if (shownFrameUrl !== null) {
+    gameEl.src = shownFrameUrl;
+  }
+}
+
+// Live: "No signal" while no frame has come for SIGNAL_AFTER_MS, with the image hidden. Otherwise the overlay is hidden
+// and the image shows once a frame has loaded.
 function updateSignal(now: number): void {
   if (mode !== "live") {
     return;
@@ -279,7 +360,10 @@ function updateSignal(now: number): void {
     gameEl.hidden = true;
     signalEl.hidden = false;
     signalEl.textContent = "No signal";
+    return;
   }
+  signalEl.hidden = true;
+  gameEl.hidden = !liveFrameReady;
 }
 
 function tick(): void {
