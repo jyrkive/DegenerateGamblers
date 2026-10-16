@@ -4,6 +4,10 @@ export const DEFAULT_SMOKE_PROFILE = "smoke";
 export const DEFAULT_MAX_DECISIONS = 200;
 export const DEFAULT_SMOKE_TIME_SCALE = 4;
 export const DEFAULT_SMOKE_ANIMATION_SPEED = 3;
+export const DEFAULT_SMOKE_POLICY = "first";
+export const SMOKE_POLICIES = ["first", "random"] as const;
+
+export type SmokePolicy = (typeof SMOKE_POLICIES)[number];
 
 export interface SmokeOptions {
   profile: string;
@@ -12,6 +16,9 @@ export interface SmokeOptions {
   timeScale: number;
   animationSpeed: number;
   headless: boolean;
+  policy: SmokePolicy;
+  // Seed of the random policy. Undefined lets the run pick one and log it.
+  seed: number | undefined;
 }
 
 export type CliCommand =
@@ -68,6 +75,8 @@ function parseSmokeOptions(args: readonly string[]): SmokeOptions {
     timeScale: DEFAULT_SMOKE_TIME_SCALE,
     animationSpeed: DEFAULT_SMOKE_ANIMATION_SPEED,
     headless: false,
+    policy: DEFAULT_SMOKE_POLICY,
+    seed: undefined,
   };
   for (let index = 0; index < args.length; index += 1) {
     const flag = args[index] ?? "";
@@ -94,11 +103,35 @@ function parseSmokeOptions(args: readonly string[]): SmokeOptions {
         options.animationSpeed = parsePositiveNumber(readValue(args, index, flag), flag);
         index += 1;
         break;
+      case "--policy":
+        options.policy = parsePolicy(readValue(args, index, flag));
+        index += 1;
+        break;
+      case "--seed":
+        options.seed = parseSeed(readValue(args, index, flag), flag);
+        index += 1;
+        break;
       default:
         throw new Error(`unknown option "${flag}"`);
     }
   }
   return options;
+}
+
+function parsePolicy(text: string): SmokePolicy {
+  const found = SMOKE_POLICIES.find((policy) => policy === text);
+  if (found === undefined) {
+    throw new Error(`--policy must be one of ${SMOKE_POLICIES.join(", ")}, got "${text}"`);
+  }
+  return found;
+}
+
+export function parseSeed(text: string, label: string): number {
+  const value = Number(text);
+  if (text.trim() === "" || !Number.isSafeInteger(value) || value < 0) {
+    throw new Error(`${label} must be a whole number of 0 or more, got "${text}"`);
+  }
+  return value;
 }
 
 function readValue(args: readonly string[], index: number, flag: string): string {

@@ -46,6 +46,39 @@ func card_view_from_id(card_id: String, foil: bool, x_value: Variant) -> Diction
 	}
 
 
+# A card view from a card data dictionary (Utilities.get_card_data_dictionary_from_card) without
+# instancing a Card. Used for the opponent deck, where the Card nodes are not in the tree.
+func card_view_from_data(data: Dictionary) -> Dictionary:
+	if bool(data.get("card_shrouded", false)) or bool(data.get("card_facedown", false)):
+		return HIDDEN_CARD.duplicate()
+	var flags: Array[String] = []
+	if bool(data.get("card_locked", false)):
+		flags.append("locked")
+	var card_name := _translate(str(data.get("card_name", "")), data.get("card_name_format", {}))
+	var description := _translate(str(data.get("card_description", "")), data.get("card_description_format", {}))
+	return {
+		"id": str(data.get("card_id", "")),
+		"name": card_name,
+		"suit": suit_word(str(data.get("card_suit", ""))),
+		"value": _int_or_null(data.get("card_value", null)),
+		"x": _int_or_null(data.get("x_value", null)),
+		"foil": bool(data.get("is_foil", false)),
+		"text": plain_text(CardList.get_keyworded_description(description)),
+		"flags": flags,
+	}
+
+
+func _translate(text: String, format_values: Dictionary) -> String:
+	var translated := {}
+	for key in format_values:
+		translated[key] = tr(str(format_values[key]))
+	return tr(text).format(translated)
+
+
+func _int_or_null(value: Variant) -> Variant:
+	return null if value == null else int(value)
+
+
 func card_view(card, reveal_masked: bool) -> Dictionary:
 	if not reveal_masked and _is_masked(card):
 		return HIDDEN_CARD.duplicate()
@@ -205,6 +238,13 @@ func valid_object(obj: Object, prop_name: String) -> Object:
 	if typeof(value) != TYPE_OBJECT or not is_instance_valid(value):
 		return null
 	return value
+
+
+func has_effect(resource: Variant, effect_name: String) -> bool:
+	if typeof(resource) != TYPE_OBJECT or not is_instance_valid(resource):
+		return false
+	var effects: Variant = resource.get("effects_list")
+	return typeof(effects) == TYPE_ARRAY and effects.has(effect_name)
 
 
 func _is_masked(card) -> bool:

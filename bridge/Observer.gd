@@ -18,6 +18,10 @@ const ID_CARD_NODE := "IDCard"
 const SCORE_CARD_NODE := "ScoreCard"
 const DECK_DISPLAY_NODE := "DeckDisplay"
 const LUCKY_CHARM_CONTROLLER_NODE := "LuckyCharmController"
+const GAME_CONTROLLER_NODE := "GameController"
+const CHOICE_CONTROLLER_FILE := "ChoiceController.gd"
+const CARD_CLICKED_SIGNAL := "card_clicked"
+const CLICKABLE_RELIC_IDS := ["001", "002"]
 
 var _views: Variant
 
@@ -89,7 +93,7 @@ func build_run_state(scene: Node) -> Variant:
 		))
 	var relics: Array[Dictionary] = []
 	for relic_id in _prop(scene, "player_relics", []):
-		relics.append({"id": str(relic_id), "name": str(relic_id), "text": ""})
+		relics.append(_relic_view(str(relic_id)))
 	var charms: Array[Dictionary] = []
 	for charm in _prop(scene, "player_lucky_charms", []):
 		if typeof(charm) == TYPE_DICTIONARY:
@@ -142,6 +146,9 @@ func debug_dump(scene: Node) -> Dictionary:
 			"macroChildren": macro_children,
 			"visibleChoices": visible_choices,
 			"eventNodes": event_nodes,
+			"choiceControllers": [],
+			"gameState": null,
+			"interactionState": int(InteractionState.current_state),
 		}
 	if is_macro(scene):
 		for child in scene.get_children():
@@ -152,12 +159,16 @@ func debug_dump(scene: Node) -> Dictionary:
 				visible_choices.append(_describe(node))
 		for node in scene.get_tree().get_nodes_in_group("events"):
 			event_nodes.append(_describe(node))
+	var game_controller := scene.get_node_or_null(GAME_CONTROLLER_NODE)
 	return {
 		"scene": str(scene.name),
 		"scriptPath": _script_path(scene),
 		"macroChildren": macro_children,
 		"visibleChoices": visible_choices,
 		"eventNodes": event_nodes,
+		"choiceControllers": _choice_controllers(scene),
+		"gameState": null if game_controller == null else str(game_controller.get("current_state")),
+		"interactionState": int(InteractionState.current_state),
 	}
 
 
@@ -174,7 +185,7 @@ func _opponent_view(macro: Node, game_controller: Node, opponent: Node) -> Dicti
 		"name": name_text,
 		"roomId": _views.room_id_of(_prop(macro, "current_room", null)),
 		"standsAt": stands_at,
-		"deck": [],
+		"deck": _opponent_deck(opponent),
 	}
 
 
@@ -224,6 +235,31 @@ func _side_charms(side: Node) -> Array[Dictionary]:
 	return charms
 
 
+# Relics the bridge can click (see CLICKABLE_RELIC_IDS) are the only ones with a relic_clicked connection.
+# This is the static capability; availability is in the encounter actions.
+func _relic_view(relic_id: String) -> Dictionary:
+	var entry: Dictionary = RelicList.relic_dictionary.get(relic_id, {})
+	return {
+		"id": relic_id,
+		"name": tr(str(entry.get(DataAccess.NAME, relic_id))),
+		"text": _views.plain_text(RelicList.get_unique_chip_description(relic_id, false)),
+		"clickable": CLICKABLE_RELIC_IDS.has(relic_id),
+	}
+
+
+# The opponent's deck as listed in the encounter (original_deck_data), so the shown cards are the
+# cards that will be drawn, not the shuffled draw order. Built without opening the preview.
+func _opponent_deck(opponent: Node) -> Array[Dictionary]:
+	var deck: Array[Dictionary] = []
+	var data_list: Variant = _prop(opponent, "original_deck_data", [])
+	if typeof(data_list) != TYPE_ARRAY:
+		return deck
+	for data in data_list:
+		if typeof(data) == TYPE_DICTIONARY:
+			deck.append(_views.card_view_from_data(data))
+	return deck
+
+
 func _charm_dict_view(charm: Dictionary) -> Dictionary:
 	var charm_id := int(charm.get(DataAccess.ID, -1))
 	var entry: Dictionary = LuckyCharmList.LUCKY_CHARM_DICTIONARY.get(charm_id, {})
@@ -241,6 +277,47 @@ func _room_view(current_room: Variant) -> Variant:
 	if room_id.is_empty():
 		return null
 	return _views.room_view(room_id)
+
+
+# Every shown ChoiceController under the scene, with its cards and the methods their card_clicked
+# signal is connected to. This is how a picker is told apart from the other "choices" nodes.
+func _choice_controllers(scene: Node) -> Array[Dictionary]:
+	var controllers: Array[Dictionary] = []
+	_collect_choice_controllers(scene, controllers)
+	return controllers
+
+
+func _collect_choice_controllers(node: Node, controllers: Array[Dictionary]) -> void:
+	if is_script(node, CHOICE_CONTROLLER_FILE) and _views.is_shown(node):
+		controllers.append(_describe_controller(node))
+	for child in node.get_children():
+		_collect_choice_controllers(child, controllers)
+
+
+func _describe_controller(controller: Node) -> Dictionary:
+	var children: Array[Dictionary] = []
+	for child in controller.get_children():
+		var methods: Array[String] = []
+		if child.has_signal(CARD_CLICKED_SIGNAL):
+			for connection in child.get_signal_connection_list(CARD_CLICKED_SIGNAL):
+				methods.append(str(connection["callable"].get_method()))
+		children.append({
+			"name": str(child.name),
+			"groups": _groups_of(child),
+			"clickedMethods": methods,
+		})
+	return {
+		"path": str(controller.get_path()),
+		"childCount": controller.get_child_count(),
+		"children": children,
+	}
+
+
+func _groups_of(node: Node) -> Array[String]:
+	var groups: Array[String] = []
+	for group in node.get_groups():
+		groups.append(str(group))
+	return groups
 
 
 func _describe(node: Node) -> Dictionary:

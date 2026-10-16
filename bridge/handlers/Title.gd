@@ -16,10 +16,14 @@ func is_ready(_ctx: Dictionary) -> bool:
 	return InteractionState.current_state == InteractionState.States.PLAYING
 
 
+# With a saved run, only continue is offered. New game would silently abandon that run and record a loss
+# (TitleScreen._on_NewGameButton_pressed has no confirmation), so the bridge never offers it then.
 func decision(ctx: Dictionary) -> Dictionary:
-	var actions: Array[Dictionary] = [{"id": "new_game", "label": "Start a new run"}]
+	var actions: Array[Dictionary] = []
 	if bool(ctx["scene"].get("show_continue")):
 		actions.append({"id": "continue", "label": "Continue the saved run"})
+	else:
+		actions.append({"id": "new_game", "label": "Start a new run"})
 	return {"prompt": "Title screen.", "actions": actions}
 
 

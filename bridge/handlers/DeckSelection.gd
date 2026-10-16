@@ -16,6 +16,8 @@ func phase(_ctx: Dictionary) -> String:
 	return "deck_selection"
 
 
+# The game sets PLAYING once the suit cards have dealt in, and again once a chosen deck has splayed out.
+# It sets NO_INTERACTION while a deck is splaying, so a click on a deck is not offered until the screen is ready.
 func is_ready(ctx: Dictionary) -> bool:
 	return InteractionState.current_state == InteractionState.States.PLAYING and _choice(ctx) != null
 
@@ -27,7 +29,7 @@ func decision(ctx: Dictionary) -> Dictionary:
 	var options: Array[Dictionary] = []
 	for card in _deck_cards(choice):
 		options.append(views.card_view(card, true))
-		if not bool(card.card_locked):
+		if _deck_is_offered(views, choice, card):
 			var deck_id := str(views.bound_argument(card, "card_clicked", choice, DECK_CLICK_METHOD, 1))
 			actions.append({"id": DECK_PREFIX + deck_id, "label": "Play the " + card.get_card_name() + " deck"})
 	var chips := _difficulty_chips(ctx)
@@ -35,7 +37,7 @@ func decision(ctx: Dictionary) -> Dictionary:
 		var chip = chips[index]
 		if not bool(chip.card_locked):
 			actions.append({"id": DIFFICULTY_PREFIX + str(index), "label": "Difficulty: " + chip.get_card_name()})
-	if views.is_usable_button(choice.get("deck_confirm_button")):
+	if _deck_is_built(choice) and views.is_usable_button(choice.get("deck_confirm_button")):
 		actions.append({"id": "confirm_deck", "label": "Confirm the deck"})
 	var random_decks: Array = choice.get("starting_cards_for_available_starting_decks")
 	if views.is_usable_button(choice.get("choose_random_deck_button")) and not random_decks.is_empty():
@@ -77,8 +79,21 @@ func perform(ctx: Dictionary, action_id: String) -> bool:
 			return false
 
 
-func fingerprint(_ctx: Dictionary) -> String:
-	return ""
+# A deck click changes the interaction state and the selected deck at once, so the signature changes with it.
+# Without these fields, a click whose only effect is the splay looked like "no effect" to the bridge.
+func fingerprint(ctx: Dictionary) -> String:
+	var choice = _choice(ctx)
+	if choice == null:
+		return ""
+	var views = ctx["views"]
+	var built: Array = choice.get("starting_cards")
+	return ",".join([
+		"ist=%d" % InteractionState.current_state,
+		"deck=%s" % str(choice.get("starting_deck_string")),
+		"difficulty=%d" % _difficulty_chips(ctx).size(),
+		"cards=%d" % built.size(),
+		"confirm=%s" % str(views.is_usable_button(choice.get("deck_confirm_button"))),
+	])
 
 
 func realtime(_ctx: Dictionary) -> Variant:
@@ -105,6 +120,28 @@ func _deck_cards(choice: Variant) -> Array:
 		if child.get("card_id") != null:
 			cards.append(child)
 	return cards
+
+
+# Once a deck is chosen the game hides that card and disconnects the others from the click handler,
+# so a deck is offered only while it is still shown, still connected and clickable.
+func _deck_is_offered(views: Variant, choice: Variant, card: Variant) -> bool:
+	if bool(card.card_locked) or not views.is_shown(card):
+		return false
+	if not views.is_connected_to(card, "card_clicked", choice, DECK_CLICK_METHOD):
+		return false
+	return InteractionState.is_object_clickable(card)
+
+
+# The splay appends one card per id to starting_cards, and the game shows the confirm button only after that.
+# Max-cards trimming uses a slice the game sizes differently, so only the non-empty check applies there.
+func _deck_is_built(choice: Variant) -> bool:
+	var built: Array = choice.get("starting_cards")
+	if built.is_empty():
+		return false
+	if HighStakesUtils.is_modifier_active(HighStakesParams.Modifier.MAX_CARDS_IN_DECK):
+		return true
+	var expected: Array = choice.get("starting_deck_card_ids")
+	return built.size() == expected.size()
 
 
 func _difficulty_chips(ctx: Dictionary) -> Array:

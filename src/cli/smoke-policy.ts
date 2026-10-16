@@ -1,4 +1,4 @@
-import type { Observation } from "../protocol/index.js";
+import type { LegalAction, Observation } from "../protocol/index.js";
 
 export const HIT_BELOW_SCORE = 17;
 
@@ -15,6 +15,8 @@ const SIMPLE_CHOICE_PREFIX = "event:";
 const PICK_FIRST_ACTION = "pick:0";
 const LEAVE_ACTION = "leave";
 const NEVER_CHOOSE = new Set(["back", "main_menu"]);
+// The random policy never leaves the game: these two actions end the session instead of playing it.
+const NEVER_RANDOM = new Set(["main_menu", "try_again"]);
 
 export type StopReason = "no_decision" | "run_end" | "no_action";
 
@@ -23,8 +25,10 @@ export type PolicyChoice =
   | { kind: "stop"; reason: StopReason; message: string };
 
 // actedInEvent: the policy already acted in the current event visit (the previous action was taken in an event decision).
+// random: present only for the random policy; a draw in [0, 1) from the run's seeded generator.
 export interface PolicyContext {
   actedInEvent?: boolean;
+  random?: (() => number) | undefined;
 }
 
 // An event visit lasts through the event's own card pickers (event_choice) and ends at any other phase.
@@ -45,6 +49,9 @@ export function choosePolicyAction(observation: Observation, context: PolicyCont
   }
   if (decision.phase === "run_lost" || decision.phase === "run_won") {
     return { kind: "stop", reason: "run_end", message: `run ended (${decision.phase})` };
+  }
+  if (context.random !== undefined) {
+    return chooseRandomAction(decision.actions, context.random);
   }
   const ids = decision.actions.map((action) => action.id);
   if (decision.phase === "encounter") {
@@ -68,6 +75,20 @@ export function choosePolicyAction(observation: Observation, context: PolicyCont
   const actionId = ids.find(isChoosable);
   if (actionId === undefined) {
     return { kind: "stop", reason: "no_action", message: `no usable action in phase ${decision.phase}` };
+  }
+  return act(actionId);
+}
+
+// Uniform over the offered actions, except the ones that leave the game. Every offered action is legal, so
+// the draw needs no further check.
+function chooseRandomAction(actions: readonly LegalAction[], random: () => number): PolicyChoice {
+  const candidates = actions.map((action) => action.id).filter((id) => !NEVER_RANDOM.has(id));
+  if (candidates.length === 0) {
+    return { kind: "stop", reason: "no_action", message: "no action other than leaving the game is offered" };
+  }
+  const actionId = candidates[Math.min(candidates.length - 1, Math.floor(random() * candidates.length))];
+  if (actionId === undefined) {
+    return { kind: "stop", reason: "no_action", message: "random draw picked no action" };
   }
   return act(actionId);
 }

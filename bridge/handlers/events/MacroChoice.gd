@@ -1,12 +1,16 @@
 extends RefCounted
 
-# The ChoiceController card picker. The active picker is found through its displayed cards: any visible
+# The ChoiceController picker. The active picker is found through its displayed cards: any visible
 # card in the "choices" group whose parent is a ChoiceController. This covers the encounter picker, the
 # macro-level event pickers and pickers owned by an event node. Room and reward cards are excluded
 # because their parents are not ChoiceControllers.
+# Two selection methods are handled: the card picker (real cards to choose from) and the action picker
+# (event cards such as the Rules Card options, which are described by their name and text).
 const CONTROLLER_SCRIPT := "ChoiceController.gd"
 const CARDS_GROUP := "choices"
-const SELECT_METHOD := "_on_Player_card_choice_selected"
+const CARD_PICKER_METHOD := "_on_Player_card_choice_selected"
+const ACTION_PICKER_METHOD := "_on_Player_action_choice_selected"
+const SELECT_METHODS := [CARD_PICKER_METHOD, ACTION_PICKER_METHOD]
 const SELECT_ARGUMENT := 0
 const CHOOSE_PREFIX := "choose:"
 const BACK_ACTION := "back"
@@ -35,7 +39,7 @@ func decision(ctx: Dictionary) -> Dictionary:
 	var options: Array[Dictionary] = []
 	var cards := _cards(ctx)
 	for index in cards.size():
-		var view: Dictionary = views.card_view(cards[index], false)
+		var view: Dictionary = _option_view(ctx, cards[index], controller)
 		options.append(view)
 		actions.append({"id": CHOOSE_PREFIX + str(index), "label": "Choose " + str(view.get("name", "a card"))})
 	if views.is_usable_button(controller.get("back_button")):
@@ -73,8 +77,8 @@ func error_text(_ctx: Dictionary) -> String:
 	return ""
 
 
-# The first usable controller wins. If several are open, one whose cards are connected to its own
-# selection method is preferred.
+# The first usable controller wins. If several are open, one whose cards are connected to a selection
+# method is preferred.
 func _controller(ctx: Dictionary) -> Variant:
 	var fallback: Variant = null
 	for card in _display_cards(ctx):
@@ -88,16 +92,30 @@ func _controller(ctx: Dictionary) -> Variant:
 	return fallback
 
 
+# A controller hidden by a peek is not a decision: the picker is shown again when the peek ends.
 func _is_usable(ctx: Dictionary, node: Variant) -> bool:
-	return is_instance_valid(node) and not node.is_queued_for_deletion() and ctx["views"].is_shown(node)
+	return (
+		is_instance_valid(node)
+		and not node.is_queued_for_deletion()
+		and ctx["views"].is_shown(node)
+		and InteractionState.current_state != InteractionState.States.PEEKING
+	)
 
 
 func _is_selection_controller(ctx: Dictionary, controller: Node) -> bool:
 	var views = ctx["views"]
 	for child in controller.get_children():
-		if child.is_in_group(CARDS_GROUP) and views.is_connected_to(child, "card_clicked", controller, SELECT_METHOD):
+		if child.is_in_group(CARDS_GROUP) and _selection_method(views, child, controller) != "":
 			return true
 	return false
+
+
+# The selection method a picker card is connected to, or "" when it is not selectable.
+func _selection_method(views, card: Node, controller: Node) -> String:
+	for method in SELECT_METHODS:
+		if views.is_connected_to(card, "card_clicked", controller, method):
+			return method
+	return ""
 
 
 # Visible, live cards in the "choices" group. Off-tree instances (controller.choices) are not returned
@@ -131,6 +149,15 @@ func _encounter_controller(ctx: Dictionary) -> Variant:
 	return views.valid_object(player, "card_choice_controller")
 
 
+# Option view for one picker card. Card pickers use the normal card view. Action pickers hold event cards
+# whose card_id is shared (all four Rules Card options are "175"), so they are described by name and text.
+func _option_view(ctx: Dictionary, card: Node, controller: Node) -> Dictionary:
+	var views = ctx["views"]
+	if _selection_method(views, card, controller) == ACTION_PICKER_METHOD:
+		return {"name": card.get_card_name(), "text": views.plain_text(views.card_description(card))}
+	return views.card_view(card, false)
+
+
 # The displayed cards are on-tree children of the controller. controller.choices holds off-tree
 # instances whose descriptions must never be read. The bound argument gives the position in choices.
 func _cards(ctx: Dictionary) -> Array:
@@ -143,9 +170,10 @@ func _cards(ctx: Dictionary) -> Array:
 	for child in controller.get_children():
 		if not child.is_in_group(CARDS_GROUP) or child.is_queued_for_deletion():
 			continue
-		if not views.is_connected_to(child, "card_clicked", controller, SELECT_METHOD):
+		var method := _selection_method(views, child, controller)
+		if method == "":
 			continue
-		var position = views.bound_argument(child, "card_clicked", controller, SELECT_METHOD, SELECT_ARGUMENT)
+		var position = views.bound_argument(child, "card_clicked", controller, method, SELECT_ARGUMENT)
 		if typeof(position) != TYPE_INT:
 			continue
 		entries.append({"position": position, "card": child})

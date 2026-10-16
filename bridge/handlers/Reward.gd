@@ -24,18 +24,21 @@ func is_ready(_ctx: Dictionary) -> bool:
 func decision(ctx: Dictionary) -> Dictionary:
 	var ui = _choice_ui(ctx)
 	var views = ctx["views"]
+	var chips := _chips(ctx)
 	var actions: Array[Dictionary] = []
 	var options: Array[Dictionary] = []
-	var costs: Array = ui.get("card_reveal_costs")
 	for index in CARD_PROPERTIES.size():
 		var card = ui.get(CARD_PROPERTIES[index])
 		if not is_instance_valid(card) or not views.is_shown(card):
 			continue
 		options.append(views.card_view(card, false))
-		var label: String = "Take " + str(card.get_card_name())
+		# A shrouded card is taken only after it is revealed. Its real name must not be read before that.
 		if bool(card.card_shrouded):
-			var cost := int(costs[index]) if index < costs.size() else 0
-			label = "Reveal this mystery card for %d chips" % cost
+			var cost := _reveal_cost(ui, index)
+			if cost >= 0 and chips >= cost:
+				actions.append({"id": REWARD_PREFIX + str(index), "label": "Reveal the mystery card (costs %d chips)" % cost})
+			continue
+		var label := "Take the face-down card" if bool(card.card_facedown) else "Take " + str(card.get_card_name())
 		actions.append({"id": REWARD_PREFIX + str(index), "label": label})
 	if views.is_usable_button(ui.get(SKIP_BUTTON)):
 		actions.append({"id": SKIP_ACTION, "label": "Skip the rewards"})
@@ -61,9 +64,16 @@ func perform(ctx: Dictionary, action_id: String) -> bool:
 	return true
 
 
+# Chips and each reward card's shroud state: a reveal changes both without changing the card's place.
 func fingerprint(ctx: Dictionary) -> String:
-	var macro = ctx["macro"]
-	return "chips=%d" % int(macro.get_player_chips()) if macro != null else ""
+	var ui = _choice_ui(ctx)
+	if ui == null:
+		return ""
+	var parts: Array[String] = ["chips=%d" % _chips(ctx)]
+	for property in CARD_PROPERTIES:
+		var card = ui.get(property)
+		parts.append("-" if not is_instance_valid(card) else "%s/%s" % [str(bool(card.card_shrouded)), str(bool(card.card_facedown))])
+	return ",".join(parts)
 
 
 func realtime(_ctx: Dictionary) -> Variant:
@@ -79,3 +89,16 @@ func _choice_ui(ctx: Dictionary) -> Variant:
 	if macro == null:
 		return null
 	return ctx["views"].valid_object(macro, CHOICE_UI)
+
+
+func _chips(ctx: Dictionary) -> int:
+	var macro = ctx["macro"]
+	return int(macro.get_player_chips()) if macro != null else 0
+
+
+# The chip cost to reveal the reward at index, or -1 when the screen does not list it.
+func _reveal_cost(ui: Variant, index: int) -> int:
+	var costs: Variant = ui.get("card_reveal_costs")
+	if typeof(costs) != TYPE_ARRAY or index >= costs.size():
+		return -1
+	return int(costs[index])

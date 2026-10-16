@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Decision, EncounterState, Observation, SideState } from "../protocol/index.js";
+import { mulberry32 } from "./prng.js";
 import { choosePolicyAction, nextActedInEvent } from "./smoke-policy.js";
 
 function side(score: number | null): SideState {
@@ -213,5 +214,48 @@ describe("choosePolicyAction", () => {
 
   it("stops when there is no decision", () => {
     expect(choosePolicyAction(observation(null))).toMatchObject({ kind: "stop", reason: "no_decision" });
+  });
+});
+
+describe("choosePolicyAction with the random policy", () => {
+  const actions = ["hit", "stand", "play_hand:0", "activate_relic:1"];
+
+  it("picks the draw's slot among the offered actions", () => {
+    const obs = observation(makeDecision("encounter", actions), encounter(12));
+    expect(choosePolicyAction(obs, { random: () => 0 })).toEqual({ kind: "act", actionId: "hit" });
+    expect(choosePolicyAction(obs, { random: () => 0.6 })).toEqual({ kind: "act", actionId: "play_hand:0" });
+    expect(choosePolicyAction(obs, { random: () => 0.999999 })).toEqual({ kind: "act", actionId: "activate_relic:1" });
+  });
+
+  it("never picks main_menu or try_again", () => {
+    const obs = observation(makeDecision("title", ["main_menu", "try_again", "hit"]));
+    expect(choosePolicyAction(obs, { random: () => 0.99 })).toEqual({ kind: "act", actionId: "hit" });
+  });
+
+  it("stops when only leaving the game is offered", () => {
+    const obs = observation(makeDecision("title", ["main_menu", "try_again"]));
+    expect(choosePolicyAction(obs, { random: () => 0 })).toMatchObject({ kind: "stop", reason: "no_action" });
+  });
+
+  it("still stops on a run end and on no decision", () => {
+    const random = (): number => 0;
+    expect(choosePolicyAction(observation(makeDecision("run_lost", ["main_menu"])), { random })).toMatchObject({
+      kind: "stop",
+      reason: "run_end",
+    });
+    expect(choosePolicyAction(observation(null), { random })).toMatchObject({ kind: "stop", reason: "no_decision" });
+  });
+
+  it("makes the same choices for the same seeded draws", () => {
+    const obs = observation(makeDecision("encounter", actions), encounter(12));
+    const choose = (seed: number): string[] => {
+      const random = mulberry32(seed);
+      return Array.from({ length: 50 }, () => {
+        const choice = choosePolicyAction(obs, { random });
+        return choice.kind === "act" ? choice.actionId : choice.reason;
+      });
+    };
+    expect(choose(7)).toEqual(choose(7));
+    expect(new Set(choose(7)).size).toBeGreaterThan(1);
   });
 });

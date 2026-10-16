@@ -125,12 +125,12 @@ interface LegalAction { id: string; label: string }
 
 | phase | action ids |
 |---|---|
-| title | `new_game`, `continue` |
+| title | `continue` when a saved run exists (`TitleScreen.show_continue`); otherwise `new_game`. With a save, `new_game` is never offered: the game would abandon the run and record a loss without confirmation. |
 | deck_selection | `deck:<deckId>`, `difficulty:<0-4>`, `confirm_deck`, `random_deck`, `back` |
-| encounter | `hit`, `stand`, `play_hand:<i>` (index into `encounter.player.hand`), `activate_play:<i>` / `activate_opponent_play:<i>` (into `player.playPile` / `opponentSide.playPile`), `activate_charm:<i>` / `activate_opponent_charm:<i>` (into `player.luckyCharms` / `opponentSide.luckyCharms`), `activate_relic:<i>` (into `run.relics`; Bargaining Chip / Chipotle Pepper; stays in the same decision) |
+| encounter | `hit`, `stand`, `play_hand:<i>` (index into `encounter.player.hand`; free for foil cards, otherwise costs 1 Advantage; conditional cards need their condition), `activate_play:<i>` / `activate_opponent_play:<i>` (into `player.playPile` / `opponentSide.playPile`; a clicked effect costs 1 Advantage, always the human's; needs the effective card's `can_be_clicked`), `activate_charm:<i>` (into `player.luckyCharms`; only charms with a conditional click, e.g. Genie Lamp; no cost; needs a non-empty draw pile; opponent charms are not offered), `activate_relic:<i>` (into `run.relics`; only 001 Bargaining Chip, which costs 10 chips, and 002 Chipotle Pepper, which costs its damage in HP; Chipotle is offered at any HP, including lethal). Every encounter action needs the encounter to wait for input with no picker or preview open. The encounter is not ready while a relic effect is still in progress. |
 | encounter_choice | `choose:<i>` (index into `decision` choices), `back` if dismissable |
 | event_choice | `choose:<i>`, `back` if dismissable. The same `ChoiceController` card picker as `encounter_choice`, but opened outside an encounter as a direct child of MacroController (e.g. the Black Spot / White Elephant pickup effects). One bridge handler serves both phases. Options are read from the controller's on-tree display cards, never from `controller.choices` (off-tree). |
-| reward | `reward:<i>` (a shrouded card's first pick reveals it for chips), `skip_reward` |
+| reward | `reward:<i>`: a shrouded (mystery) card is first revealed for its chip cost (`Reveal the mystery card (costs N chips)`, offered only when chips cover it), then taken with a second `reward:<i>`; masked cards are never named before the reveal. `skip_reward` |
 | room_choice | `room:<i>`. Only the selectable cards are offered; the greyed history/future cards are not. Under the High Stakes hidden-room modifier the options are `{ hidden: true }` and the labels say "unknown room". |
 | event | `event:<k>` for simple choice events (1-based index into the choice cards). Unique-UI events use the ids below, all with 0-based `<i>` indices into the event's options (`decision.options`). Each event is one handler file in `bridge/handlers/events/`. |
 | event (SimpleChoiceEvent, generic) | `event:<k>` offered only when the game would accept the click: not `card_locked`, and the per-event gate in `SimpleChoiceEvent.gd` passes (chip gates use the live cost vars on the event node with `chips >= cost`, the counterfeiter Flip and Sticker use strict `chips > cost`, Increase/Decrease needs a valid deck target, Distract needs a deck card, Reject needs a lucky charm). `leave` whenever the event's `SkipEventButton` or `LeaveButton` is usable (performed through the same button method the game connects). Repeatable events re-present their choices after each pick. |
@@ -160,7 +160,7 @@ interface RunState {
   seed: string; floor: string; encounterCount: number;
   hp: number; maxHp: number; chips: number;
   deck: CardView[];             // master deck
-  relics: { id: string; name: string; text: string }[];
+  relics: { id: string; name: string; text: string; clickable: boolean }[]; // clickable: 001 or 002 (static capability)
   luckyCharms: { id: number; name: string; x: number | null; text: string }[];
   room: { id: string; name: string; type: string } | null;
 }
@@ -183,7 +183,7 @@ interface EncounterState {
     name: string;                       // tr() of the ID-card name key
     roomId: string;
     standsAt: number | null;            // IntentIndicator: opponent stands at this score or higher
-    deck: CardView[];                   // full opponent deck as shown by clicking its ID card (original_deck_data order)
+    deck: (CardView | HiddenCard)[];    // full opponent deck
   };
   player: SideState; opponentSide: SideState;
   playOrderReversed: boolean;
@@ -277,7 +277,7 @@ While a real-time element is active, its decision stays settled as the values ch
   - `launchGame(options)`: returns `{ client, process, dispose() }`.
   - CLI subcommands:
     - `launch` keeps the game running and opens an interactive prompt that prints observations and accepts action ids.
-    - `smoke` runs a trivial policy until the run ends or N decisions pass, logging every observation to `output/runs/`.
+    - `smoke` plays until the run ends or N decisions pass, logging every observation to `output/runs/`. `--policy first` (default) takes the first safe action (hit below 17, the first relic, the first choice). `--policy random --seed <n>` draws uniformly among the offered actions with a seeded generator, never `main_menu` or `try_again`; without `--seed` the run picks and logs a seed. At the end it prints action coverage (accepted actions by kind) and every rejected action with its error text. A debug dump is recorded when the run stops with no decision offered, in an unknown phase, or after a bridge timeout.
 - **Agent loop:** later milestone. It calls models via OpenRouter, renders observations into prompts, and selects action ids. It must use only non-debug observations.
 
 ## 6. Milestones
@@ -286,3 +286,14 @@ While a real-time element is active, its decision stays settled as the values ch
 2. **Core actions.** Title, deck selection, encounter (hit, stand, hand, play pile, charms), encounter choices, rewards, room choice, simple choice events and run end. Adds settledness, `wait`, `act` and the smoke runner. Done when a trivial policy plays from new game through several encounters without manual help.
 3. **Long tail.** Adapters for unique-UI events, land card choice, rendered card and relic text, and error-message capture for rejected actions.
 4. **Agent loop** on OpenRouter.
+
+## 7. Milestone 2b deviations and decisions
+
+- **Opponent charms are not offered.** The recipe does not verify that a human can click an opponent's charm, so `activate_opponent_charm:<i>` is omitted.
+- **Cardinal charm reward reveal is not handled.** Its foresight text is code-read only; the card stays shrouded until a reveal is chosen.
+- **Facedown reward cards** (facedown but not shrouded) are offered as `Take the face-down card`. This behaviour is code-read only and not runtime-tested.
+- **Hit and stand labels are unchanged** (`Hit: draw a card`, `Stand: end your turn`). Hit is refused by the bridge while Jimbo blocks plays, as the game does.
+- **Relic clickable flag is static.** In the run state it reports whether the relic can be clicked at all (001, 002); whether a click is possible now is in the encounter actions.
+- **Opponent deck** is read from `original_deck_data` without opening the preview, so the shown cards are the deck's build order, not the shuffled draw order. Cards whose description depends on the live deck controller may differ slightly from the in-game text.
+- **Encounter error text** is read in this order: card error labels on both play piles and the hand, the advantage and chip counters, the no-cards label, then any shown `error_label` group node.
+- **Settledness.** An observation or action only reports a decision that matches the settled frame, so a phase is never paired with a decision from an earlier frame. The smoke runner re-decides (up to three times) when an action is refused as not settled.

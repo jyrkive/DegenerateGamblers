@@ -37,6 +37,8 @@ describe("parseCliArgs", () => {
         timeScale: 4,
         animationSpeed: 3,
         headless: false,
+        policy: "first",
+        seed: undefined,
       },
     });
   });
@@ -55,6 +57,10 @@ describe("parseCliArgs", () => {
         "--animation-speed",
         "1.5",
         "--headless",
+        "--policy",
+        "random",
+        "--seed",
+        "42",
       ]),
     ).toEqual({
       kind: "smoke",
@@ -65,8 +71,18 @@ describe("parseCliArgs", () => {
         timeScale: 8,
         animationSpeed: 1.5,
         headless: true,
+        policy: "random",
+        seed: 42,
       },
     });
+  });
+
+  it("accepts seed 0 and rejects an unknown policy or a bad seed", () => {
+    expect(parseCliArgs(["smoke", "--seed", "0"])).toMatchObject({ options: { seed: 0 } });
+    expect(() => parseCliArgs(["smoke", "--policy", "greedy"])).toThrow(/--policy must be one of first, random/);
+    expect(() => parseCliArgs(["smoke", "--seed", "-1"])).toThrow(/whole number of 0 or more/);
+    expect(() => parseCliArgs(["smoke", "--seed", "1.5"])).toThrow(/whole number of 0 or more/);
+    expect(() => parseCliArgs(["smoke", "--seed"])).toThrow(/needs a value/);
   });
 
   it("rejects an unknown command, an unknown option and bad numbers", () => {

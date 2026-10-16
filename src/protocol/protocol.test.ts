@@ -5,7 +5,9 @@ import {
   observationSchema,
   optionViewSchema,
   phaseSchema,
+  relicViewSchema,
   responseSchema,
+  runStateSchema,
   sideStateSchema,
 } from "./index.js";
 
@@ -141,5 +143,46 @@ describe("protocol schemas", () => {
       opponent: { ...encounter.opponent, standsAt: undefined },
     };
     expect(encounterStateSchema.safeParse(withoutStandsAt).success).toBe(false);
+  });
+
+  it("accepts the opponent deck as card views and hidden cards", () => {
+    const withHidden = {
+      ...encounter,
+      opponent: { ...encounter.opponent, deck: [card, { hidden: true }] },
+    };
+    expect(encounterStateSchema.safeParse(withHidden).success).toBe(true);
+    expect(encounterStateSchema.safeParse({ ...encounter, opponent: { ...encounter.opponent, deck: [{ name: "x" }] } }).success).toBe(false);
+  });
+
+  it("requires a relic to carry its name, text and clickable flag", () => {
+    expect(relicViewSchema.safeParse({ id: "001", name: "Bargaining Chip", text: "Interact: lose 10 chips.", clickable: true }).success).toBe(true);
+    expect(relicViewSchema.safeParse({ id: "003", name: "Dealer Chip", text: "" }).success).toBe(false);
+  });
+
+  it("parses a run state whose relics carry the clickable flag", () => {
+    const run = {
+      seed: "1",
+      floor: "Floor 1",
+      encounterCount: 0,
+      hp: 10,
+      maxHp: 10,
+      chips: 0,
+      deck: [card],
+      relics: [{ id: "002", name: "Chipotle Pepper", text: "Interact: take 3 damage.", clickable: true }],
+      luckyCharms: [],
+      room: null,
+    };
+    expect(runStateSchema.safeParse(run).success).toBe(true);
+    expect(runStateSchema.safeParse({ ...run, relics: [{ id: "002", name: "Chipotle Pepper", text: "" }] }).success).toBe(false);
+  });
+
+  it("accepts hidden reward options in a reward decision", () => {
+    const parsed = decisionSchema.safeParse({
+      phase: "reward",
+      prompt: "Choose a reward.",
+      actions: [{ id: "reward:3", label: "Reveal the mystery card (costs 21 chips)" }],
+      options: [card, { hidden: true }, { hidden: true }, { hidden: true }],
+    });
+    expect(parsed.success).toBe(true);
   });
 });

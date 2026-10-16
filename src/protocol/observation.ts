@@ -72,6 +72,7 @@ export const relicViewSchema = z.object({
   id: z.string(),
   name: z.string(),
   text: z.string(),
+  clickable: z.boolean(),
 });
 export type RelicView = z.infer<typeof relicViewSchema>;
 
@@ -125,7 +126,7 @@ export const opponentStateSchema = z.object({
   name: z.string(),
   roomId: z.string(),
   standsAt: z.number().nullable(),
-  deck: z.array(cardViewSchema),
+  deck: z.array(z.union([hiddenCardSchema, cardViewSchema])),
 });
 export type OpponentState = z.infer<typeof opponentStateSchema>;
 

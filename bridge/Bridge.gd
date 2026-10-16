@@ -224,7 +224,7 @@ func _observe(id: int, params: Dictionary) -> Dictionary:
 	var frame := _compute_frame()
 	var observation := _observation(frame)
 	if bool(params.get("debug", false)):
-		observation["debug"] = _observer.debug_dump(frame["scene"])
+		observation["debug"] = _debug_frame(frame)
 	return _ok(id, observation)
 
 
@@ -233,11 +233,12 @@ func _wait(id: int, params: Dictionary) -> Dictionary:
 	if timeout_ms < 0:
 		return _error(id, "bad_params", "timeoutMs must be a positive number")
 	var deadline := Time.get_ticks_msec() + timeout_ms
-	while not _settled:
-		if Time.get_ticks_msec() >= deadline:
-			return _timeout_error(id, timeout_ms)
+	while Time.get_ticks_msec() < deadline:
+		var frame := _compute_frame()
+		if _is_settled(frame):
+			return _ok(id, _observation(frame))
 		await get_tree().process_frame
-	return _ok(id, _observation(_compute_frame()))
+	return _timeout_error(id, timeout_ms)
 
 
 func _act(id: int, params: Dictionary) -> Dictionary:
@@ -248,7 +249,7 @@ func _act(id: int, params: Dictionary) -> Dictionary:
 	if timeout_ms < 0:
 		return _error(id, "bad_params", "timeoutMs must be a positive number")
 	var before := _compute_frame()
-	if not _settled:
+	if not _is_settled(before):
 		return _error(id, "illegal_action", "decision is not settled", _observation(before))
 	if not _offers_action(str(action_id)):
 		return _error(id, "illegal_action", "action is not offered: " + str(action_id), _observation(before))
@@ -268,14 +269,15 @@ func _act(id: int, params: Dictionary) -> Dictionary:
 		var error_text: String = after["handler"].error_text(after["ctx"]) if after["handler"] != null else ""
 		return _error(id, "action_rejected", "action had no effect: " + str(action_id), {"errorText": error_text})
 	var deadline := Time.get_ticks_msec() + timeout_ms
-	while not (_settled and _seq > start_seq):
-		if Time.get_ticks_msec() >= deadline:
-			return _timeout_error(id, timeout_ms)
+	while Time.get_ticks_msec() < deadline:
+		var current := _compute_frame()
+		if _seq > start_seq and _is_settled(current):
+			return _ok(id, {
+				"observation": _observation(current),
+				"log": _take_log(),
+			})
 		await get_tree().process_frame
-	return _ok(id, {
-		"observation": _observation(_compute_frame()),
-		"log": _take_log(),
-	})
+	return _timeout_error(id, timeout_ms)
 
 
 func _configure(id: int, params: Dictionary) -> Dictionary:
@@ -435,6 +437,12 @@ func _update_settle(frame: Dictionary) -> void:
 	_settled = true
 
 
+# A frame counts as settled only when it is the frame the settle logic last accepted. The live frame can
+# change between process frames, so its phase must never be paired with the decision of an earlier frame.
+func _is_settled(frame: Dictionary) -> bool:
+	return _settled and str(frame["signature"]) == _settled_signature
+
+
 func _observation(frame: Dictionary) -> Dictionary:
 	var ctx: Dictionary = frame["ctx"]
 	var phase := str(frame["phase"])
@@ -443,11 +451,12 @@ func _observation(frame: Dictionary) -> Dictionary:
 	var encounter: Variant = null
 	if phase == PHASE_ENCOUNTER or phase == PHASE_ENCOUNTER_CHOICE:
 		encounter = _observer.build_encounter_state(macro, ctx["game_controller"])
+	var settled := _is_settled(frame)
 	return {
 		"seq": _seq,
-		"settled": _settled,
+		"settled": settled,
 		"phase": phase,
-		"decision": _settled_decision if _settled else null,
+		"decision": _settled_decision if settled else null,
 		"run": _observer.build_run_state(ctx["scene"]),
 		"encounter": encounter,
 		"dialogue": _observer.dialogue_text(macro) if macro != null else null,
@@ -478,12 +487,29 @@ func _take_log() -> Array[Dictionary]:
 
 
 func _timeout_error(id: int, timeout_ms: int) -> Dictionary:
-	return _error(
-		id,
-		"timeout",
-		"no settled decision within %d ms" % timeout_ms,
-		_observation(_compute_frame()),
-	)
+	var frame := _compute_frame()
+	var observation := _observation(frame)
+	observation["debug"] = _debug_frame(frame)
+	return _error(id, "timeout", "no settled decision within %d ms" % timeout_ms, observation)
+
+
+# The debug dump of a frame: the scene and controller tree from the observer, plus the handler that
+# matched, whether it is ready and how many actions it offers.
+func _debug_frame(frame: Dictionary) -> Dictionary:
+	var ctx: Dictionary = frame["ctx"]
+	var dump: Dictionary = _observer.debug_dump(frame["scene"])
+	var handler: Variant = frame["handler"]
+	if handler == null:
+		dump["matchedHandler"] = null
+	else:
+		var decision: Dictionary = frame["decision"]
+		dump["matchedHandler"] = {
+			"file": str(handler.get_script().resource_path).get_file(),
+			"phase": str(frame["phase"]),
+			"isReady": handler.is_ready(ctx),
+			"actionCount": (decision.get("actions", []) as Array).size(),
+		}
+	return dump
 
 
 func _send(response: Dictionary) -> void:
