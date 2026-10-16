@@ -184,3 +184,23 @@ describe("parseCliArgs agent", () => {
     expect(() => parseCliArgs(["agent", "--dev"])).toThrow(/unknown option "--dev"/);
   });
 });
+
+describe("parseCliArgs view", () => {
+  it("takes the run folder and an optional port", () => {
+    expect(parseCliArgs(["view", "output/agent-runs/run-1"])).toEqual({
+      kind: "view",
+      options: { runDir: "output/agent-runs/run-1", port: undefined },
+    });
+    expect(parseCliArgs(["view", "output/agent-runs/run-1", "--port", "47801"])).toEqual({
+      kind: "view",
+      options: { runDir: "output/agent-runs/run-1", port: 47801 },
+    });
+  });
+
+  it("rejects a missing folder, an extra argument, an unknown option and a bad port", () => {
+    expect(() => parseCliArgs(["view"])).toThrow(/folder of a run/);
+    expect(() => parseCliArgs(["view", "a", "b"])).toThrow(/unexpected argument/);
+    expect(() => parseCliArgs(["view", "a", "--fast"])).toThrow(/unknown option/);
+    expect(() => parseCliArgs(["view", "a", "--port", "70000"])).toThrow(/65535/);
+  });
+});

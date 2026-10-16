@@ -96,3 +96,27 @@ export type DevRoom = z.infer<typeof devRoomSchema>;
 
 export const devListRoomsResultSchema = z.object({ rooms: z.array(devRoomSchema) });
 export type DevListRoomsResult = z.infer<typeof devListRoomsResultSchema>;
+
+// Frame stream (optional capability, docs/architecture.md section 5.2). Only the viewer asks for it; the agent never does.
+export const MAX_FRAMES_FPS = 30;
+
+export const framesParamsSchema = z.object({
+  fps: z.number().min(0).max(MAX_FRAMES_FPS),
+});
+export type FramesParams = z.infer<typeof framesParamsSchema>;
+
+export const framesResultSchema = z.object({});
+export type FramesResult = z.infer<typeof framesResultSchema>;
+
+// Unsolicited lines: they carry an event field and no id. Unknown events are not in this union and are ignored.
+export const frameEventSchema = z.object({
+  event: z.literal("frame"),
+  t: z.number(),
+  width: z.number().int().positive(),
+  height: z.number().int().positive(),
+  png: z.string().min(1),
+});
+export type FrameEvent = z.infer<typeof frameEventSchema>;
+
+export const bridgeEventSchema = z.discriminatedUnion("event", [frameEventSchema]);
+export type BridgeEvent = z.infer<typeof bridgeEventSchema>;

@@ -1,0 +1,12 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "types": [],
+    "rootDir": "src",
+    "outDir": "dist/viewer-web/assets",
+    "noEmitOnError": true
+  },
+  "include": ["src/viewer/web/**/*.ts"],
+  "exclude": ["dist"]
+}

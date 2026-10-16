@@ -7,6 +7,7 @@ import { estimatePromptTokens, promptTokensOf, runAgentRun, STALL_WAIT_MS, type 
 import {
   FakeBridge,
   MemoryRecorder,
+  RecordingSink,
   ScriptedModel,
   actOk,
   bridgeError,
@@ -35,6 +36,7 @@ interface Outcome {
   model: ScriptedModel;
   recorder: MemoryRecorder;
   logs: string[];
+  viewer: RecordingSink;
 }
 
 async function run(script: Script, model?: ChatModel): Promise<Outcome> {
@@ -42,7 +44,9 @@ async function run(script: Script, model?: ChatModel): Promise<Outcome> {
   const scripted = new ScriptedModel(script.replies);
   const recorder = new MemoryRecorder();
   const logs: string[] = [];
+  const viewer = new RecordingSink();
   const summary = await runAgentRun({
+    viewer,
     bridge,
     model: model ?? scripted,
     config: testConfig({ maxDecisions: 100, ...script.config }),
@@ -54,7 +58,7 @@ async function run(script: Script, model?: ChatModel): Promise<Outcome> {
       logs.push(line);
     },
   });
-  return { summary, bridge, model: scripted, recorder, logs };
+  return { summary, bridge, model: scripted, recorder, logs, viewer };
 }
 
 function at<T>(items: readonly T[], index: number): T {
@@ -588,6 +592,100 @@ describe("runAgentRun: summaries", () => {
     });
     expect(out.recorder.turns.map((turn) => turn.kind)).toEqual(["move", "move"]);
     expect(out.summary.summaries).toBe(0);
+  });
+});
+
+describe("runAgentRun: viewer events", () => {
+  function eventTypes(out: Outcome): string[] {
+    return out.viewer.events.map((event) => event.type);
+  }
+
+  it("emits an accepted move as observation, request, reply, answer, then the result with its entries", async () => {
+    const out = await run({
+      waits: [makeObservation(1, ["a", "b"])],
+      replies: [reply(ANSWER_A, 0, 10, "think")],
+      acts: [
+        actOk(terminal(2, "run_won"), [
+          { kind: "dialogue", text: "You drew a 5." },
+          { kind: "phase", from: "encounter", to: "run_won" },
+        ]),
+      ],
+    });
+    expect(eventTypes(out)).toEqual(["observation", "request_started", "reply", "answer", "act_result"]);
+    expect(out.viewer.events[1]).toEqual({ type: "request_started", seq: 1, kind: "move", attempt: 1, structuredOutput: false });
+    expect(out.viewer.events[2]).toMatchObject({ type: "reply", seq: 1, kind: "move", attempt: 1, reasoning: "think", content: ANSWER_A });
+    expect(out.viewer.events[3]).toEqual({ type: "answer", seq: 1, actionId: "a", label: "label a", invalid: null });
+    expect(out.viewer.events[4]).toMatchObject({
+      type: "act_result",
+      seq: 1,
+      accepted: true,
+      refusal: null,
+      text: null,
+      entries: [
+        { kind: "dialogue", text: "You drew a 5." },
+        { kind: "phase", text: "phase encounter -> run_won" },
+      ],
+    });
+  });
+
+  it("emits a re-ask as an invalid answer and a notice, then the next request and the accepted result", async () => {
+    const out = await run({
+      waits: [makeObservation(1, ["a", "b"])],
+      replies: [reply('{"actionId":"zzz"}'), reply(ANSWER_A)],
+      acts: [actOk(terminal(2, "run_won"))],
+    });
+    expect(eventTypes(out)).toEqual([
+      "observation",
+      "request_started",
+      "reply",
+      "answer",
+      "notice",
+      "request_started",
+      "reply",
+      "answer",
+      "act_result",
+    ]);
+    const reask = out.viewer.events[3];
+    expect(reask).toMatchObject({ type: "answer", seq: 1, actionId: null, label: null });
+    expect(reask?.type === "answer" ? reask.invalid : "").toMatch(/\S/);
+    const notice = out.viewer.events[4];
+    expect(notice).toMatchObject({ type: "notice", seq: 1 });
+    expect(notice?.type === "notice" ? notice.text : "").toContain("re-asking for decision #1");
+    expect(out.viewer.events[5]).toMatchObject({ type: "request_started", seq: 1, attempt: 2 });
+    expect(out.viewer.events[7]).toEqual({ type: "answer", seq: 1, actionId: "a", label: "label a", invalid: null });
+  });
+
+  it("emits a refused act as a refused result with its kind, text and no entries", async () => {
+    const out = await run({
+      waits: [makeObservation(1, ["a", "b"]), makeObservation(2, ["a", "b"])],
+      replies: [reply(ANSWER_A), reply(ANSWER_B)],
+      acts: [bridgeError("action_rejected", "refused", { errorText: "nope" }), actOk(terminal(3, "run_won"))],
+    });
+    const results = out.viewer.events.filter((event) => event.type === "act_result");
+    expect(results).toEqual([
+      expect.objectContaining({ seq: 1, accepted: false, refusal: "action_rejected", text: "nope", entries: [] }),
+      expect.objectContaining({ seq: 2, accepted: true, refusal: null, text: null, entries: [] }),
+    ]);
+  });
+
+  it("emits the summary after its request and reply, before the move that follows it", async () => {
+    const out = await run({
+      config: { summarizeAtTokens: 100, summaryMaxOutputTokens: 777 },
+      waits: [makeObservation(1, ["a", "b"])],
+      replies: [reply(ANSWER_A, 0, 150), reply("A SUMMARY", 0, 9000), reply(ANSWER_A, 0, 10)],
+      acts: [actOk(makeObservation(2, ["a", "b"])), actOk(terminal(3, "run_won"))],
+    });
+    const requestKinds = out.viewer.events.flatMap((event) => (event.type === "request_started" ? [event.kind] : []));
+    expect(requestKinds).toEqual(["move", "summary", "move"]);
+    const summaryAt = out.viewer.events.findIndex((event) => event.type === "summary");
+    expect(out.viewer.events.slice(summaryAt - 2, summaryAt + 1)).toMatchObject([
+      { type: "request_started", seq: 2, kind: "summary", attempt: 1, structuredOutput: false },
+      { type: "reply", seq: 2, kind: "summary", content: "A SUMMARY" },
+      { type: "summary", index: 1, text: "A SUMMARY" },
+    ]);
+    const next = out.viewer.events[summaryAt + 1];
+    expect(next).toMatchObject({ type: "notice", seq: 2 });
+    expect(next?.type === "notice" ? next.text : "").toContain("summary 1 written");
   });
 });
 

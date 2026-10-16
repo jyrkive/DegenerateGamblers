@@ -5,10 +5,11 @@
   "type": "module",
   "scripts": {
     "build": "tsc -p .",
-    "typecheck": "tsc -p . --noEmit",
+    "build:web": "tsc -p tsconfig.web.json && tsx src/viewer/copy-web-assets.ts",
+    "typecheck": "tsc -p . --noEmit && tsc -p tsconfig.web.json --noEmit",
     "lint": "eslint . --max-warnings 0",
     "test": "vitest run",
-    "cli": "tsx src/cli/main.ts"
+    "cli": "npm run build:web && tsx src/cli/main.ts"
   },
   "dependencies": {
     "zod": "4.6.7"

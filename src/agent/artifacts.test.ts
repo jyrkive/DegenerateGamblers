@@ -53,6 +53,23 @@ describe("RunArtifacts", () => {
     expect(lines.map((line) => (JSON.parse(line) as { kind: string }).kind)).toEqual(["move", "summary"]);
   });
 
+  it("appends one line per viewer event, in order and scrubbed of secrets", async () => {
+    const artifacts = await RunArtifacts.create({ outputRoot: root, now: new Date(), runIndex: 1, secrets: [SECRET] });
+    await artifacts.appendEvent({ type: "notice", seq: 1, text: `key ${SECRET}` });
+    await artifacts.appendEvent({ type: "answer", seq: 1, actionId: "a", label: "A", invalid: null });
+    const lines = (await readFile(join(artifacts.dir, "events.jsonl"), "utf8")).trim().split("\n");
+    expect(lines.map((line) => (JSON.parse(line) as { type: string }).type)).toEqual(["notice", "answer"]);
+    expect(lines[0]).not.toContain(SECRET);
+    expect(lines[0]).toContain("[redacted]");
+  });
+
+  it("saves a decision's game frame as frames/<seq>.png", async () => {
+    const artifacts = await RunArtifacts.create({ outputRoot: root, now: new Date(), runIndex: 1, secrets: [] });
+    await artifacts.saveFrame(7, new Uint8Array([137, 80, 78, 71]));
+    const saved = await readFile(join(artifacts.dir, "frames", "7.png"));
+    expect([...saved]).toEqual([137, 80, 78, 71]);
+  });
+
   it("writes the serving provider and generation id on each turn line", async () => {
     const artifacts = await RunArtifacts.create({ outputRoot: root, now: new Date(), runIndex: 1, secrets: [] });
     await artifacts.appendTurn({ kind: "move", seq: 1, provider: "Io Net", generationId: "gen-1" });

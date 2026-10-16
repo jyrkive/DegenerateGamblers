@@ -1,0 +1,164 @@
+import { describe, expect, it } from "vitest";
+import { makeObservation } from "../agent/test-support.js";
+import type { ViewerEvent, ViewerEventBody } from "./events.js";
+import { ViewerHub } from "./hub.js";
+import { DECISION_FRAME_MAX_AGE_MS, RunViewer, type RunEventStore } from "./run-viewer.js";
+
+interface FakeStore extends RunEventStore {
+  frames: { seq: number; bytes: number }[];
+  lines: ViewerEvent[];
+}
+
+function fakeStore(options: { failAppend?: boolean } = {}): FakeStore {
+  const store: FakeStore = {
+    frames: [],
+    lines: [],
+    appendEvent: async (event) => {
+      await Promise.resolve();
+      if (options.failAppend === true) {
+        throw new Error("disk full");
+      }
+      store.lines.push(event);
+    },
+    saveFrame: async (seq, png) => {
+      await Promise.resolve();
+      store.frames.push({ seq, bytes: png.length });
+    },
+  };
+  return store;
+}
+
+const runStarted: ViewerEventBody = {
+  type: "run_started",
+  runDir: "run",
+  model: "stub",
+  reasoningEffort: "high",
+  summarizeAtTokens: 1000,
+  maxCostUsdPerRun: 1,
+};
+
+function observation(seq: number): ViewerEventBody {
+  return { type: "observation", seq, observation: makeObservation(seq, ["a"]) };
+}
+
+interface Built {
+  hub: ViewerHub;
+  store: FakeStore;
+  logs: string[];
+  viewer: RunViewer;
+}
+
+function build(options: {
+  now?: number;
+  frame?: { png: Buffer; receivedAt: number } | null;
+  saveDecisionFrames?: boolean;
+  store?: FakeStore;
+  logs?: string[];
+}): Built {
+  const hub = new ViewerHub("live");
+  const store = options.store ?? fakeStore();
+  const logs = options.logs ?? [];
+  const viewer = new RunViewer({
+    hub,
+    store,
+    saveDecisionFrames: options.saveDecisionFrames ?? true,
+    latestFrame: () => options.frame ?? null,
+    log: (line) => logs.push(line),
+    clock: () => options.now ?? 10_000,
+  });
+  return { hub, store, logs, viewer };
+}
+
+describe("RunViewer", () => {
+  it("stamps every event with the clock and publishes it to the hub in order", async () => {
+    const { hub, store, viewer } = build({ now: 42 });
+    viewer.emit(runStarted);
+    viewer.emit(observation(1));
+    expect(hub.snapshot().map((event) => event.type)).toEqual(["run_started", "observation"]);
+    expect(hub.snapshot().every((event) => event.t === 42)).toBe(true);
+    await viewer.flush();
+    expect(store.lines.map((event) => event.type)).toEqual(["run_started", "observation"]);
+  });
+
+  it("attaches the latest frame to a decision that has a fresh one, and saves it as that decision's frame", async () => {
+    const png = Buffer.from([1, 2, 3]);
+    const { hub, store, viewer } = build({ now: 10_000, frame: { png, receivedAt: 10_000 - 500 } });
+    viewer.emit(observation(5));
+    await viewer.flush();
+    const published = hub.snapshot()[0];
+    expect(published?.type === "observation" && published.frame).toBe("5.png");
+    expect(store.frames).toEqual([{ seq: 5, bytes: 3 }]);
+    expect(store.lines[0]?.type === "observation" && store.lines[0].frame).toBe("5.png");
+  });
+
+  it("leaves the frame empty when the latest frame is older than the limit", async () => {
+    const { hub, store, viewer } = build({
+      now: 10_000,
+      frame: { png: Buffer.from([1]), receivedAt: 10_000 - DECISION_FRAME_MAX_AGE_MS - 1 },
+    });
+    viewer.emit(observation(6));
+    await viewer.flush();
+    const published = hub.snapshot()[0];
+    expect(published?.type === "observation" && published.frame).toBeNull();
+    expect(store.frames).toEqual([]);
+  });
+
+  it("saves no decision frames when they are switched off, even with a fresh frame", async () => {
+    const { store, viewer } = build({
+      frame: { png: Buffer.from([1]), receivedAt: 10_000 },
+      saveDecisionFrames: false,
+    });
+    viewer.emit(observation(7));
+    await viewer.flush();
+    expect(store.frames).toEqual([]);
+    expect(store.lines[0]?.type === "observation" && store.lines[0].frame).toBeNull();
+  });
+
+  it("logs a failed write once and keeps the run's events in the hub", async () => {
+    const logs: string[] = [];
+    const { hub, viewer } = build({ store: fakeStore({ failAppend: true }), logs });
+    viewer.emit(runStarted);
+    viewer.emit(observation(1));
+    await viewer.flush();
+    expect(logs).toHaveLength(1);
+    expect(logs[0]).toContain("disk full");
+    expect(hub.snapshot()).toHaveLength(2);
+  });
+});
+
+describe("ViewerHub", () => {
+  it("keeps the run's events, drops them on a new run, and keeps the latest frame", () => {
+    const hub = new ViewerHub("live");
+    hub.beginRun("first");
+    hub.publish({ type: "notice", seq: 1, text: "a", t: 1 });
+    expect(hub.snapshot()).toHaveLength(1);
+    hub.beginRun("second");
+    expect(hub.snapshot()).toEqual([]);
+    expect(hub.runDirectory).toBe("second");
+    hub.publishFrame(Buffer.from([9]));
+    expect(hub.latestFrame()).toEqual(Buffer.from([9]));
+  });
+
+  it("keeps notifying other listeners when one throws", () => {
+    const hub = new ViewerHub("live");
+    const seen: number[] = [];
+    hub.subscribeEvents(() => {
+      throw new Error("broken connection");
+    });
+    hub.subscribeEvents((event) => seen.push(event.t));
+    hub.publish({ type: "notice", seq: 1, text: "a", t: 5 });
+    expect(seen).toEqual([5]);
+  });
+
+  it("stops notifying a listener after it unsubscribes", () => {
+    const hub = new ViewerHub("live");
+    let calls = 0;
+    const unsubscribe = hub.subscribeFrames(() => {
+      calls += 1;
+    });
+    hub.publishFrame(Buffer.from([1]));
+    unsubscribe();
+    hub.publishFrame(Buffer.from([2]));
+    expect(calls).toBe(1);
+  });
+});

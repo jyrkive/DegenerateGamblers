@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { decisionFrameName } from "../viewer/events.js";
 
 const REDACTED = "[redacted]";
 
@@ -65,6 +66,18 @@ export class RunArtifacts {
   // The debug dump of an abnormal stop. It is kept in the artifacts and never shown to the agent.
   async writeDebug(data: unknown): Promise<void> {
     await writeFile(join(this.dir, "debug.json"), this.scrub(pretty(data)));
+  }
+
+  // One line of events.jsonl: a viewer event, in the order the run emitted it.
+  async appendEvent(event: unknown): Promise<void> {
+    await appendFile(join(this.dir, "events.jsonl"), this.scrub(JSON.stringify(event)) + "\n");
+  }
+
+  // The game frame saved with a decision, as frames/<seq>.png.
+  async saveFrame(seq: number, png: Uint8Array): Promise<void> {
+    const framesDir = join(this.dir, "frames");
+    await mkdir(framesDir, { recursive: true });
+    await writeFile(join(framesDir, decisionFrameName(seq)), png);
   }
 
   scrub(text: string): string {

@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>Agent viewer: Dungeons &amp; Degenerate Gamblers</title>
+    <link rel="stylesheet" href="/assets/viewer/web/styles.css" />
+  </head>
+  <body>
+    <header class="top" id="top">
+      <h1 id="title">Dungeons &amp; Degenerate Gamblers</h1>
+      <div class="tiles">
+        <div class="tile">
+          <span class="tile-label">Status</span>
+          <span class="tile-value" id="tile-status">STARTING</span>
+        </div>
+        <div class="tile">
+          <span class="tile-label">Run time</span>
+          <span class="tile-value" id="tile-run-time">0:00</span>
+        </div>
+        <div class="tile">
+          <span class="tile-label">Decisions</span>
+          <span class="tile-value" id="tile-decisions">0</span>
+        </div>
+        <div class="tile">
+          <span class="tile-label">Thinking</span>
+          <span class="tile-value" id="tile-thinking">0:00</span>
+        </div>
+        <div class="tile">
+          <span class="tile-label">Tokens</span>
+          <span class="tile-value" id="tile-tokens">0</span>
+          <span class="tile-sub" id="tile-cached">cached –</span>
+        </div>
+        <div class="tile">
+          <span class="tile-label">Cost</span>
+          <span class="tile-value" id="tile-cost">$0.00</span>
+          <span class="tile-sub" id="tile-budget">of budget</span>
+        </div>
+        <div class="tile">
+          <span class="tile-label">Context</span>
+          <span class="tile-value" id="tile-context">0%</span>
+          <span class="tile-sub" id="tile-context-limit">of summary limit</span>
+        </div>
+      </div>
+    </header>
+
+    <main class="layout" id="layout" data-mode="single">
+      <section class="column feed-column" aria-label="Reasoning feed">
+        <h2 class="column-title">Reasoning</h2>
+        <div class="feed" id="feed" tabindex="0"></div>
+        <button class="jump" id="jump" type="button" hidden>Jump to latest</button>
+        <div class="thinking" id="thinking" hidden></div>
+      </section>
+
+      <section class="column game-column" aria-label="Game view">
+        <div class="stage" id="stage">
+          <img class="game" id="game" alt="Game view" width="640" height="360" hidden />
+          <div class="signal" id="signal" hidden>No signal</div>
+        </div>
+        <div class="below">
+          <div class="status-strip" id="status-strip"></div>
+          <aside class="decision-column" aria-label="Decision">
+            <div class="decision" id="decision"></div>
+            <div class="inventory" id="inventory"></div>
+          </aside>
+        </div>
+      </section>
+    </main>
+
+    <script type="module" src="/assets/viewer/web/app.js"></script>
+  </body>
+</html>

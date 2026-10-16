@@ -289,4 +289,85 @@ describe("BridgeClient dev methods", () => {
       await badClient.close();
     }
   });
+
+  it("sends the frames params and resolves on the empty result", async () => {
+    const bridge = await startFakeBridge((socket, request) => {
+      socket.write(encodeResponse(request.id, {}));
+    });
+    const client = await BridgeClient.connect(bridge.port);
+    try {
+      await client.frames({ fps: 5 });
+      expect(bridge.requests).toEqual([
+        { id: 1, method: "frames", params: { fps: 5 } },
+      ]);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("delivers frame events to listeners, ignores unknown events and keeps the response", async () => {
+    const frame = { event: "frame", t: 1_700_000_000_000, width: 960, height: 540, png: "iVBORw==" };
+    const bridge = await startFakeBridge((socket, request) => {
+      socket.write(
+        `${JSON.stringify({ event: "telemetry", value: 1 })}
+` +
+          `${JSON.stringify(frame)}
+` +
+          `${JSON.stringify({ event: "frame", t: "soon", width: 1, height: 1, png: "" })}
+` +
+          encodeResponse(request.id, {}),
+      );
+    });
+    const client = await BridgeClient.connect(bridge.port);
+    const received: unknown[] = [];
+    const stop = client.onEvent((event) => {
+      received.push(event);
+    });
+    try {
+      await client.frames({ fps: 5 });
+      expect(received).toEqual([frame]);
+    } finally {
+      stop();
+      await client.close();
+    }
+  });
+
+  it("stops calling a listener after its unsubscribe function runs", async () => {
+    const frame = { event: "frame", t: 1, width: 2, height: 2, png: "iVBORw==" };
+    const bridge = await startFakeBridge((socket, request) => {
+      socket.write(`${JSON.stringify(frame)}
+${encodeResponse(request.id, {})}`);
+    });
+    const client = await BridgeClient.connect(bridge.port);
+    let calls = 0;
+    const stop = client.onEvent(() => {
+      calls += 1;
+    });
+    stop();
+    try {
+      await client.frames({ fps: 0 });
+      expect(calls).toBe(0);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("keeps the connection when a listener throws, and still answers later requests", async () => {
+    const frame = { event: "frame", t: 1, width: 2, height: 2, png: "iVBORw==" };
+    const bridge = await startFakeBridge((socket, request) => {
+      socket.write(`${JSON.stringify(frame)}
+${encodeResponse(request.id, request.method === "hello" ? HELLO_RESULT : {})}`);
+    });
+    const client = await BridgeClient.connect(bridge.port);
+    const stop = client.onEvent(() => {
+      throw new Error("listener failure");
+    });
+    try {
+      await client.frames({ fps: 0 });
+      expect(await client.hello()).toEqual(HELLO_RESULT);
+    } finally {
+      stop();
+      await client.close();
+    }
+  });
 });

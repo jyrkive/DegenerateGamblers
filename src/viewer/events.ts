@@ -1,0 +1,135 @@
+import type { RunOutcome, TurnKind } from "../agent/outcome.js";
+import type { Observation } from "../protocol/observation.js";
+
+// The events the agent loop and the run emit for the viewer. They are shared by the server and the page, so this file
+// imports types only. Every event is also appended to events.jsonl in the run folder.
+
+// Token figures of one reply, as the viewer shows them.
+export interface ReplyUsage {
+  promptTokens: number;
+  completionTokens: number;
+  reasoningTokens: number;
+  cachedTokens: number;
+  costUsd: number | null;
+}
+
+export interface RunStartedEvent {
+  type: "run_started";
+  runDir: string;
+  model: string;
+  reasoningEffort: string;
+  summarizeAtTokens: number;
+  maxCostUsdPerRun: number;
+}
+
+// The settled observation of a decision. `frame` is the file name under frames/ of the game frame saved with it, or
+// null when no frame came within the last 2 s (or frames are off). The sink fills `frame` in.
+export interface ObservationEvent {
+  type: "observation";
+  seq: number;
+  observation: Observation;
+  frame?: string | null;
+}
+
+export interface RequestStartedEvent {
+  type: "request_started";
+  seq: number;
+  kind: TurnKind;
+  attempt: number;
+  structuredOutput: boolean;
+}
+
+export interface ReplyEvent {
+  type: "reply";
+  seq: number;
+  kind: TurnKind;
+  attempt: number;
+  reasoning: string | null;
+  content: string | null;
+  usage: ReplyUsage | null;
+  latencyMs: number | null;
+  provider: string | null;
+}
+
+// The parsed answer: the chosen action, or the parse error (or the empty-answer message) when there is none.
+export interface AnswerEvent {
+  type: "answer";
+  seq: number;
+  actionId: string | null;
+  label: string | null;
+  invalid: string | null;
+}
+
+// One game log entry of an act, with the text the agent was shown for it. The feed shows dialogue and notes only.
+export interface ActLogEntry {
+  kind: "dialogue" | "phase" | "note";
+  text: string;
+}
+
+// The result of an act as the agent sees it: `lines` are exactly the lines of the agent's ## Result section, and
+// `entries` are the same log entries in structured form (empty for a refusal).
+export interface ActResultEvent {
+  type: "act_result";
+  seq: number;
+  accepted: boolean;
+  refusal: "illegal_action" | "action_rejected" | null;
+  text: string | null;
+  lines: string[];
+  entries: ActLogEntry[];
+}
+
+export interface SummaryEvent {
+  type: "summary";
+  index: number;
+  text: string;
+}
+
+// A loop log line that matters to someone watching: schema switches, re-asks, summaries, stall waits.
+export interface NoticeEvent {
+  type: "notice";
+  seq: number | null;
+  text: string;
+}
+
+export interface RunFinishedEvent {
+  type: "run_finished";
+  outcome: RunOutcome;
+  message: string;
+  decisions: number;
+  reAsks: number;
+  rejections: number;
+  requests: number;
+  summaries: number;
+  tokens: { prompt: number; completion: number; reasoning: number; cached: number };
+  costUsd: number;
+  wallMs: number;
+}
+
+// An event as the loop emits it, before the sink stamps the time.
+export type ViewerEventBody =
+  | RunStartedEvent
+  | ObservationEvent
+  | RequestStartedEvent
+  | ReplyEvent
+  | AnswerEvent
+  | ActResultEvent
+  | SummaryEvent
+  | NoticeEvent
+  | RunFinishedEvent;
+
+// An event as it is stored and served: `t` is unix milliseconds.
+export type ViewerEvent = ViewerEventBody & { t: number };
+
+// Receives the loop's events. The default does nothing, so the loop runs the same without a viewer.
+export interface ViewerSink {
+  emit(event: ViewerEventBody): void;
+}
+
+// The file name of a decision's game frame under frames/ (and the URL part under /frames/).
+export function decisionFrameName(seq: number): string {
+  return `${String(seq)}.png`;
+}
+
+export const noopViewerSink: ViewerSink = {
+  emit: () => undefined,
+};

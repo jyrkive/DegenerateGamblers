@@ -2,19 +2,23 @@ import { connect as connectSocket, type Socket } from "node:net";
 import type { z } from "zod";
 import {
   actResultSchema,
+  bridgeEventSchema,
   configureResultSchema,
   devListRoomsResultSchema,
+  framesResultSchema,
   helloResultSchema,
   observeResultSchema,
   responseSchema,
   waitResultSchema,
   type ActParams,
   type ActResult,
+  type BridgeEvent,
   type ConfigureParams,
   type ConfigureResult,
   type DevGotoRoomParams,
   type DevListRoomsResult,
   type DevSetChipsParams,
+  type FramesParams,
   type HelloResult,
   type Observation,
   type ObserveParams,
@@ -32,6 +36,8 @@ export interface ConnectOptions {
   requestTimeoutMs?: number;
 }
 
+export type BridgeEventListener = (event: BridgeEvent) => void;
+
 interface PendingRequest {
   timer: NodeJS.Timeout;
   resolve: (result: unknown) => void;
@@ -41,6 +47,7 @@ interface PendingRequest {
 export class BridgeClient {
   private readonly socket: Socket;
   private readonly pending = new Map<number, PendingRequest>();
+  private readonly listeners = new Set<BridgeEventListener>();
   private readonly closedPromise: Promise<void>;
   private readonly requestTimeoutMs: number;
   private nextId = 1;
@@ -115,6 +122,19 @@ export class BridgeClient {
 
   configure(options: ConfigureParams): Promise<ConfigureResult> {
     return this.request("configure", configureResultSchema, options, this.requestTimeoutMs);
+  }
+
+  // Starts the frame stream at fps frames per second, or stops it with fps 0.
+  async frames(params: FramesParams): Promise<void> {
+    await this.request("frames", framesResultSchema, params, this.requestTimeoutMs);
+  }
+
+  // Registers a listener for unsolicited bridge events. Returns the function that removes it.
+  onEvent(listener: BridgeEventListener): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
   }
 
   // Dev methods: only answered when the game runs with --harness-dev.
@@ -195,6 +215,10 @@ export class BridgeClient {
       this.failAll(new BridgeProtocolError(`malformed line from bridge: ${line}`));
       return;
     }
+    if (isEventLine(json)) {
+      this.emitEvent(json);
+      return;
+    }
     const parsed = responseSchema.safeParse(json);
     if (!parsed.success) {
       const id = typeof json === "object" && json !== null && "id" in json ? json.id : undefined;
@@ -217,6 +241,21 @@ export class BridgeClient {
     this.settle(response.id, { result: response.result });
   }
 
+  // Unknown and malformed events are dropped: an event never fails a pending request or closes the connection.
+  private emitEvent(json: unknown): void {
+    const parsed = bridgeEventSchema.safeParse(json);
+    if (!parsed.success) {
+      return;
+    }
+    for (const listener of this.listeners) {
+      try {
+        listener(parsed.data);
+      } catch {
+        // A listener cannot be allowed to break the bridge connection; the listener reports its own failures.
+      }
+    }
+  }
+
   private settle(id: number, outcome: { result: unknown } | { error: Error }): void {
     const entry = this.pending.get(id);
     if (entry === undefined) {
@@ -236,4 +275,9 @@ export class BridgeClient {
       this.settle(id, { error });
     }
   }
+}
+
+// Event lines carry an event field and no id. Responses always carry an id.
+function isEventLine(json: unknown): boolean {
+  return typeof json === "object" && json !== null && "event" in json && !("id" in json);
 }

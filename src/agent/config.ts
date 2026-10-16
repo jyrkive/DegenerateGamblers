@@ -3,6 +3,16 @@ import { z } from "zod";
 
 export const REASONING_EFFORTS = ["max", "xhigh", "high", "medium", "low", "minimal", "none"] as const;
 
+// The live viewer (src/viewer). fps 0 means no game frames are requested; the event stream still runs.
+export const viewerConfigSchema = z
+  .object({
+    enabled: z.boolean(),
+    port: z.number().int().min(1).max(65535),
+    fps: z.number().int().min(0).max(30),
+    saveDecisionFrames: z.boolean(),
+  })
+  .strict();
+
 // Every field is required and unknown keys are an error. Defaults live in config/agent.json, not in code.
 export const agentConfigSchema = z
   .object({
@@ -30,10 +40,12 @@ export const agentConfigSchema = z
     timeScale: z.number().positive(),
     animationSpeed: z.number().positive().nullable(),
     windowed: z.boolean(),
+    viewer: viewerConfigSchema,
   })
   .strict();
 
 export type AgentConfig = z.infer<typeof agentConfigSchema>;
+export type ViewerConfig = AgentConfig["viewer"];
 
 export async function loadAgentConfig(path: string): Promise<AgentConfig> {
   const text = await readFile(path, "utf8");

@@ -27,5 +27,11 @@
   "freshProfile": true,
   "timeScale": 1,
   "animationSpeed": null,
-  "windowed": true
+  "windowed": true,
+  "viewer": {
+    "enabled": true,
+    "port": 47800,
+    "fps": 5,
+    "saveDecisionFrames": true
+  }
 }

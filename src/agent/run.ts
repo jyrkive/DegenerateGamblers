@@ -1,4 +1,4 @@
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { AgentOptions } from "../cli/args.js";
 import { BridgeConnectionError, BridgeError, BridgeProtocolError } from "../bridge-client/index.js";
@@ -6,15 +6,21 @@ import { DEFAULT_LAUNCH_CONFIG, launchGame, type GameLaunch } from "../launcher/
 import { OpenRouterClient } from "../openrouter/client.js";
 import { StubModel, type StubKind } from "../openrouter/stub.js";
 import type { ChatModel } from "../openrouter/types.js";
+import { RunViewer, type LatestFrame } from "../viewer/run-viewer.js";
+import { ViewerHub } from "../viewer/hub.js";
+import { startViewerServer, type ViewerServer } from "../viewer/server.js";
+import type { ViewerEventBody } from "../viewer/events.js";
 import { RunArtifacts, readGitCommit, readPromptFiles, type PromptFileHash } from "./artifacts.js";
 import { loadAgentConfig, type AgentConfig } from "./config.js";
 import { loadEnvFileIfPresent } from "./env.js";
-import { runAgentRun, type RunOutcome, type RunSummary } from "./loop.js";
+import type { RunOutcome } from "./outcome.js";
+import { runAgentRun, type RunSummary } from "./loop.js";
 import { buildSystemPrompt } from "./prompt.js";
 
 const REPO_ROOT = fileURLToPath(new URL("../../", import.meta.url));
 const DEFAULT_CONFIG_PATH = join(REPO_ROOT, "config", "agent.json");
 const AGENT_RUNS_DIR = join(DEFAULT_LAUNCH_CONFIG.outputDir, "agent-runs");
+const WEB_ROOT = join(REPO_ROOT, "dist", "viewer-web");
 const EXIT_USAGE = 2;
 const EXIT_INTERRUPTED = 130;
 
@@ -33,7 +39,8 @@ interface AgentSetup {
   runs: number;
 }
 
-// Runs the agent loop for `runs` games in sequence, each with its own launch and artifacts folder. Returns the exit code.
+// Runs the agent loop for `runs` games in sequence, each with its own launch and artifacts folder. The viewer server
+// (when enabled) starts once, before the first launch, and serves every run. Returns the exit code.
 export async function runAgent(options: AgentOptions): Promise<number> {
   let setup: AgentSetup;
   try {
@@ -41,6 +48,18 @@ export async function runAgent(options: AgentOptions): Promise<number> {
   } catch (error: unknown) {
     console.error(errorText(error));
     return EXIT_USAGE;
+  }
+
+  const hub = new ViewerHub("live");
+  let server: ViewerServer | null = null;
+  if (setup.config.viewer.enabled) {
+    try {
+      server = await startViewerServer({ port: setup.config.viewer.port, hub, webRoot: WEB_ROOT });
+    } catch (error: unknown) {
+      console.error(`${errorText(error)}; set viewer.port in config/agent.json to a free port (no game was launched)`);
+      return EXIT_USAGE;
+    }
+    console.log(`viewer: ${server.url}`);
   }
 
   const controller = new AbortController();
@@ -61,7 +80,7 @@ export async function runAgent(options: AgentOptions): Promise<number> {
   try {
     let exitCode = 0;
     for (let runIndex = 1; runIndex <= setup.runs; runIndex += 1) {
-      const outcome = await runOnce(setup, runIndex, controller.signal, (game) => {
+      const outcome = await runOnce(setup, runIndex, controller.signal, hub, (game) => {
         current.game = game;
       });
       exitCode = Math.max(exitCode, exitCodeOf(outcome));
@@ -75,6 +94,7 @@ export async function runAgent(options: AgentOptions): Promise<number> {
     return 1;
   } finally {
     process.off("SIGINT", onInterrupt);
+    await server?.close();
   }
 }
 
@@ -116,6 +136,7 @@ async function runOnce(
   setup: AgentSetup,
   runIndex: number,
   signal: AbortSignal,
+  hub: ViewerHub,
   onGame: (active: GameLaunch | undefined) => void,
 ): Promise<RunOutcome> {
   const startedAt = new Date();
@@ -134,6 +155,27 @@ async function runOnce(
   );
   console.log(`artifacts: ${artifacts.dir}`);
 
+  // The newest game frame, for the decision frames. Frames reach the viewer only when it is enabled.
+  const latest: { frame: LatestFrame | null } = { frame: null };
+  const sink = new RunViewer({
+    hub,
+    store: artifacts,
+    saveDecisionFrames: config.viewer.enabled && config.viewer.saveDecisionFrames,
+    latestFrame: () => latest.frame,
+    log: (line: string) => {
+      console.log(line);
+    },
+  });
+  hub.beginRun(artifacts.dir);
+  sink.emit({
+    type: "run_started",
+    runDir: basename(artifacts.dir),
+    model: config.model,
+    reasoningEffort: config.reasoningEffort,
+    summarizeAtTokens: config.summarizeAtTokens,
+    maxCostUsdPerRun: config.maxCostUsdPerRun,
+  });
+
   let game: GameLaunch;
   try {
     game = await launchGame({
@@ -147,11 +189,20 @@ async function runOnce(
   } catch (error: unknown) {
     const message = errorText(error);
     await artifacts.writeConfig(configRecord(runIndex, startedAt, config, seed, setup.promptHashes, null));
-    await artifacts.writeSummary(summaryRecord(runIndex, startedAt, config, seed, bridgeFailure(message, startedAt)));
+    const summary = bridgeFailure(message, startedAt);
+    await artifacts.writeSummary(summaryRecord(runIndex, startedAt, config, seed, summary));
+    finishViewer(sink, summary);
+    await sink.flush();
     console.error(message);
     return "bridge_error";
   }
   onGame(game);
+  const framesOn = config.viewer.enabled && config.viewer.fps > 0;
+  const stopFrames = game.client.onEvent((event) => {
+    const png = Buffer.from(event.png, "base64");
+    latest.frame = { png, receivedAt: Date.now() };
+    hub.publishFrame(png);
+  });
   try {
     console.log(`game process ${String(game.child.pid)} started, log: ${game.logPath}`);
     await artifacts.writeConfig(
@@ -166,6 +217,9 @@ async function runOnce(
         timeScale: config.timeScale,
         ...(config.animationSpeed === null ? {} : { animationSpeed: config.animationSpeed }),
       });
+      if (framesOn) {
+        await requestFrames(game, config.viewer.fps);
+      }
       summary = await runAgentRun({
         bridge: game.client,
         model,
@@ -177,6 +231,7 @@ async function runOnce(
         log: (line: string) => {
           console.log(line);
         },
+        viewer: sink,
       });
     } catch (error: unknown) {
       if (!isBridgeFailure(error)) {
@@ -185,14 +240,46 @@ async function runOnce(
       summary = bridgeFailure(errorText(error), startedAt);
     }
     await artifacts.writeSummary(summaryRecord(runIndex, startedAt, config, seed, summary));
+    finishViewer(sink, summary);
+    await sink.flush();
     console.log(`outcome: ${summary.outcome} (${summary.message})`);
     console.log(JSON.stringify(summary, null, 2));
     return summary.outcome;
   } finally {
+    stopFrames();
+    if (framesOn) {
+      await requestFrames(game, 0);
+    }
     onGame(undefined);
     await game.dispose();
     console.log("game closed");
   }
+}
+
+// Starts or stops the game's frame stream. A failure only costs the viewer its frames, never the run.
+async function requestFrames(game: GameLaunch, fps: number): Promise<void> {
+  try {
+    await game.client.frames({ fps });
+  } catch (error: unknown) {
+    console.log(`viewer: game frames unavailable (${errorText(error)}); the run continues without them`);
+  }
+}
+
+function finishViewer(sink: RunViewer, summary: RunSummary): void {
+  const finished: ViewerEventBody = {
+    type: "run_finished",
+    outcome: summary.outcome,
+    message: summary.message,
+    decisions: summary.decisions,
+    reAsks: summary.reAsks,
+    rejections: summary.rejections,
+    requests: summary.requests,
+    summaries: summary.summaries,
+    tokens: { ...summary.tokens },
+    costUsd: summary.costUsd,
+    wallMs: summary.wallMs,
+  };
+  sink.emit(finished);
 }
 
 function createModel(setup: AgentSetup, seed: number | undefined): ChatModel {

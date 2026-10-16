@@ -1,7 +1,7 @@
 extends Node
 
 const PROTOCOL_VERSION := 1
-const BRIDGE_VERSION := "0.2.0"
+const BRIDGE_VERSION := "0.3.0"
 const HOST := "127.0.0.1"
 const PORT_ARG_PREFIX := "--harness-port="
 const DEV_ARG := "--harness-dev"
@@ -60,6 +60,8 @@ const PHASE_BUSY := "busy"
 const PHASE_UNKNOWN := "unknown"
 const PHASE_ENCOUNTER := "encounter"
 const PHASE_ENCOUNTER_CHOICE := "encounter_choice"
+const FRAME_EVENT := "frame"
+const FRAMES_MAX_FPS := 30.0
 
 var _server: TCPServer
 var _client: StreamPeerTCP
@@ -80,6 +82,12 @@ var _dev_enabled := false
 var _settled_signature := ""
 var _settled_decision: Variant = null
 var _seq := 0
+var _frames_fps := 0.0
+var _frames_due_ms := 0
+var _frame_task := -1
+var _frame_result: Dictionary = {}
+var _frame_readback_pending := false
+var _warned_sync_capture := false
 
 
 func _ready() -> void:
@@ -103,6 +111,8 @@ func _ready() -> void:
 
 
 func _exit_tree() -> void:
+	if _frame_task != -1:
+		WorkerThreadPool.wait_for_task_completion(_frame_task)
 	if _client != null:
 		_client.disconnect_from_host()
 	if _server != null:
@@ -119,8 +129,7 @@ func _process(_delta: float) -> void:
 		return
 	_client.poll()
 	if _client.get_status() != StreamPeerTCP.STATUS_CONNECTED:
-		_client = null
-		_inbox.clear()
+		_drop_client()
 		return
 	var available := _client.get_available_bytes()
 	if available > 0:
@@ -128,6 +137,7 @@ func _process(_delta: float) -> void:
 		if read[0] == OK:
 			_inbox.append_array(read[1])
 	_drain_lines()
+	_push_frame_if_due()
 
 
 func _read_port() -> int:
@@ -170,6 +180,13 @@ func _accept_client() -> void:
 	_client = _server.take_connection()
 	_inbox.clear()
 	_queue.clear()
+	_frames_fps = 0.0
+
+
+func _drop_client() -> void:
+	_client = null
+	_inbox.clear()
+	_frames_fps = 0.0
 
 
 func _drain_lines() -> void:
@@ -231,6 +248,8 @@ func _handle_request(request: Dictionary) -> Dictionary:
 			return _observe(id, params)
 		"configure":
 			return _configure(id, params)
+		"frames":
+			return _frames(id, params)
 		"wait":
 			return await _wait(id, params)
 		"act":
@@ -413,6 +432,139 @@ func _configure(id: int, params: Dictionary) -> Dictionary:
 		"timeScale": Engine.time_scale,
 		"animationSpeed": PlayerSettings.animation_speed,
 	})
+
+
+# Starts or stops (fps 0) the frame stream. The captures themselves run in _process, outside the request queue.
+func _frames(id: int, params: Dictionary) -> Dictionary:
+	var raw_fps: Variant = params.get("fps", null)
+	if not _is_number_in_range(raw_fps, 0.0, FRAMES_MAX_FPS):
+		return _error(id, "bad_params", "fps must be a number from 0 to %d" % int(FRAMES_MAX_FPS))
+	_frames_fps = float(raw_fps)
+	_frames_due_ms = 0
+	return _ok(id, {})
+
+
+# Sends the frame of a finished encode, then starts the next capture when its interval is due. The capture is a GPU
+# readback of the root viewport that completes on the main thread; its PNG is encoded on a worker. At most one readback
+# and one encode are in flight. Time.get_ticks_msec ignores time_scale.
+func _push_frame_if_due() -> void:
+	if _frame_task != -1:
+		if WorkerThreadPool.is_task_completed(_frame_task):
+			WorkerThreadPool.wait_for_task_completion(_frame_task)
+			_frame_task = -1
+			var finished := _frame_result
+			_frame_result = {}
+			if _client != null and _frames_fps > 0.0 and not finished.is_empty():
+				_send(finished)
+		return
+	if _frame_readback_pending or _client == null or _frames_fps <= 0.0:
+		return
+	var now := Time.get_ticks_msec()
+	if now < _frames_due_ms:
+		return
+	_frames_due_ms = now + int(1000.0 / _frames_fps)
+	var unix_ms := int(Time.get_unix_time_from_system() * 1000.0)
+	if not _start_async_capture(unix_ms):
+		_start_sync_capture(unix_ms)
+
+
+# Starts an asynchronous readback of the root viewport. Returns false when the renderer has no RenderingDevice or the
+# viewport's format is not one the bridge reads, so the caller falls back to the synchronous capture.
+func _start_async_capture(unix_ms: int) -> bool:
+	var rd: RenderingDevice = RenderingServer.get_rendering_device()
+	if rd == null:
+		return _fall_back_to_sync_capture("the renderer has no RenderingDevice")
+	var viewport: Viewport = get_viewport()
+	if not is_instance_valid(viewport):
+		return false
+	var texture: Texture2D = viewport.get_texture()
+	if not is_instance_valid(texture):
+		return false
+	var tex_rid: RID = RenderingServer.texture_get_rd_texture(texture.get_rid())
+	if not tex_rid.is_valid():
+		return _fall_back_to_sync_capture("the viewport texture has no RenderingDevice texture")
+	var format: RDTextureFormat = rd.texture_get_format(tex_rid)
+	if format == null:
+		return _fall_back_to_sync_capture("the viewport texture format is unknown")
+	var data_format: int = format.format
+	var image_format: int = _image_format_for(data_format)
+	if image_format < 0:
+		return _fall_back_to_sync_capture("viewport data format %d is not read by the bridge" % data_format)
+	var width: int = format.width
+	var height: int = format.height
+	_frame_readback_pending = true
+	rd.texture_get_data_async(tex_rid, 0, Callable(self, &"_on_frame_bytes").bind(unix_ms, width, height, image_format))
+	return true
+
+
+# Runs on the main thread when the readback completes. Builds the image and hands it to a worker for the PNG encode.
+func _on_frame_bytes(bytes: PackedByteArray, unix_ms: int, width: int, height: int, image_format: int) -> void:
+	_frame_readback_pending = false
+	if bytes.is_empty() or _client == null or _frames_fps <= 0.0 or _frame_task != -1:
+		return
+	var image: Image = Image.create_from_data(width, height, false, image_format, bytes)
+	if image == null or image.is_empty():
+		return
+	_frame_task = WorkerThreadPool.add_task(Callable(self, &"_encode_frame").bind(image, unix_ms))
+
+
+func _start_sync_capture(unix_ms: int) -> void:
+	var image := _capture_image()
+	if image == null:
+		return
+	_frame_task = WorkerThreadPool.add_task(Callable(self, &"_encode_frame").bind(image, unix_ms))
+
+
+# The Image format for a RenderingDevice data format, or -1 when the bridge does not read that format.
+func _image_format_for(data_format: int) -> int:
+	match data_format:
+		RenderingDevice.DATA_FORMAT_R8G8B8A8_UNORM, RenderingDevice.DATA_FORMAT_R8G8B8A8_SRGB:
+			return Image.FORMAT_RGBA8
+	return -1
+
+
+# Logs once why the synchronous capture is used. Always returns false, so the async start reports the fallback.
+func _fall_back_to_sync_capture(reason: String) -> bool:
+	if not _warned_sync_capture:
+		_warned_sync_capture = true
+		push_warning("HarnessBridge: frames use the synchronous viewport capture: %s" % reason)
+	return false
+
+
+# The root viewport as an Image, read synchronously. Used only when the async readback is unavailable.
+func _capture_image() -> Image:
+	var viewport: Viewport = get_viewport()
+	if not is_instance_valid(viewport):
+		return null
+	var texture: Texture2D = viewport.get_texture()
+	if not is_instance_valid(texture):
+		return null
+	var image: Image = texture.get_image()
+	if not is_instance_valid(image) or image.is_empty():
+		return null
+	return image
+
+
+# Runs on a worker thread. Leaves the frame event in _frame_result, or {} when encoding fails.
+func _encode_frame(image: Image, unix_ms: int) -> void:
+	var png: PackedByteArray = image.save_png_to_buffer()
+	if png.is_empty():
+		_frame_result = {}
+		return
+	_frame_result = {
+		"event": FRAME_EVENT,
+		"t": unix_ms,
+		"width": image.get_width(),
+		"height": image.get_height(),
+		"png": Marshalls.raw_to_base64(png),
+	}
+
+
+func _is_number_in_range(value: Variant, low: float, high: float) -> bool:
+	if typeof(value) != TYPE_FLOAT and typeof(value) != TYPE_INT:
+		return false
+	var number := float(value)
+	return is_finite(number) and number >= low and number <= high
 
 
 func _read_timeout(params: Dictionary) -> int:

@@ -1,8 +1,10 @@
 import { BridgeError } from "../bridge-client/index.js";
 import type { ChatMessage, ChatModel, ChatRequest, ChatResult } from "../openrouter/types.js";
 import type { ActResult, Decision, Observation, Phase, RunState } from "../protocol/index.js";
+import { noopViewerSink, type ActLogEntry, type ViewerEventBody, type ViewerSink } from "../viewer/events.js";
 import { parseAnswer } from "./answer.js";
 import type { AgentConfig } from "./config.js";
+import type { RunOutcome, TurnKind } from "./outcome.js";
 import {
   buildMoveSchema,
   moveMessage,
@@ -16,15 +18,7 @@ import {
 export const STALL_RETRIES = 3;
 export const STALL_WAIT_MS = 60_000;
 
-export type RunOutcome =
-  | "won"
-  | "lost"
-  | "max_decisions"
-  | "budget"
-  | "agent_error"
-  | "rejections"
-  | "bridge_error"
-  | "interrupted";
+export type { RunOutcome, TurnKind } from "./outcome.js";
 
 // The bridge calls the loop makes. BridgeClient satisfies it structurally.
 export interface AgentBridge {
@@ -47,8 +41,6 @@ export interface TurnUsage {
   cachedTokens: number;
   costUsd: number | null;
 }
-
-export type TurnKind = "move" | "summary";
 
 // One line of turns.jsonl: one model request, including re-asks (attempt > 1). `appended` is the user message that
 // opened this request; the model's reply is in `content` and, when returned, `reasoning`.
@@ -121,6 +113,8 @@ export interface AgentLoopDeps {
   artifacts: RunRecorder;
   signal: AbortSignal;
   log: (line: string) => void;
+  // Receives the events the viewer shows. Optional: without it nothing is emitted.
+  viewer?: ViewerSink;
 }
 
 export function runAgentRun(deps: AgentLoopDeps): Promise<RunSummary> {
@@ -145,7 +139,7 @@ interface Stop {
 type Step<T> = { ok: true; value: T } | { ok: false; stop: Stop };
 
 type ActAttempt =
-  | { kind: "ok"; observation: Observation; log: string[] }
+  | { kind: "ok"; observation: Observation; log: string[]; entries: ActLogEntry[] }
   | { kind: "refused"; refusal: RefusalCode; text: string }
   | { kind: "timeout"; error: unknown }
   | { kind: "failed"; error: unknown };
@@ -176,6 +170,7 @@ class AgentRun {
   private readonly deps: AgentLoopDeps;
   private readonly startedAt = Date.now();
   private readonly systemMessage: ChatMessage;
+  private readonly viewer: ViewerSink;
   private history: ChatMessage[];
   // The result section of the last act, waiting to open the next move message.
   private pendingResult: string | null = null;
@@ -197,6 +192,7 @@ class AgentRun {
 
   constructor(deps: AgentLoopDeps) {
     this.deps = deps;
+    this.viewer = deps.viewer ?? noopViewerSink;
     this.systemMessage = { role: "system", content: deps.systemPrompt };
     this.history = [this.systemMessage];
   }
@@ -204,6 +200,16 @@ class AgentRun {
   async run(): Promise<RunSummary> {
     const stop = await this.play();
     return this.summarize(stop);
+  }
+
+  // A log line that also goes to the viewer.
+  private notice(line: string, seq: number | null = null): void {
+    this.deps.log(line);
+    this.emit({ type: "notice", seq, text: line });
+  }
+
+  private emit(event: ViewerEventBody): void {
+    this.viewer.emit(event);
   }
 
   // A method, not a property read, so TypeScript does not keep the value narrowed across awaits.
@@ -259,6 +265,7 @@ class AgentRun {
   private async decide(observation: Observation, decision: Decision): Promise<Step<Observation>> {
     const { config } = this.deps;
     const legalIds = decision.actions.map((action) => action.id);
+    this.emit({ type: "observation", seq: observation.seq, observation });
     const opened = await this.openMove(observation);
     if (!opened.ok) {
       return opened;
@@ -305,6 +312,7 @@ class AgentRun {
       // the same conversation again.
       if (isEmptyAnswer(reply.result.content)) {
         const emptyError = "the answer was empty.";
+        this.emit({ type: "answer", seq: observation.seq, actionId: null, label: null, invalid: emptyError });
         await this.deps.artifacts.appendTurn(answeredTurn(reply, null, emptyError, NOT_ATTEMPTED));
         if (this.overBudget()) {
           return { ok: false, stop: this.budgetStop() };
@@ -313,8 +321,9 @@ class AgentRun {
         // does not count toward maxInvalidRetries.
         if (sendsSchema && config.structuredOutput === "auto") {
           this.schemaEnabled = false;
-          this.deps.log(
+          this.notice(
             `structured output switched off: empty answer with schema (provider ${reply.result.provider ?? "not reported"})`,
+            observation.seq,
           );
           continue;
         }
@@ -329,7 +338,7 @@ class AgentRun {
           };
         }
         this.reAsks += 1;
-        this.deps.log(`retrying decision #${String(observation.seq)} with the same request: ${emptyError}`);
+        this.notice(`retrying decision #${String(observation.seq)} with the same request: ${emptyError}`, observation.seq);
         continue;
       }
 
@@ -340,6 +349,7 @@ class AgentRun {
         return { ok: false, stop: this.budgetStop() };
       }
       if (!parsed.ok) {
+        this.emit({ type: "answer", seq: observation.seq, actionId: null, label: null, invalid: parsed.error });
         await this.deps.artifacts.appendTurn(answeredTurn(reply, null, parsed.error, NOT_ATTEMPTED));
         invalidAnswers += 1;
         if (invalidAnswers > config.maxInvalidRetries) {
@@ -352,7 +362,7 @@ class AgentRun {
           };
         }
         this.reAsks += 1;
-        this.deps.log(`re-asking for decision #${String(observation.seq)}: ${parsed.error}`);
+        this.notice(`re-asking for decision #${String(observation.seq)}: ${parsed.error}`, observation.seq);
         appended = { role: "user", content: reAskMessage(parsed.error, legalIds) };
         this.history.push(appended);
         continue;
@@ -360,6 +370,7 @@ class AgentRun {
 
       const actionId = parsed.actionId;
       const label = decision.actions.find((action) => action.id === actionId)?.label ?? actionId;
+      this.emit({ type: "answer", seq: observation.seq, actionId, label, invalid: null });
       const actOutcome = await this.act(actionId);
       switch (actOutcome.kind) {
         case "ok":
@@ -404,12 +415,13 @@ class AgentRun {
     const reset: ChatMessage = { role: "user", content: summaryMessage(summary.value, pending) };
     this.history = [this.systemMessage, reset];
     this.summarizeDue = false;
-    this.deps.log(
+    this.notice(
       `summary ${String(this.summaries)} written; the history was replaced before decision #${String(observation.seq)}`,
+      observation.seq,
     );
     if (!this.schemaEnabled) {
       this.schemaEnabled = true;
-      this.deps.log("structured output re-enabled after summary");
+      this.notice("structured output re-enabled after summary", observation.seq);
     }
     return { ok: true, value: reset };
   }
@@ -456,6 +468,7 @@ class AgentRun {
       }
       if (emptyError === null) {
         this.summaries += 1;
+        this.emit({ type: "summary", index: this.summaries, text });
         return { ok: true, value: text };
       }
       emptyAnswers += 1;
@@ -473,10 +486,28 @@ class AgentRun {
 
   // One model request. A failed request is recorded and stops the run; the caller records successful replies.
   private async callModel(request: ChatRequest, base: RequestBase): Promise<Step<ChatResult>> {
+    this.emit({
+      type: "request_started",
+      seq: base.seq,
+      kind: base.kind,
+      attempt: base.attempt,
+      structuredOutput: base.structuredOutput,
+    });
     try {
       const result = await this.deps.model.complete(request, this.deps.signal);
       this.requests += 1;
       this.addUsage(result);
+      this.emit({
+        type: "reply",
+        seq: base.seq,
+        kind: base.kind,
+        attempt: base.attempt,
+        reasoning: result.reasoning,
+        content: result.content,
+        usage: toTurnUsage(result),
+        latencyMs: result.latencyMs,
+        provider: result.provider,
+      });
       return { ok: true, value: result };
     } catch (error: unknown) {
       if (this.isAborted()) {
@@ -496,6 +527,15 @@ class AgentRun {
   ): Promise<Step<Observation>> {
     await this.deps.artifacts.appendTurn(answeredTurn(reply, actionId, null, { result: "ok", log: outcome.log }));
     this.pendingResult = resultSection({ kind: "accepted", actionId, label }, outcome.log);
+    this.emit({
+      type: "act_result",
+      seq: reply.base.seq,
+      accepted: true,
+      refusal: null,
+      text: null,
+      lines: this.pendingResult.split("\n"),
+      entries: outcome.entries,
+    });
     this.decisions += 1;
     this.consecutiveRejections = 0;
     this.deps.log(
@@ -513,6 +553,15 @@ class AgentRun {
       answeredTurn(reply, actionId, null, { result: outcome.refusal, error: outcome.text }),
     );
     this.pendingResult = resultSection({ kind: "refused", refusal: outcome.refusal, text: outcome.text }, []);
+    this.emit({
+      type: "act_result",
+      seq: reply.base.seq,
+      accepted: false,
+      refusal: outcome.refusal,
+      text: outcome.text,
+      lines: this.pendingResult.split("\n"),
+      entries: [],
+    });
     this.rejections += 1;
     this.consecutiveRejections += 1;
     this.deps.log(
@@ -533,7 +582,12 @@ class AgentRun {
   private async act(actionId: string): Promise<ActAttempt> {
     try {
       const result = await this.deps.bridge.act(actionId);
-      return { kind: "ok", observation: result.observation, log: result.log.map(renderLogEntry) };
+      return {
+        kind: "ok",
+        observation: result.observation,
+        log: result.log.map(renderLogEntry),
+        entries: result.log.map((entry) => ({ kind: entry.kind, text: renderLogEntry(entry) })),
+      };
     } catch (error: unknown) {
       if (isBridgeError(error, "timeout")) {
         return { kind: "timeout", error };
@@ -588,7 +642,7 @@ class AgentRun {
       return { ok: false, stop: { outcome: "bridge_error", message: describe(error) } };
     }
     for (let attempt = 1; attempt <= STALL_RETRIES; attempt += 1) {
-      this.deps.log(`${what} timed out; waiting again (${String(attempt)}/${String(STALL_RETRIES)})`);
+      this.notice(`${what} timed out; waiting again (${String(attempt)}/${String(STALL_RETRIES)})`);
       try {
         return { ok: true, value: await this.deps.bridge.wait(STALL_WAIT_MS) };
       } catch (retryError: unknown) {

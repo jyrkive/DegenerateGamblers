@@ -1,4 +1,5 @@
 import type { LaunchOptions } from "../launcher/index.js";
+import type { ViewOptions } from "../viewer/view.js";
 import { STUB_KINDS, type StubKind } from "../openrouter/stub.js";
 
 export const DEFAULT_SMOKE_PROFILE = "smoke";
@@ -53,7 +54,8 @@ export type CliCommand =
   | { kind: "launch"; options: LaunchOptions }
   | { kind: "smoke"; options: SmokeOptions }
   | { kind: "event-test"; options: EventTestOptions }
-  | { kind: "agent"; options: AgentOptions };
+  | { kind: "agent"; options: AgentOptions }
+  | { kind: "view"; options: ViewOptions };
 
 export function parseCliArgs(argv: readonly string[]): CliCommand {
   const [command, ...rest] = argv;
@@ -72,7 +74,40 @@ export function parseCliArgs(argv: readonly string[]): CliCommand {
   if (command === "agent") {
     return { kind: "agent", options: parseAgentOptions(rest) };
   }
+  if (command === "view") {
+    return { kind: "view", options: parseViewOptions(rest) };
+  }
   throw new Error(`unknown command "${command}"`);
+}
+
+function parseViewOptions(args: readonly string[]): ViewOptions {
+  let runDir: string | undefined;
+  let port: number | undefined;
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index] ?? "";
+    if (arg === "--port") {
+      port = parsePort(readValue(args, index, arg));
+      index += 1;
+    } else if (arg.startsWith("--")) {
+      throw new Error(`unknown option "${arg}"`);
+    } else if (runDir === undefined) {
+      runDir = arg;
+    } else {
+      throw new Error(`unexpected argument "${arg}"`);
+    }
+  }
+  if (runDir === undefined) {
+    throw new Error("view needs the folder of a run, e.g. output/agent-runs/<run folder>");
+  }
+  return { runDir, port };
+}
+
+function parsePort(value: string): number {
+  const port = parsePositiveInteger(value, "--port");
+  if (port > 65535) {
+    throw new Error("--port must be at most 65535");
+  }
+  return port;
 }
 
 function parseAgentOptions(args: readonly string[]): AgentOptions {

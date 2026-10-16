@@ -1,0 +1,341 @@
+import type { RunOutcome, TurnKind } from "../agent/outcome.js";
+import type { Observation } from "../protocol/observation.js";
+import type { ActLogEntry, ViewerEvent, RunFinishedEvent } from "./events.js";
+
+// A run_started event as it is stored, with its time.
+export type RunStarted = Extract<ViewerEvent, { type: "run_started" }>;
+
+// The viewer's model of a run, built by applying the events in order. It is pure: the page renders from it, and the
+// tests drive it with plain event objects.
+
+export type AgentStatus = "starting" | "thinking" | "acting" | "summarizing" | "finished";
+
+export interface ResultView {
+  accepted: boolean;
+  refusal: string | null;
+  text: string | null;
+  // The game's log entries for the act. The feed shows dialogue and notes; phase entries stay in the record only.
+  entries: ActLogEntry[];
+}
+
+interface CardBase {
+  // Stable across updates, so the page can find and replace the card's element.
+  key: string;
+  t: number;
+}
+
+export interface DecisionCard extends CardBase {
+  kind: "decision";
+  seq: number;
+  phase: string;
+  observation: Observation;
+  // The model's reasoning text, or null when it sent none. The reply's content is never shown on a card.
+  reasoning: string | null;
+  thinkingMs: number;
+  actionId: string | null;
+  label: string | null;
+  invalid: string | null;
+  result: ResultView | null;
+  warnings: string[];
+  // The file name under frames/ of the game frame saved with the decision, or null.
+  frame: string | null;
+}
+
+export interface SummaryCard extends CardBase {
+  kind: "summary";
+  index: number;
+  text: string;
+}
+
+export interface NoticeCard extends CardBase {
+  kind: "notice";
+  text: string;
+}
+
+export type FeedCard = DecisionCard | SummaryCard | NoticeCard;
+
+export interface Totals {
+  decisions: number;
+  summaries: number;
+  promptTokens: number;
+  completionTokens: number;
+  reasoningTokens: number;
+  cachedTokens: number;
+  thinkingMs: number;
+  costUsd: number;
+  // The prompt size of the latest reply: what the model last saw. The context gauge uses it.
+  lastPromptTokens: number;
+}
+
+export interface PendingRequest {
+  kind: TurnKind;
+  since: number;
+}
+
+export interface FeedState {
+  // Counts the runs seen, so the page knows to clear the feed when a new run starts.
+  generation: number;
+  run: RunStarted | null;
+  status: AgentStatus;
+  pending: PendingRequest | null;
+  finished: RunFinishedEvent | null;
+  cards: readonly FeedCard[];
+  // The latest observation of any decision.
+  latest: Observation | null;
+  // The decision chosen in the feed (replay); null means the newest decision.
+  selectedSeq: number | null;
+  totals: Totals;
+  noticeCount: number;
+  // The keys of the cards this event changed or added, in the order they were touched.
+  touched: readonly string[];
+}
+
+export function emptyFeed(): FeedState {
+  return {
+    generation: 0,
+    run: null,
+    status: "starting",
+    pending: null,
+    finished: null,
+    cards: [],
+    latest: null,
+    selectedSeq: null,
+    totals: {
+      decisions: 0,
+      summaries: 0,
+      promptTokens: 0,
+      completionTokens: 0,
+      reasoningTokens: 0,
+      cachedTokens: 0,
+      thinkingMs: 0,
+      costUsd: 0,
+      lastPromptTokens: 0,
+    },
+    noticeCount: 0,
+    touched: [],
+  };
+}
+
+export function decisionKey(seq: number): string {
+  return `d${String(seq)}`;
+}
+
+export function applyEvent(state: FeedState, event: ViewerEvent): FeedState {
+  switch (event.type) {
+    case "run_started":
+      return { ...emptyFeed(), generation: state.generation + 1, run: event, status: "starting" };
+    case "observation":
+      return observed(state, event.seq, event.t, event.observation, event.frame ?? null);
+    case "request_started":
+      return {
+        ...state,
+        status: event.kind === "summary" ? "summarizing" : "thinking",
+        pending: { kind: event.kind, since: event.t },
+        touched: [],
+      };
+    case "reply":
+      return replied(state, event);
+    case "answer":
+      return answered(state, event);
+    case "act_result":
+      return acted(state, event);
+    case "summary":
+      return summarized(state, event);
+    case "notice":
+      return noticed(state, event);
+    case "run_finished":
+      return { ...state, status: "finished", pending: null, finished: event, touched: [] };
+  }
+}
+
+// Chooses the decision shown in the game view and the panel. Null follows the newest decision again.
+export function selectDecision(state: FeedState, seq: number | null): FeedState {
+  return { ...state, selectedSeq: seq, touched: [] };
+}
+
+// The decision the page shows: the selected one, or the newest.
+export function currentDecision(state: FeedState): DecisionCard | null {
+  if (state.selectedSeq !== null) {
+    const key = decisionKey(state.selectedSeq);
+    return decisionCards(state.cards).find((card) => card.key === key) ?? null;
+  }
+  const decisions = decisionCards(state.cards);
+  return decisions[decisions.length - 1] ?? null;
+}
+
+export function decisionCards(cards: readonly FeedCard[]): DecisionCard[] {
+  return cards.filter((card): card is DecisionCard => card.kind === "decision");
+}
+
+// The header title: the model and its reasoning effort, as the page shows them.
+export function headerTitle(run: RunStarted | null): string {
+  if (run === null) {
+    return "Dungeons & Degenerate Gamblers";
+  }
+  return `${run.model} (${run.reasoningEffort}) plays Dungeons & Degenerate Gamblers`;
+}
+
+// The status tile: STARTING, THINKING, ACTING, SUMMARIZING, or FINISHED with the outcome.
+export function statusText(state: FeedState): string {
+  if (state.finished !== null) {
+    return `FINISHED: ${outcomeLabel(state.finished.outcome)}`;
+  }
+  return state.status.toUpperCase();
+}
+
+export function outcomeLabel(outcome: RunOutcome): string {
+  switch (outcome) {
+    case "won":
+      return "won";
+    case "lost":
+      return "lost";
+    case "max_decisions":
+      return "max decisions reached";
+    case "budget":
+      return "budget reached";
+    case "agent_error":
+      return "agent error";
+    case "rejections":
+      return "too many rejections";
+    case "bridge_error":
+      return "bridge error";
+    case "interrupted":
+      return "interrupted";
+  }
+}
+
+// A game phase as words: encounter_choice becomes "encounter choice".
+export function phaseLabel(phase: string): string {
+  return phase.replace(/_/g, " ");
+}
+
+// The run's elapsed time: the recorded wall time once finished, else the time since the run started.
+export function runElapsedMs(state: FeedState, now: number): number {
+  if (state.finished !== null) {
+    return state.finished.wallMs;
+  }
+  return state.run === null ? 0 : Math.max(0, now - state.run.t);
+}
+
+// The cost so far: the recorded total once finished, else the sum of the replies' costs.
+export function runCostUsd(state: FeedState): number {
+  return state.finished !== null ? state.finished.costUsd : state.totals.costUsd;
+}
+
+function observed(
+  state: FeedState,
+  seq: number,
+  t: number,
+  observation: Observation,
+  frame: string | null,
+): FeedState {
+  const key = decisionKey(seq);
+  const isNew = !decisionCards(state.cards).some((existing) => existing.key === key);
+  const card: DecisionCard = {
+    kind: "decision",
+    key,
+    t,
+    seq,
+    phase: observation.phase,
+    observation,
+    reasoning: null,
+    thinkingMs: 0,
+    actionId: null,
+    label: null,
+    invalid: null,
+    result: null,
+    warnings: [],
+    frame,
+  };
+  return {
+    ...withCard(state, card),
+    latest: observation,
+    totals: isNew ? { ...state.totals, decisions: state.totals.decisions + 1 } : state.totals,
+  };
+}
+
+function replied(state: FeedState, event: Extract<ViewerEvent, { type: "reply" }>): FeedState {
+  const usage = event.usage;
+  const totals: Totals = {
+    ...state.totals,
+    thinkingMs: state.totals.thinkingMs + (event.latencyMs ?? 0),
+    promptTokens: state.totals.promptTokens + (usage?.promptTokens ?? 0),
+    completionTokens: state.totals.completionTokens + (usage?.completionTokens ?? 0),
+    reasoningTokens: state.totals.reasoningTokens + (usage?.reasoningTokens ?? 0),
+    cachedTokens: state.totals.cachedTokens + (usage?.cachedTokens ?? 0),
+    costUsd: state.totals.costUsd + (usage?.costUsd ?? 0),
+    lastPromptTokens: usage === null ? state.totals.lastPromptTokens : usage.promptTokens,
+  };
+  const next: FeedState = {
+    ...state,
+    totals,
+    pending: null,
+    status: event.kind === "move" ? "acting" : state.status,
+    touched: [],
+  };
+  if (event.kind !== "move") {
+    return next;
+  }
+  const card = findDecision(state, event.seq);
+  if (card === null) {
+    return next;
+  }
+  return withCard(next, {
+    ...card,
+    reasoning: event.reasoning ?? card.reasoning,
+    thinkingMs: card.thinkingMs + (event.latencyMs ?? 0),
+  });
+}
+
+function answered(state: FeedState, event: Extract<ViewerEvent, { type: "answer" }>): FeedState {
+  const next: FeedState = { ...state, status: "acting", touched: [] };
+  const card = findDecision(state, event.seq);
+  if (card === null) {
+    return next;
+  }
+  return withCard(next, { ...card, actionId: event.actionId, label: event.label, invalid: event.invalid });
+}
+
+function acted(state: FeedState, event: Extract<ViewerEvent, { type: "act_result" }>): FeedState {
+  const next: FeedState = { ...state, status: "acting", touched: [] };
+  const card = findDecision(state, event.seq);
+  if (card === null) {
+    return next;
+  }
+  const result: ResultView = {
+    accepted: event.accepted,
+    refusal: event.refusal,
+    text: event.text,
+    entries: event.entries,
+  };
+  return withCard(next, { ...card, result });
+}
+
+function summarized(state: FeedState, event: Extract<ViewerEvent, { type: "summary" }>): FeedState {
+  const card: SummaryCard = { kind: "summary", key: `s${String(event.index)}`, t: event.t, index: event.index, text: event.text };
+  return {
+    ...withCard(state, card),
+    totals: { ...state.totals, summaries: state.totals.summaries + 1 },
+  };
+}
+
+function noticed(state: FeedState, event: Extract<ViewerEvent, { type: "notice" }>): FeedState {
+  const card = event.seq === null ? null : findDecision(state, event.seq);
+  if (card !== null) {
+    return withCard({ ...state, touched: [] }, { ...card, warnings: [...card.warnings, event.text] });
+  }
+  const notice: NoticeCard = { kind: "notice", key: `n${String(state.noticeCount)}`, t: event.t, text: event.text };
+  return { ...withCard(state, notice), noticeCount: state.noticeCount + 1 };
+}
+
+function findDecision(state: FeedState, seq: number): DecisionCard | null {
+  const key = decisionKey(seq);
+  return decisionCards(state.cards).find((card) => card.key === key) ?? null;
+}
+
+// The state with the card added, or replaced in place when a card with its key exists. The key is marked touched.
+function withCard(state: FeedState, card: FeedCard): FeedState {
+  const index = state.cards.findIndex((existing) => existing.key === card.key);
+  const cards = index === -1 ? [...state.cards, card] : state.cards.map((existing, i) => (i === index ? card : existing));
+  return { ...state, cards, touched: [card.key] };
+}

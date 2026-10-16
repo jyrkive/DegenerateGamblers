@@ -1,0 +1,88 @@
+import { clockTime } from "../format.js";
+import { phaseLabel, type DecisionCard, type FeedCard, type NoticeCard, type ResultView, type SummaryCard } from "../feed.js";
+import { el } from "./dom.js";
+
+// One feed card as an element. The page replaces a card's element when its state changes.
+export function cardElement(card: FeedCard, onSelect: (seq: number) => void): HTMLElement {
+  switch (card.kind) {
+    case "decision":
+      return decisionElement(card, onSelect);
+    case "summary":
+      return summaryElement(card);
+    case "notice":
+      return noticeElement(card);
+  }
+}
+
+function decisionElement(card: DecisionCard, onSelect: (seq: number) => void): HTMLElement {
+  const node = el("article", "card decision-card");
+  node.dataset.key = card.key;
+  node.addEventListener("click", () => {
+    onSelect(card.seq);
+  });
+
+  const head = el("div", "card-head");
+  head.append(el("span", "", clockTime(card.t)), el("span", "", `#${String(card.seq)}`), el("span", "chip", phaseLabel(card.phase)));
+  if (card.thinkingMs > 0) {
+    head.append(el("span", "", `${(card.thinkingMs / 1000).toFixed(1)}s`));
+  }
+  node.append(head);
+
+  for (const warning of card.warnings) {
+    node.append(el("div", "warn", warning));
+  }
+  if (card.reasoning !== null) {
+    node.append(el("p", "reasoning", card.reasoning));
+  }
+  if (card.label !== null) {
+    node.append(el("div", "action", `→ ${card.label}`));
+  }
+  if (card.invalid !== null) {
+    node.append(el("div", "warn", `invalid answer: ${card.invalid}`));
+  }
+  if (card.result !== null) {
+    node.append(...resultNodes(card.result));
+  }
+  return node;
+}
+
+// The result of the act. Accepted is the default and has no marker. A refusal is a red row with its kind and text once.
+// Dialogue shows in italics and notes in muted type; phase entries are not shown.
+function resultNodes(result: ResultView): HTMLElement[] {
+  const nodes: HTMLElement[] = [];
+  if (!result.accepted) {
+    const kind = result.refusal === null ? "" : `: ${result.refusal.replace(/_/g, " ")}`;
+    const refused = el("div", "result bad", `refused${kind}`);
+    if (result.text !== null && result.text.trim() !== "") {
+      refused.append(el("div", "refusal-text", result.text));
+    }
+    nodes.push(refused);
+  }
+  for (const entry of result.entries) {
+    if (entry.text.trim() === "") {
+      continue;
+    }
+    if (entry.kind === "dialogue") {
+      nodes.push(el("p", "log-dialogue", entry.text));
+    } else if (entry.kind === "note") {
+      nodes.push(el("p", "log-note", entry.text));
+    }
+  }
+  return nodes;
+}
+
+function summaryElement(card: SummaryCard): HTMLElement {
+  const node = el("details", "card summary");
+  node.dataset.key = card.key;
+  const firstLine = card.text.split("\n").find((line) => line.trim() !== "") ?? "";
+  const preview = firstLine.length > 90 ? `${firstLine.slice(0, 90)}…` : firstLine;
+  node.append(el("summary", "", `Summary ${String(card.index)}: ${preview}`));
+  node.append(el("p", "summary-text", card.text));
+  return node;
+}
+
+function noticeElement(card: NoticeCard): HTMLElement {
+  const node = el("div", "card notice", `${clockTime(card.t)}  ${card.text}`);
+  node.dataset.key = card.key;
+  return node;
+}

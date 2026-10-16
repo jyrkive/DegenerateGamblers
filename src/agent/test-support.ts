@@ -2,6 +2,7 @@
 import { BridgeError } from "../bridge-client/index.js";
 import type { ChatModel, ChatRequest, ChatResult } from "../openrouter/types.js";
 import type { ActResult, ErrorCode, LogEntry, Observation } from "../protocol/index.js";
+import type { ViewerEventBody, ViewerSink } from "../viewer/events.js";
 import type { AgentConfig } from "./config.js";
 import type { AgentBridge, RunRecorder, TurnRecord } from "./loop.js";
 
@@ -31,6 +32,7 @@ export function testConfig(overrides: Partial<AgentConfig> = {}): AgentConfig {
     timeScale: 1,
     animationSpeed: null,
     windowed: true,
+    viewer: { enabled: false, port: 47800, fps: 0, saveDecisionFrames: false },
     ...overrides,
   };
 }
@@ -158,5 +160,14 @@ export class MemoryRecorder implements RunRecorder {
   writeDebug(data: unknown): Promise<void> {
     this.debugDumps.push(data);
     return Promise.resolve();
+  }
+}
+
+// Keeps the viewer events in the order the loop emitted them.
+export class RecordingSink implements ViewerSink {
+  readonly events: ViewerEventBody[] = [];
+
+  emit(event: ViewerEventBody): void {
+    this.events.push(event);
   }
 }
