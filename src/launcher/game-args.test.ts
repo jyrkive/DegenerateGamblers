@@ -51,3 +51,17 @@ describe("resolveLaunchConfig", () => {
     expect(() => resolveLaunchConfig({ profile: 'bad"name' })).toThrow(/invalid profile/);
   });
 });
+
+describe("buildGameArgs with the dev flag", () => {
+  it("passes --harness-dev after the harness port only when dev is set", () => {
+    expect(buildGameArgs({ windowed: true, headless: false, timeScale: undefined, dev: true }, 5555)).toEqual([
+      "--windowed",
+      "--",
+      "--harness-port=5555",
+      "--harness-dev",
+    ]);
+    expect(buildGameArgs({ windowed: true, headless: false, timeScale: undefined, dev: false }, 5555)).not.toContain(
+      "--harness-dev",
+    );
+  });
+});

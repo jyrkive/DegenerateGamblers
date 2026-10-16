@@ -1,0 +1,126 @@
+extends RefCounted
+
+const EVENT_NAME := "EventTradeOffer"
+const LEAVE_ACTION := "leave"
+const SWAP_PREFIX := "swap:"
+# Each trade column: its swap button, the player's card (face up) and the Collector's card (EventTradeOffer.gd:158-210).
+const SWAPS := [
+	{"index": "1", "button": "SwapButton1", "method": "_on_SwapButton1_pressed", "player": "PlayerTradeCards/Card4", "collector": "OpponentTradeCards/Card"},
+	{"index": "2", "button": "SwapButton2", "method": "_on_SwapButton2_pressed", "player": "PlayerTradeCards/Card5", "collector": "OpponentTradeCards/Card2"},
+	{"index": "3", "button": "SwapButton3", "method": "_on_SwapButton3_pressed", "player": "PlayerTradeCards/Card6", "collector": "OpponentTradeCards/Card3"},
+]
+
+
+func matches(ctx: Dictionary) -> bool:
+	return _event(ctx) != null
+
+
+func phase(_ctx: Dictionary) -> String:
+	return "event"
+
+
+# Swaps become available when the start dialogue clears (EventTradeOffer.gd:147-150) and each one is single-use.
+func is_ready(ctx: Dictionary) -> bool:
+	return InteractionState.current_state == InteractionState.States.PLAYING and not _legal_actions(ctx).is_empty()
+
+
+func decision(ctx: Dictionary) -> Dictionary:
+	var views = ctx["views"]
+	var options: Array[Dictionary] = []
+	for swap in SWAPS:
+		var player = _node(ctx, swap["player"])
+		var collector = _node(ctx, swap["collector"])
+		if not views.is_shown(player) or not views.is_shown(collector):
+			continue
+		var player_name := _card_name(ctx, player)
+		var collector_name := _card_name(ctx, collector)
+		options.append({
+			"name": "Column %s" % swap["index"],
+			"text": "You give %s and receive %s." % [player_name, collector_name],
+		})
+	return {"prompt": "Trade cards with the Collector, or leave.", "actions": _legal_actions(ctx), "options": options}
+
+
+func perform(ctx: Dictionary, action_id: String) -> bool:
+	var event = _event(ctx)
+	if event == null:
+		return false
+	if action_id == LEAVE_ACTION:
+		if not _leave_legal(ctx):
+			return false
+		event._on_SkipRewardButton_button_pressed()
+		return true
+	if action_id.begins_with(SWAP_PREFIX):
+		for swap in SWAPS:
+			if action_id == SWAP_PREFIX + swap["index"] and _swap_legal(ctx, swap):
+				event.get_node(swap["button"]).pressed.emit()
+				return true
+	return false
+
+
+func fingerprint(ctx: Dictionary) -> String:
+	var event = _event(ctx)
+	var macro = ctx["macro"]
+	if event == null or macro == null:
+		return ""
+	var ids := PackedStringArray()
+	for action in _legal_actions(ctx):
+		ids.append(str(action["id"]))
+	return "chips=%d,deck=%d,collector_extra=%d,legal=%s,ist=%d" % [
+		int(macro.get_player_chips()),
+		(macro.player_deck as Array).size(),
+		(macro.collector_extra_cards as Array).size(),
+		",".join(ids),
+		int(InteractionState.current_state),
+	]
+
+
+func realtime(_ctx: Dictionary) -> Variant:
+	return null
+
+
+func error_text(_ctx: Dictionary) -> String:
+	return ""
+
+
+func _legal_actions(ctx: Dictionary) -> Array[Dictionary]:
+	var actions: Array[Dictionary] = []
+	for swap in SWAPS:
+		if _swap_legal(ctx, swap):
+			actions.append({"id": SWAP_PREFIX + swap["index"], "label": "Trade column %s" % swap["index"]})
+	if _leave_legal(ctx):
+		actions.append({"id": LEAVE_ACTION, "label": "Leave"})
+	return actions
+
+
+# A swap is legal while its button is still connected (it disconnects itself on press), shown and not disabled,
+# and both cards of the column are still on screen.
+func _swap_legal(ctx: Dictionary, swap: Dictionary) -> bool:
+	var event = _event(ctx)
+	var views = ctx["views"]
+	var button = _node(ctx, swap["button"])
+	if not views.is_usable_button(button) or not views.is_connected_to(button, "pressed", event, swap["method"]):
+		return false
+	return views.is_shown(_node(ctx, swap["player"])) and views.is_shown(_node(ctx, swap["collector"]))
+
+
+func _leave_legal(ctx: Dictionary) -> bool:
+	var event = _event(ctx)
+	return ctx["views"].is_usable_button(event.get_node_or_null("SkipRewardButton"))
+
+
+func _card_name(ctx: Dictionary, card) -> String:
+	var view: Dictionary = ctx["views"].card_view_from_id(str(card.card_id), false, null)
+	return str(view["name"])
+
+
+func _node(ctx: Dictionary, path: String) -> Variant:
+	var event = _event(ctx)
+	return event.get_node_or_null(path) if event != null else null
+
+
+func _event(ctx: Dictionary) -> Variant:
+	var macro = ctx["macro"]
+	if macro == null:
+		return null
+	return ctx["observer"].find_child_scene(macro, EVENT_NAME)

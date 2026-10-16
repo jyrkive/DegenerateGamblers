@@ -5,7 +5,12 @@ export const DEFAULT_MAX_DECISIONS = 200;
 export const DEFAULT_SMOKE_TIME_SCALE = 4;
 export const DEFAULT_SMOKE_ANIMATION_SPEED = 3;
 export const DEFAULT_SMOKE_POLICY = "first";
-export const SMOKE_POLICIES = ["first", "random"] as const;
+export const SMOKE_POLICIES = ["first", "random", "explore"] as const;
+export const DEFAULT_EVENT_TEST_POLICY = "explore";
+export const DEFAULT_EVENT_TEST_PROFILE = "event-test";
+export const DEFAULT_EVENT_TEST_TIME_SCALE = 4;
+export const DEFAULT_EVENT_TEST_ANIMATION_SPEED = 3;
+export const EVENT_TEST_MAX_DECISIONS = 400;
 
 export type SmokePolicy = (typeof SMOKE_POLICIES)[number];
 
@@ -17,14 +22,24 @@ export interface SmokeOptions {
   animationSpeed: number;
   headless: boolean;
   policy: SmokePolicy;
-  // Seed of the random policy. Undefined lets the run pick one and log it.
+  // Seed of the random and explore policies. Undefined lets the run pick one and log it.
+  seed: number | undefined;
+}
+
+export interface EventTestOptions {
+  // Room id of the event to test, as dev_list_rooms names it.
+  room: string;
+  // Chips to set before the room is entered. Undefined keeps the run's chips.
+  chips: number | undefined;
+  policy: SmokePolicy;
   seed: number | undefined;
 }
 
 export type CliCommand =
   | { kind: "help" }
   | { kind: "launch"; options: LaunchOptions }
-  | { kind: "smoke"; options: SmokeOptions };
+  | { kind: "smoke"; options: SmokeOptions }
+  | { kind: "event-test"; options: EventTestOptions };
 
 export function parseCliArgs(argv: readonly string[]): CliCommand {
   const [command, ...rest] = argv;
@@ -36,6 +51,9 @@ export function parseCliArgs(argv: readonly string[]): CliCommand {
   }
   if (command === "smoke") {
     return { kind: "smoke", options: parseSmokeOptions(rest) };
+  }
+  if (command === "event-test") {
+    return { kind: "event-test", options: parseEventTestOptions(rest) };
   }
   throw new Error(`unknown command "${command}"`);
 }
@@ -60,9 +78,48 @@ function parseLaunchOptions(args: readonly string[]): LaunchOptions {
         options.timeScale = parsePositiveNumber(readValue(args, index, flag), flag);
         index += 1;
         break;
+      case "--dev":
+        options.dev = true;
+        break;
       default:
         throw new Error(`unknown option "${flag}"`);
     }
+  }
+  return options;
+}
+
+function parseEventTestOptions(args: readonly string[]): EventTestOptions {
+  const options: EventTestOptions = {
+    room: "",
+    chips: undefined,
+    policy: DEFAULT_EVENT_TEST_POLICY,
+    seed: undefined,
+  };
+  for (let index = 0; index < args.length; index += 1) {
+    const flag = args[index] ?? "";
+    switch (flag) {
+      case "--room":
+        options.room = readValue(args, index, flag);
+        index += 1;
+        break;
+      case "--chips":
+        options.chips = parseNonNegativeInteger(readValue(args, index, flag), flag);
+        index += 1;
+        break;
+      case "--policy":
+        options.policy = parsePolicy(readValue(args, index, flag));
+        index += 1;
+        break;
+      case "--seed":
+        options.seed = parseSeed(readValue(args, index, flag), flag);
+        index += 1;
+        break;
+      default:
+        throw new Error(`unknown option "${flag}"`);
+    }
+  }
+  if (options.room === "") {
+    throw new Error("event-test needs --room <id>");
   }
   return options;
 }
@@ -127,11 +184,7 @@ function parsePolicy(text: string): SmokePolicy {
 }
 
 export function parseSeed(text: string, label: string): number {
-  const value = Number(text);
-  if (text.trim() === "" || !Number.isSafeInteger(value) || value < 0) {
-    throw new Error(`${label} must be a whole number of 0 or more, got "${text}"`);
-  }
-  return value;
+  return parseNonNegativeInteger(text, label);
 }
 
 function readValue(args: readonly string[], index: number, flag: string): string {
@@ -146,6 +199,14 @@ export function parsePositiveNumber(text: string, label: string): number {
   const value = Number(text);
   if (text.trim() === "" || !Number.isFinite(value) || value <= 0) {
     throw new Error(`${label} must be a positive number, got "${text}"`);
+  }
+  return value;
+}
+
+export function parseNonNegativeInteger(text: string, label: string): number {
+  const value = Number(text);
+  if (text.trim() === "" || !Number.isSafeInteger(value) || value < 0) {
+    throw new Error(`${label} must be a whole number of 0 or more, got "${text}"`);
   }
   return value;
 }

@@ -3,6 +3,7 @@ import type { z } from "zod";
 import {
   actResultSchema,
   configureResultSchema,
+  devListRoomsResultSchema,
   helloResultSchema,
   observeResultSchema,
   responseSchema,
@@ -11,6 +12,9 @@ import {
   type ActResult,
   type ConfigureParams,
   type ConfigureResult,
+  type DevGotoRoomParams,
+  type DevListRoomsResult,
+  type DevSetChipsParams,
   type HelloResult,
   type Observation,
   type ObserveParams,
@@ -111,6 +115,31 @@ export class BridgeClient {
 
   configure(options: ConfigureParams): Promise<ConfigureResult> {
     return this.request("configure", configureResultSchema, options, this.requestTimeoutMs);
+  }
+
+  // Dev methods: only answered when the game runs with --harness-dev.
+  devGotoRoom(roomId: string, timeoutMs?: number): Promise<ActResult> {
+    const params: DevGotoRoomParams = timeoutMs === undefined ? { roomId } : { roomId, timeoutMs };
+    return this.request(
+      "dev_goto_room",
+      actResultSchema,
+      params,
+      (timeoutMs ?? DEFAULT_BRIDGE_TIMEOUT_MS) + CLIENT_TIMEOUT_MARGIN_MS,
+    );
+  }
+
+  devSetChips(chips: number, timeoutMs?: number): Promise<Observation> {
+    const params: DevSetChipsParams = timeoutMs === undefined ? { chips } : { chips, timeoutMs };
+    return this.request(
+      "dev_set_chips",
+      waitResultSchema,
+      params,
+      (timeoutMs ?? DEFAULT_BRIDGE_TIMEOUT_MS) + CLIENT_TIMEOUT_MARGIN_MS,
+    );
+  }
+
+  devListRooms(): Promise<DevListRoomsResult> {
+    return this.request("dev_list_rooms", devListRoomsResultSchema, {}, this.requestTimeoutMs);
   }
 
   async close(): Promise<void> {

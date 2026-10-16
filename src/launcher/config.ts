@@ -11,6 +11,8 @@ export interface LaunchConfig {
   timeScale: number | undefined;
   connectTimeoutMs: number;
   freshProfile: boolean;
+  // Enables the bridge's dev methods (testing only). Never set for agent runs.
+  dev: boolean;
 }
 
 export type LaunchOptions = Partial<LaunchConfig>;
@@ -29,6 +31,7 @@ export const DEFAULT_LAUNCH_CONFIG: LaunchConfig = {
   timeScale: undefined,
   connectTimeoutMs: 60_000,
   freshProfile: false,
+  dev: false,
 };
 
 const PROFILE_PATTERN = /^[A-Za-z0-9_-]+$/;

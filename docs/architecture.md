@@ -92,6 +92,14 @@ The install dir (`E:\SteamLibrary\steamapps\common\Dungeons & Degenerate Gambler
   - If nothing changes within a short grace period (default 30 frames), it returns `action_rejected`. Where the game shows an error message, `details` includes that text.
   - Otherwise it waits until the next settled decision, up to `timeoutMs` (default 60 000), and returns it with the log entries collected meanwhile.
 
+- **Dev methods (testing only).** These exist only when the game is launched with the user arg `--harness-dev`. The launcher passes it only with `--dev` on the CLI, and never for agent runs. Without that flag they return `unknown_method`. Their purpose is to reach adapters for live testing that a trivial policy would rarely reach. They are not an agent capability, and the agent loop must never enable them.
+
+  | method | params | effect |
+  |---|---|---|
+  | `dev_goto_room` | `{ roomId: string }` | Only in phase `room_choice`. It replaces the pending choice with `roomId` exactly as if that room card had been clicked: the cards are cleared and `next_room_chosen` is emitted. Then it behaves like `act`. Unknown ids return `bad_params`. It does not change the floor (`macro_controller.floor_name`), so an event that checks its floor in `_ready` can stall. Known case: ChangeDirection (`vip_area_event_change_direction`) needs the VIP area or casino floor, so it is not testable through this method. |
+  | `dev_set_chips` | `{ chips: number }` | Only when settled outside an encounter. It sets the run's chips through the game's own setter. |
+  | `dev_list_rooms` | – | `{ rooms: { id, type, floor }[] }` from `RoomList`, so the test tooling can enumerate event rooms. |
+
 ### 3.1 Observation
 
 ```ts
@@ -126,7 +134,7 @@ interface LegalAction { id: string; label: string }
 | phase | action ids |
 |---|---|
 | title | `continue` when a saved run exists (`TitleScreen.show_continue`); otherwise `new_game`. With a save, `new_game` is never offered: the game would abandon the run and record a loss without confirmation. |
-| deck_selection | `deck:<deckId>`, `difficulty:<0-4>`, `confirm_deck`, `random_deck`, `back` |
+| deck_selection | `deck:<deckId>`, `difficulty:<0-4>`, `confirm_deck`, `random_deck`, `back`. High Stakes custom starting-deck draft (`CustomStartingDeck.gd`, same phase): `draft:<i>` (index into the three offered cards; ten picks), then `confirm_draft` once the splayed deck is confirmable. |
 | encounter | `hit`, `stand`, `play_hand:<i>` (index into `encounter.player.hand`; free for foil cards, otherwise costs 1 Advantage; conditional cards need their condition), `activate_play:<i>` / `activate_opponent_play:<i>` (into `player.playPile` / `opponentSide.playPile`; a clicked effect costs 1 Advantage, always the human's; needs the effective card's `can_be_clicked`), `activate_charm:<i>` (into `player.luckyCharms`; only charms with a conditional click, e.g. Genie Lamp; no cost; needs a non-empty draw pile; opponent charms are not offered), `activate_relic:<i>` (into `run.relics`; only 001 Bargaining Chip, which costs 10 chips, and 002 Chipotle Pepper, which costs its damage in HP; Chipotle is offered at any HP, including lethal). Every encounter action needs the encounter to wait for input with no picker or preview open. The encounter is not ready while a relic effect is still in progress. |
 | encounter_choice | `choose:<i>` (index into `decision` choices), `back` if dismissable |
 | event_choice | `choose:<i>`, `back` if dismissable. The same `ChoiceController` card picker as `encounter_choice`, but opened outside an encounter as a direct child of MacroController (e.g. the Black Spot / White Elephant pickup effects). One bridge handler serves both phases. Options are read from the controller's on-tree display cards, never from `controller.choices` (off-tree). |
@@ -139,6 +147,17 @@ interface LegalAction { id: string; label: string }
 | event (EventShopStandard / SpecialOnly / Unchosen) | `buy:<i>` (index into the shop's remaining cards, offered only when the price is affordable), `leave` (shop finish button, when shown). |
 | event (EventShopRerollable) | `spin` (offered only when shown and `chips >= spin price`), `buy_all` (offered only when shown and `chips >= buy price`), `leave`. |
 | event (EventShopCardRemoval, hosted by SimpleChoiceEvent) | `event:<k>` for an unlocked removal tier that the player can pay for with a non-empty deck (tier costs read from the live node), `leave`. |
+| event (unique, Batch 2) | Each row is one handler in `bridge/handlers/events/`. Every action is offered only when the game would accept it: the gates are listed per row. Chip gates use the live cost. Strict gates (chips must exceed the cost) are marked. Leave uses the event's own skip or leave button when usable. |
+| event (EventSofaSleeper) | `grab`, `wallet`, `remove` (one card each, offered when the card is shown and its button is connected), `leave`. |
+| event (EventCollectorHeal) | `burn` (only while `skip` is still usable, since the skip button is disabled as soon as a burn or the skip starts), `skip`. |
+| event (EventCardPrinter) | `print` (choice one), `damage` (choice two). |
+| event (EventLootBox) | `open` (opens the box for its chip cost; needs chips and no rewards left), `take` (the reward card), `drink_1` / `drink_2` (the healing potions, while clickable), `forfeit` (skip the rest of the rewards), `leave`. |
+| event (EventRoulette) | `spin` (chips >= spin cost, a ready spin button, and at least one standard card in the deck), `leave`. |
+| event (EventCrownAnchor) | `select:<suit>` (chips >= the symbol cost; not already selected or won), `roll` (at least one symbol selected), `leave`. The win pickers are handled by the shared `choose:<i>` picker. |
+| event (EventTradeOffer) | `swap:<1-3>` (one column; once each, while both cards of the column are shown), `leave`. |
+| event (EventCounterfeiterFlip) | `flip` (strict: chips > current flip cost, and a card of the chosen kind exists), `leave`. |
+| event (EventCounterfeiterSticker) | `sticker` (strict: chips > current sticker cost, and an unstickered deck card exists), `leave`. |
+| event (EventRatMaze) | `setup` (opens the experiment panel), `experiment:<1-3>` (each of the three experiment cards, once, while the panel is up), `leave` (only before race preparation starts; the skip handler has no guard of its own). The race has no actions and no realtime payload, so the bridge waits on it as busy. |
 | land_card_choice | `land:<i>` (index into the choosable cards in display order; split-mode history cards that are no longer wired to the handler are not offered) |
 | run_lost / run_won | `main_menu`, `try_again` |
 
@@ -238,6 +257,7 @@ Text: all names and descriptions are English plain text. The bridge sets `Transl
   - `InteractionState.debouncing` and `NavigationController.debouncing` are false;
   - no clearable dialogue is pending (`showing_dialogue and can_clear_dialogue`). Non-clearable dialogue, like Interrogation questions, can remain on screen during a decision and is exposed in `observation.dialogue`.
   - the signature has been identical for `SETTLE_FRAMES` consecutive frames (default 3).
+  - **Dialogue clearing.** The bridge clears a clearable dialogue only after the same text has been continuously shown for `DIALOGUE_MIN_FRAMES` frames (default 10), and only while `InteractionState` and `NavigationController` are not debouncing. The counter resets whenever the text changes or nothing is showing. Dialogue is cleared no sooner than a human could, which avoids races with events that defer state changes after showing a dialogue (ChangeDirection defers NO_INTERACTION in its `_ready`).
 
   `seq` increments when a settled signature differs from the previous settled one. Live real-time values are not part of the signature.
 - **Acting:**

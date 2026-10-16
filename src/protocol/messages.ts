@@ -73,3 +73,26 @@ export const configureResultSchema = z.object({
   animationSpeed: z.number(),
 });
 export type ConfigureResult = z.infer<typeof configureResultSchema>;
+
+// Dev methods (testing only). The bridge answers them only when the game runs with --harness-dev.
+export const devGotoRoomParamsSchema = z.object({
+  roomId: z.string().min(1),
+  timeoutMs: z.number().optional(),
+});
+export type DevGotoRoomParams = z.infer<typeof devGotoRoomParamsSchema>;
+
+export const devSetChipsParamsSchema = z.object({
+  chips: z.number().int().nonnegative(),
+  timeoutMs: z.number().optional(),
+});
+export type DevSetChipsParams = z.infer<typeof devSetChipsParamsSchema>;
+
+export const devRoomSchema = z.object({
+  id: z.string(),
+  type: z.string(),
+  floor: z.number().int().nullable(),
+});
+export type DevRoom = z.infer<typeof devRoomSchema>;
+
+export const devListRoomsResultSchema = z.object({ rooms: z.array(devRoomSchema) });
+export type DevListRoomsResult = z.infer<typeof devListRoomsResultSchema>;

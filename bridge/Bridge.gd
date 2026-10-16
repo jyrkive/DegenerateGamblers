@@ -4,12 +4,14 @@ const PROTOCOL_VERSION := 1
 const BRIDGE_VERSION := "0.2.0"
 const HOST := "127.0.0.1"
 const PORT_ARG_PREFIX := "--harness-port="
+const DEV_ARG := "--harness-dev"
 const OBSERVER_FILE := "Observer.gd"
 const VIEWS_FILE := "Views.gd"
 const HANDLERS_DIR := "handlers"
 const HANDLER_FILES := [
 	"Title.gd",
 	"DeckSelection.gd",
+	"CustomStartingDeck.gd",
 	"RunEnd.gd",
 	"events/MacroChoice.gd",
 	"events/EventStartOfFloor.gd",
@@ -28,9 +30,22 @@ const HANDLER_FILES := [
 	"RoomChoice.gd",
 	"events/EventShopCardRemoval.gd",
 	"events/SimpleChoiceEvent.gd",
+	"events/EventSofaSleeper.gd",
+	"events/EventCollectorHeal.gd",
+	"events/EventCardPrinter.gd",
+	"events/EventLootBox.gd",
+	"events/EventRoulette.gd",
+	"events/EventCrownAnchor.gd",
+	"events/EventTradeOffer.gd",
+	"events/EventCounterfeiterFlip.gd",
+	"events/EventCounterfeiterSticker.gd",
+	"events/EventRatMaze.gd",
 ]
 const NEWLINE_BYTE := 10
 const SETTLE_FRAMES := 3
+# A dialogue is cleared only after it has been continuously shown this many frames, so the bridge is never faster than a
+# human. This avoids races with events that defer state changes after showing a dialogue (ChangeDirection).
+const DIALOGUE_MIN_FRAMES := 10
 const GRACE_FRAMES := 30
 const DEFAULT_TIMEOUT_MS := 60000
 const LOG_CAP := 200
@@ -51,7 +66,10 @@ var _last_phase := ""
 var _last_signature := ""
 var _candidate_signature := ""
 var _candidate_count := 0
+var _dialogue_key := ""
+var _dialogue_frames := 0
 var _settled := false
+var _dev_enabled := false
 var _settled_signature := ""
 var _settled_decision: Variant = null
 var _seq := 0
@@ -60,6 +78,7 @@ var _seq := 0
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	TranslationServer.set_locale("en")
+	_dev_enabled = _has_user_arg(DEV_ARG)
 	var port := _read_port()
 	if port <= 0:
 		push_error("HarnessBridge: no valid %s argument after '--', bridge inactive" % PORT_ARG_PREFIX)
@@ -109,6 +128,10 @@ func _read_port() -> int:
 		if arg.begins_with(PORT_ARG_PREFIX):
 			return arg.trim_prefix(PORT_ARG_PREFIX).to_int()
 	return -1
+
+
+func _has_user_arg(name: String) -> bool:
+	return name in OS.get_cmdline_user_args()
 
 
 func _load_support_scripts() -> void:
@@ -205,6 +228,8 @@ func _handle_request(request: Dictionary) -> Dictionary:
 			return await _wait(id, params)
 		"act":
 			return await _act(id, params)
+		"dev_goto_room", "dev_set_chips", "dev_list_rooms":
+			return await _dev(id, str(request["method"]), params)
 		_:
 			return _error(id, "unknown_method", "unknown method: " + str(request["method"]))
 
@@ -258,16 +283,24 @@ func _act(id: int, params: Dictionary) -> Dictionary:
 		return _error(id, "internal", "handler did not perform action: " + str(action_id))
 	var start_signature := _settled_signature
 	var start_seq := _seq
-	var changed := false
-	for _frame_index in GRACE_FRAMES:
-		await get_tree().process_frame
-		if _last_signature != start_signature:
-			changed = true
-			break
-	if not changed:
+	if not await _await_change(start_signature):
 		var after := _compute_frame()
 		var error_text: String = after["handler"].error_text(after["ctx"]) if after["handler"] != null else ""
 		return _error(id, "action_rejected", "action had no effect: " + str(action_id), {"errorText": error_text})
+	return await _settle_after_action(id, start_seq, timeout_ms)
+
+
+# Waits up to GRACE_FRAMES for the observation signature to differ from start_signature.
+func _await_change(start_signature: String) -> bool:
+	for _frame_index in GRACE_FRAMES:
+		await get_tree().process_frame
+		if _last_signature != start_signature:
+			return true
+	return false
+
+
+# Waits for a new settled decision after start_seq, as `act` does.
+func _settle_after_action(id: int, start_seq: int, timeout_ms: int) -> Dictionary:
 	var deadline := Time.get_ticks_msec() + timeout_ms
 	while Time.get_ticks_msec() < deadline:
 		var current := _compute_frame()
@@ -278,6 +311,86 @@ func _act(id: int, params: Dictionary) -> Dictionary:
 			})
 		await get_tree().process_frame
 	return _timeout_error(id, timeout_ms)
+
+
+# Dev methods exist only with the --harness-dev user arg (docs/architecture.md section 3). Testing only.
+func _dev(id: int, method: String, params: Dictionary) -> Dictionary:
+	if not _dev_enabled:
+		return _error(id, "unknown_method", "unknown method: " + method)
+	match method:
+		"dev_list_rooms":
+			return _dev_list_rooms(id)
+		"dev_goto_room":
+			return await _dev_goto_room(id, params)
+		_:
+			return await _dev_set_chips(id, params)
+
+
+func _dev_list_rooms(id: int) -> Dictionary:
+	var room_ids: Array = RoomList.ROOM_DICTIONARY.keys()
+	room_ids.sort()
+	var rooms: Array[Dictionary] = []
+	for room_id in room_ids:
+		var room: Dictionary = RoomList.ROOM_DICTIONARY[room_id]
+		rooms.append({
+			"id": str(room_id),
+			"type": str(room.get("type", "")),
+			"floor": room.get("floor", null),
+		})
+	return _ok(id, {"rooms": rooms})
+
+
+# Replays the game's own room pick: clear the choice nodes, then emit next_room_chosen as a click would.
+func _dev_goto_room(id: int, params: Dictionary) -> Dictionary:
+	var room_id: Variant = params.get("roomId", null)
+	if typeof(room_id) != TYPE_STRING or str(room_id).is_empty():
+		return _error(id, "bad_params", "roomId must be a non-empty string")
+	if not RoomList.ROOM_DICTIONARY.has(room_id):
+		return _error(id, "bad_params", "unknown room: " + str(room_id))
+	var timeout_ms := _read_timeout(params)
+	if timeout_ms < 0:
+		return _error(id, "bad_params", "timeoutMs must be a positive number")
+	var before := _compute_frame()
+	if not _is_settled(before):
+		return _error(id, "illegal_action", "decision is not settled", _observation(before))
+	if before["phase"] != "room_choice" or before["ctx"]["macro"] == null:
+		return _error(id, "illegal_action", "dev_goto_room needs phase room_choice, got " + str(before["phase"]), _observation(before))
+	# The room screen is the MacroController child RoomChoiceUI; the "choice_ui" property is the reward screen.
+	var choice_ui: Variant = before["ctx"]["macro"].get_node_or_null("RoomChoiceUI")
+	if not is_instance_valid(choice_ui):
+		return _error(id, "illegal_action", "room choice screen is not available", _observation(before))
+	var start_signature := _settled_signature
+	var start_seq := _seq
+	choice_ui.clear_room_choice_nodes()
+	choice_ui.next_room_chosen.emit(str(room_id), true)
+	if not await _await_change(start_signature):
+		return _error(id, "action_rejected", "room pick had no effect: " + str(room_id))
+	return await _settle_after_action(id, start_seq, timeout_ms)
+
+
+# Sets the run's chips through MacroController's own setter, which also updates the chip display.
+func _dev_set_chips(id: int, params: Dictionary) -> Dictionary:
+	var raw: Variant = params.get("chips", null)
+	if not _is_non_negative_int(raw):
+		return _error(id, "bad_params", "chips must be a non-negative integer")
+	var before := _compute_frame()
+	if not _is_settled(before):
+		return _error(id, "illegal_action", "decision is not settled", _observation(before))
+	if before["phase"] == PHASE_ENCOUNTER or before["phase"] == PHASE_ENCOUNTER_CHOICE:
+		return _error(id, "illegal_action", "dev_set_chips is not allowed inside an encounter", _observation(before))
+	var macro: Variant = before["ctx"]["macro"]
+	if macro == null:
+		return _error(id, "illegal_action", "no run in progress", _observation(before))
+	macro._set_player_chips_with_feedback(int(raw))
+	return await _wait(id, params)
+
+
+func _is_non_negative_int(value: Variant) -> bool:
+	if typeof(value) == TYPE_INT:
+		return value >= 0
+	if typeof(value) == TYPE_FLOAT:
+		return is_finite(value) and value >= 0.0 and value == floorf(value)
+	return false
 
 
 func _configure(id: int, params: Dictionary) -> Dictionary:
@@ -410,13 +523,24 @@ func _update_phase_log(phase: String) -> void:
 func _clear_pending_dialogue(ctx: Dictionary) -> bool:
 	var manager: Variant = _views.valid_object(ctx["macro"], "dialogue_manager")
 	if manager == null or not bool(manager.get("showing_dialogue")) or not bool(manager.get("can_clear_dialogue")):
+		_dialogue_key = ""
+		_dialogue_frames = 0
 		return false
 	var label := manager.get("dialogue_label") as Label
 	var text := ""
 	if is_instance_valid(label):
 		text = str(_views.plain_text(label.text))
-	_append_log({"kind": "dialogue", "text": text})
+	var key := "%s|%s" % [text, str(bool(manager.get("showing_dialogue")))]
+	if key != _dialogue_key:
+		_dialogue_key = key
+		_dialogue_frames = 0
+	_dialogue_frames += 1
+	if _dialogue_frames < DIALOGUE_MIN_FRAMES or not _globals_ready():
+		return false
+	_append_log({"kind": "dialogue", "text": text, "frames": _dialogue_frames})
 	manager.clear_dialogue_text()
+	_dialogue_key = ""
+	_dialogue_frames = 0
 	return true
 
 

@@ -259,3 +259,89 @@ describe("choosePolicyAction with the random policy", () => {
     expect(new Set(choose(7)).size).toBeGreaterThan(1);
   });
 });
+
+describe("choosePolicyAction with the explore policy", () => {
+  const actions = ["hit", "stand", "play_hand:0", "activate_relic:1"];
+  const encounterObs = observation(makeDecision("encounter", actions), encounter(12));
+
+  it("takes the action kind used least so far, whatever the draw", () => {
+    const counts = new Map([
+      ["hit", 3],
+      ["stand", 1],
+      ["activate_relic", 2],
+    ]);
+    expect(choosePolicyAction(encounterObs, { explore: { counts, random: () => 0.99 } })).toEqual({
+      kind: "act",
+      actionId: "play_hand:0",
+    });
+  });
+
+  it("breaks ties between least-used kinds with the draw", () => {
+    const counts = new Map<string, number>();
+    expect(choosePolicyAction(encounterObs, { explore: { counts, random: () => 0 } })).toEqual({
+      kind: "act",
+      actionId: "hit",
+    });
+    expect(choosePolicyAction(encounterObs, { explore: { counts, random: () => 0.6 } })).toEqual({
+      kind: "act",
+      actionId: "play_hand:0",
+    });
+  });
+
+  it("counts every id with the same kind together", () => {
+    const obs = observation(makeDecision("event", ["pick:0", "pick:1", "hit"]));
+    const counts = new Map([["hit", 1]]);
+    expect(choosePolicyAction(obs, { explore: { counts, random: () => 0.9 } })).toEqual({
+      kind: "act",
+      actionId: "pick:1",
+    });
+  });
+
+  it("never picks main_menu or try_again even when they are the least used", () => {
+    const obs = observation(makeDecision("title", ["main_menu", "try_again", "hit"]));
+    const counts = new Map([["hit", 5]]);
+    expect(choosePolicyAction(obs, { explore: { counts, random: () => 0.99 } })).toEqual({
+      kind: "act",
+      actionId: "hit",
+    });
+  });
+
+  it("stops when only leaving the game is offered", () => {
+    const obs = observation(makeDecision("title", ["main_menu", "try_again"]));
+    expect(choosePolicyAction(obs, { explore: { counts: new Map(), random: () => 0 } })).toMatchObject({
+      kind: "stop",
+      reason: "no_action",
+    });
+  });
+
+  it("spreads the uses evenly over a long run", () => {
+    const counts = new Map<string, number>();
+    const random = mulberry32(3);
+    for (let step = 0; step < 40; step += 1) {
+      const choice = choosePolicyAction(encounterObs, { explore: { counts, random } });
+      if (choice.kind !== "act") {
+        throw new Error(`expected an action at step ${String(step)}`);
+      }
+      const kind = choice.actionId.split(":")[0] ?? choice.actionId;
+      counts.set(kind, (counts.get(kind) ?? 0) + 1);
+    }
+    expect([...counts.values()].sort((a, b) => a - b)).toEqual([10, 10, 10, 10]);
+  });
+
+  it("makes the same choices for the same seeded draws", () => {
+    const choose = (seed: number): string[] => {
+      const counts = new Map<string, number>();
+      const random = mulberry32(seed);
+      return Array.from({ length: 30 }, () => {
+        const choice = choosePolicyAction(encounterObs, { explore: { counts, random } });
+        if (choice.kind !== "act") {
+          return choice.reason;
+        }
+        const kind = choice.actionId.split(":")[0] ?? choice.actionId;
+        counts.set(kind, (counts.get(kind) ?? 0) + 1);
+        return choice.actionId;
+      });
+    };
+    expect(choose(11)).toEqual(choose(11));
+  });
+});

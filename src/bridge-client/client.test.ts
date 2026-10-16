@@ -236,3 +236,56 @@ describe("BridgeClient", () => {
     await expect(BridgeClient.connect(bridge.port)).rejects.toBeInstanceOf(BridgeConnectionError);
   });
 });
+
+describe("BridgeClient dev methods", () => {
+  it("sends dev_goto_room with the room id and returns the act result", async () => {
+    const bridge = await startFakeBridge((socket, request) => {
+      socket.write(encodeResponse(request.id, { observation: OBSERVATION, log: [] }));
+    });
+    const client = await BridgeClient.connect(bridge.port);
+    try {
+      expect(await client.devGotoRoom("event_sofa_sleeper", 500)).toEqual({ observation: OBSERVATION, log: [] });
+      expect(bridge.requests).toEqual([
+        { id: 1, method: "dev_goto_room", params: { roomId: "event_sofa_sleeper", timeoutMs: 500 } },
+      ]);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("sends dev_set_chips and returns the settled observation", async () => {
+    const bridge = await startFakeBridge((socket, request) => {
+      socket.write(encodeResponse(request.id, OBSERVATION));
+    });
+    const client = await BridgeClient.connect(bridge.port);
+    try {
+      expect(await client.devSetChips(500)).toEqual(OBSERVATION);
+      expect(bridge.requests).toEqual([{ id: 1, method: "dev_set_chips", params: { chips: 500 } }]);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("parses dev_list_rooms and rejects a room with a malformed floor", async () => {
+    const rooms = [{ id: "event_card_printer", type: "unique_event", floor: null }];
+    const bridge = await startFakeBridge((socket, request) => {
+      socket.write(encodeResponse(request.id, { rooms }));
+    });
+    const client = await BridgeClient.connect(bridge.port);
+    try {
+      expect(await client.devListRooms()).toEqual({ rooms });
+      expect(bridge.requests).toEqual([{ id: 1, method: "dev_list_rooms", params: {} }]);
+    } finally {
+      await client.close();
+    }
+    const badBridge = await startFakeBridge((socket, request) => {
+      socket.write(encodeResponse(request.id, { rooms: [{ id: "x", type: "y", floor: 1.5 }] }));
+    });
+    const badClient = await BridgeClient.connect(badBridge.port);
+    try {
+      await expect(badClient.devListRooms()).rejects.toBeInstanceOf(BridgeProtocolError);
+    } finally {
+      await badClient.close();
+    }
+  });
+});

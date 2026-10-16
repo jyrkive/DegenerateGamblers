@@ -99,3 +99,36 @@ describe("parseCliArgs", () => {
     expect(() => parseCliArgs(["smoke", "--max-decisions"])).toThrow(/needs a value/);
   });
 });
+
+describe("parseCliArgs for dev launches and event tests", () => {
+  it("turns on the dev methods only for launch --dev", () => {
+    expect(parseCliArgs(["launch", "--dev"])).toEqual({ kind: "launch", options: { dev: true } });
+    expect(() => parseCliArgs(["smoke", "--dev"])).toThrow(/unknown option "--dev"/);
+  });
+
+  it("accepts the explore policy for smoke", () => {
+    expect(parseCliArgs(["smoke", "--policy", "explore"])).toMatchObject({ options: { policy: "explore" } });
+  });
+
+  it("parses event-test with its defaults", () => {
+    expect(parseCliArgs(["event-test", "--room", "event_sofa_sleeper"])).toEqual({
+      kind: "event-test",
+      options: { room: "event_sofa_sleeper", chips: undefined, policy: "explore", seed: undefined },
+    });
+  });
+
+  it("parses every event-test flag", () => {
+    expect(
+      parseCliArgs(["event-test", "--room", "event_card_printer", "--chips", "500", "--policy", "first", "--seed", "9"]),
+    ).toEqual({
+      kind: "event-test",
+      options: { room: "event_card_printer", chips: 500, policy: "first", seed: 9 },
+    });
+  });
+
+  it("rejects an event test without a room, a negative chip count and an unknown flag", () => {
+    expect(() => parseCliArgs(["event-test"])).toThrow(/needs --room/);
+    expect(() => parseCliArgs(["event-test", "--room", "x", "--chips", "-5"])).toThrow(/whole number of 0 or more/);
+    expect(() => parseCliArgs(["event-test", "--room", "x", "--dev"])).toThrow(/unknown option "--dev"/);
+  });
+});

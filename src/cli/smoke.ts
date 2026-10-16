@@ -2,18 +2,32 @@ import { appendFile, mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { BridgeError, type BridgeClient } from "../bridge-client/index.js";
 import { DEFAULT_LAUNCH_CONFIG, launchGame, type GameLaunch } from "../launcher/index.js";
-import { observationSchema, type Observation } from "../protocol/index.js";
-import type { SmokeOptions } from "./args.js";
+import { observationSchema, type ActResult, type Observation } from "../protocol/index.js";
+import {
+  DEFAULT_EVENT_TEST_ANIMATION_SPEED,
+  DEFAULT_EVENT_TEST_PROFILE,
+  DEFAULT_EVENT_TEST_TIME_SCALE,
+  EVENT_TEST_MAX_DECISIONS,
+  type EventTestOptions,
+  type SmokeOptions,
+} from "./args.js";
 import { mulberry32 } from "./prng.js";
-import { choosePolicyAction, nextActedInEvent } from "./smoke-policy.js";
+import {
+  actionKind,
+  choosePolicyAction,
+  nextActedInEvent,
+  type PolicyContext,
+} from "./smoke-policy.js";
 
 const ENCOUNTER_PHASE = "encounter";
+const ROOM_CHOICE_PHASE = "room_choice";
 const MAX_ACTION_REJECTIONS = 2;
 const MAX_UNSETTLED_RETRIES = 3;
 
 type StopKind =
   | "max_decisions"
   | "run_end"
+  | "room_choice"
   | "unknown_phase"
   | "no_decision"
   | "no_action"
@@ -33,8 +47,8 @@ type ActOutcome =
   | { readonly kind: "unsettled" }
   | { readonly kind: "stop"; readonly result: StopResult };
 
-// Holds the state of one smoke run: the bridge connection, the JSONL record
-// and the counters that the stop summary and per-encounter timings read.
+// Holds the state of one run: the bridge connection, the JSONL record and the counters that the stop summary,
+// the explore policy and the per-encounter timings read.
 class SmokeRun {
   readonly phasesSeen = new Set<string>();
   // Accepted actions counted by their kind (the id before the first colon).
@@ -48,7 +62,7 @@ class SmokeRun {
     readonly client: BridgeClient,
     readonly options: SmokeOptions,
     readonly recordPath: string,
-    // Draws for the random policy; undefined for the first policy.
+    // Draws for the random and explore policies; undefined for the first policy.
     readonly random: (() => number) | undefined,
   ) {}
 
@@ -94,13 +108,41 @@ class SmokeRun {
 // Plays the game with the smoke policy and returns the process exit code:
 // 0 for a run end or the decision limit, 1 for any other stop.
 export async function runSmoke(options: SmokeOptions): Promise<number> {
-  const recordPath = await createRecordPath();
+  return withRun("smoke", options, false, (run) => playLoop(run, () => undefined));
+}
+
+// Starts a fresh run with the dev methods, plays to the first room choice, sends the run to the event's room and
+// plays the event until the next room choice, a run end or a stall. Exit code 0 only when the run reaches a room
+// choice or ends, 1 for any other stop.
+export async function runEventTest(options: EventTestOptions): Promise<number> {
+  const smoke: SmokeOptions = {
+    profile: DEFAULT_EVENT_TEST_PROFILE,
+    fresh: true,
+    maxDecisions: EVENT_TEST_MAX_DECISIONS,
+    timeScale: DEFAULT_EVENT_TEST_TIME_SCALE,
+    animationSpeed: DEFAULT_EVENT_TEST_ANIMATION_SPEED,
+    headless: false,
+    policy: options.policy,
+    seed: options.seed,
+  };
+  return withRun("event-test", smoke, true, (run) => playEvent(run, options));
+}
+
+// Launches the game, runs the play function on the connection and prints the stop summary. The dev flag is set
+// only for event tests, so smoke runs never enable the dev methods.
+async function withRun(
+  label: string,
+  options: SmokeOptions,
+  dev: boolean,
+  play: (run: SmokeRun) => Promise<StopResult>,
+): Promise<number> {
+  const recordPath = await createRecordPath(label);
   console.log(
-    `smoke: profile ${options.profile}${options.fresh ? " (fresh)" : ""}, time scale ${String(options.timeScale)}, ` +
+    `${label}: profile ${options.profile}${options.fresh ? " (fresh)" : ""}, time scale ${String(options.timeScale)}, ` +
       `animation speed ${String(options.animationSpeed)}, max decisions ${String(options.maxDecisions)}`,
   );
   console.log(`record: ${recordPath}`);
-  const seed = options.policy === "random" ? (options.seed ?? randomSeed()) : undefined;
+  const seed = options.policy === "first" ? undefined : (options.seed ?? randomSeed());
   console.log(`policy: ${options.policy}${seed === undefined ? "" : `, seed ${String(seed)}`}`);
 
   const game: GameLaunch = await launchGame({
@@ -109,13 +151,14 @@ export async function runSmoke(options: SmokeOptions): Promise<number> {
     headless: options.headless,
     windowed: !options.headless,
     timeScale: options.timeScale,
+    dev,
   });
   try {
     console.log(`game process ${String(game.child.pid)} started, log: ${game.logPath}`);
     await game.client.configure({ timeScale: options.timeScale, animationSpeed: options.animationSpeed });
     const run = new SmokeRun(game.client, options, recordPath, seed === undefined ? undefined : mulberry32(seed));
     await run.record({ kind: "hello", hello: game.hello });
-    const outcome = await playLoop(run).catch((error: unknown): StopResult => {
+    const outcome = await play(run).catch((error: unknown): StopResult => {
       const message = describeError(error);
       console.error(message);
       return { stop: "error", exitCode: 1, message };
@@ -128,7 +171,11 @@ export async function runSmoke(options: SmokeOptions): Promise<number> {
   }
 }
 
-async function playLoop(run: SmokeRun): Promise<StopResult> {
+// Plays until stopAt returns a stop for the observation about to be decided, or until the game stops the policy.
+async function playLoop(
+  run: SmokeRun,
+  stopAt: (next: Observation) => StopResult | undefined,
+): Promise<StopResult> {
   let observation = await run.client.wait();
   // Whether the previous action was taken in an event decision, so the policy knows it is still in that event visit.
   let actedInEvent = false;
@@ -139,7 +186,11 @@ async function playLoop(run: SmokeRun): Promise<StopResult> {
     if (run.decisions >= run.options.maxDecisions) {
       return { stop: "max_decisions", exitCode: 0, message: `reached ${String(run.options.maxDecisions)} decisions` };
     }
-    const choice = choosePolicyAction(observation, { actedInEvent, random: run.random });
+    const reached = stopAt(observation);
+    if (reached !== undefined) {
+      return reached;
+    }
+    const choice = choosePolicyAction(observation, policyContext(run, actedInEvent));
     if (choice.kind === "stop") {
       return stopFor(run, observation, choice.reason, choice.message);
     }
@@ -164,6 +215,51 @@ async function playLoop(run: SmokeRun): Promise<StopResult> {
     actedInEvent = nextActedInEvent(actedInEvent, observation.decision?.phase);
     observation = outcome.observation;
   }
+}
+
+async function playEvent(run: SmokeRun, options: EventTestOptions): Promise<StopResult> {
+  const atRoomChoice = (observation: Observation): StopResult | undefined =>
+    observation.phase === ROOM_CHOICE_PHASE
+      ? { stop: "room_choice", exitCode: 0, message: "reached a room choice" }
+      : undefined;
+  const first = await playLoop(run, atRoomChoice);
+  if (first.stop !== "room_choice") {
+    return first.stop === "run_end"
+      ? { stop: "run_end", exitCode: 1, message: `run ended before the first room choice: ${first.message}` }
+      : first;
+  }
+
+  if (options.chips !== undefined) {
+    await run.client.devSetChips(options.chips);
+    await run.record({ kind: "dev_set_chips", chips: options.chips });
+    console.log(`chips set to ${String(options.chips)}`);
+  }
+  let entered: ActResult;
+  try {
+    entered = await run.client.devGotoRoom(options.room);
+  } catch (error: unknown) {
+    if (!(error instanceof BridgeError) || error.code !== "timeout") {
+      throw error;
+    }
+    return timeoutStop(run, `dev_goto_room ${options.room}`, error.details);
+  }
+  await run.record({ kind: "dev_goto_room", roomId: options.room, log: entered.log });
+  console.log(`entered room ${options.room}`);
+
+  const before = new Map(run.actionCounts);
+  const outcome = await playLoop(run, atRoomChoice);
+  const eventCounts = countsSince(run.actionCounts, before);
+  await run.record({ kind: "event", roomId: options.room, stop: outcome.stop, actions: countsObject(eventCounts) });
+  console.log(`event ${options.room} actions: ${formatCounts(eventCounts) || "none"}`);
+  return outcome;
+}
+
+// The explore policy reads the counts of the whole run; the random draws are the run's seeded generator.
+function policyContext(run: SmokeRun, actedInEvent: boolean): PolicyContext {
+  if (run.options.policy === "explore" && run.random !== undefined) {
+    return { actedInEvent, explore: { counts: run.actionCounts, random: run.random } };
+  }
+  return { actedInEvent, random: run.random };
 }
 
 async function stopFor(
@@ -257,9 +353,8 @@ async function finish(run: SmokeRun, outcome: StopResult): Promise<void> {
     `summary: decisions ${String(run.decisions)}, encounters ${String(run.encounters)}, ` +
       `phases seen: ${[...run.phasesSeen].join(", ")}`,
   );
-  const actions = Object.fromEntries([...run.actionCounts].sort(byCountThenName));
   const rejected = run.rejections;
-  await run.record({ kind: "coverage", actions, rejected });
+  await run.record({ kind: "coverage", actions: countsObject(run.actionCounts), rejected });
   console.log(`action coverage: ${formatCounts(run.actionCounts) || "none"}`);
   console.log(`rejected actions: ${String(rejected.length)}`);
   for (const entry of rejected) {
@@ -267,8 +362,19 @@ async function finish(run: SmokeRun, outcome: StopResult): Promise<void> {
   }
 }
 
-function actionKind(actionId: string): string {
-  return actionId.split(":")[0] ?? actionId;
+function countsSince(now: ReadonlyMap<string, number>, before: ReadonlyMap<string, number>): Map<string, number> {
+  const delta = new Map<string, number>();
+  for (const [kind, count] of now) {
+    const added = count - (before.get(kind) ?? 0);
+    if (added > 0) {
+      delta.set(kind, added);
+    }
+  }
+  return delta;
+}
+
+function countsObject(counts: ReadonlyMap<string, number>): Record<string, number> {
+  return Object.fromEntries([...counts].sort(byCountThenName));
 }
 
 function formatCounts(counts: ReadonlyMap<string, number>): string {
@@ -283,11 +389,11 @@ function randomSeed(): number {
   return Math.floor(Math.random() * 2 ** 32);
 }
 
-async function createRecordPath(): Promise<string> {
+async function createRecordPath(label: string): Promise<string> {
   const dir = join(DEFAULT_LAUNCH_CONFIG.outputDir, "runs");
   await mkdir(dir, { recursive: true });
   const stamp = new Date().toISOString().replace(/:/g, "-");
-  return join(dir, `smoke-${stamp}.jsonl`);
+  return join(dir, `${label}-${stamp}.jsonl`);
 }
 
 function errorTextOf(details: unknown): string | undefined {

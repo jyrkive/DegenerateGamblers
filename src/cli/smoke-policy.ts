@@ -24,11 +24,24 @@ export type PolicyChoice =
   | { kind: "act"; actionId: string }
   | { kind: "stop"; reason: StopReason; message: string };
 
+// The explore policy's view of the run: how often each action kind was accepted so far, and a seeded draw in [0, 1).
+export interface ExploreContext {
+  readonly counts: ReadonlyMap<string, number>;
+  readonly random: () => number;
+}
+
 // actedInEvent: the policy already acted in the current event visit (the previous action was taken in an event decision).
 // random: present only for the random policy; a draw in [0, 1) from the run's seeded generator.
+// explore: present only for the explore policy; takes precedence over random.
 export interface PolicyContext {
   actedInEvent?: boolean;
   random?: (() => number) | undefined;
+  explore?: ExploreContext | undefined;
+}
+
+// The kind of an action is the text before its first colon, so "pick:2" and "pick:0" share the kind "pick".
+export function actionKind(actionId: string): string {
+  return actionId.split(":")[0] ?? actionId;
 }
 
 // An event visit lasts through the event's own card pickers (event_choice) and ends at any other phase.
@@ -49,6 +62,9 @@ export function choosePolicyAction(observation: Observation, context: PolicyCont
   }
   if (decision.phase === "run_lost" || decision.phase === "run_won") {
     return { kind: "stop", reason: "run_end", message: `run ended (${decision.phase})` };
+  }
+  if (context.explore !== undefined) {
+    return chooseExploreAction(decision.actions, context.explore);
   }
   if (context.random !== undefined) {
     return chooseRandomAction(decision.actions, context.random);
@@ -89,6 +105,23 @@ function chooseRandomAction(actions: readonly LegalAction[], random: () => numbe
   const actionId = candidates[Math.min(candidates.length - 1, Math.floor(random() * candidates.length))];
   if (actionId === undefined) {
     return { kind: "stop", reason: "no_action", message: "random draw picked no action" };
+  }
+  return act(actionId);
+}
+
+// Prefers the action kinds used least so far in the run, so that a long run reaches the screens that are
+// rarely offered. Ties are broken by the seeded draw. Like the random policy, it never leaves the game.
+function chooseExploreAction(actions: readonly LegalAction[], explore: ExploreContext): PolicyChoice {
+  const candidates = actions.map((action) => action.id).filter((id) => !NEVER_RANDOM.has(id));
+  if (candidates.length === 0) {
+    return { kind: "stop", reason: "no_action", message: "no action other than leaving the game is offered" };
+  }
+  const usesOf = (id: string): number => explore.counts.get(actionKind(id)) ?? 0;
+  const fewest = Math.min(...candidates.map(usesOf));
+  const leastUsed = candidates.filter((id) => usesOf(id) === fewest);
+  const actionId = leastUsed[Math.min(leastUsed.length - 1, Math.floor(explore.random() * leastUsed.length))];
+  if (actionId === undefined) {
+    return { kind: "stop", reason: "no_action", message: "explore draw picked no action" };
   }
   return act(actionId);
 }
