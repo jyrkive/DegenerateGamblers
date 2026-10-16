@@ -1,0 +1,101 @@
+extends RefCounted
+
+const EVENT_NAME := "EventShopStandard"
+const CARD_ARRAY := "card_array"
+const CARD_CLICK_METHOD := "_on_Card_clicked"
+const LEAVE_METHOD := "_on_SkipEventButton_button_pressed"
+const BUY_PREFIX := "buy:"
+const LEAVE_ACTION := "leave"
+
+
+func matches(ctx: Dictionary) -> bool:
+	return _event(ctx) != null
+
+
+func phase(_ctx: Dictionary) -> String:
+	return "event"
+
+
+func is_ready(_ctx: Dictionary) -> bool:
+	return InteractionState.current_state == InteractionState.States.PLAYING
+
+
+func decision(ctx: Dictionary) -> Dictionary:
+	var views = ctx["views"]
+	var event = _event(ctx)
+	var actions: Array[Dictionary] = []
+	var options: Array[Dictionary] = []
+	var price := int(event.get("shop_card_price"))
+	var cards: Array = event.get(CARD_ARRAY)
+	for index in cards.size():
+		var card = cards[index]
+		if not is_instance_valid(card):
+			continue
+		options.append(views.card_view(card, false))
+		if _can_buy(ctx, index):
+			actions.append({"id": BUY_PREFIX + str(index), "label": "Buy %s for %d chips" % [card.get_card_name(), price]})
+	if views.is_usable_button(event.get("shop_finished_button")):
+		actions.append({"id": LEAVE_ACTION, "label": "Leave the shop"})
+	return {"prompt": "Buy a card or leave.", "actions": actions, "options": options}
+
+
+func perform(ctx: Dictionary, action_id: String) -> bool:
+	var event = _event(ctx)
+	if event == null:
+		return false
+	if action_id == LEAVE_ACTION and ctx["views"].is_usable_button(event.get("shop_finished_button")):
+		event.call(LEAVE_METHOD)
+		return true
+	if not action_id.begins_with(BUY_PREFIX):
+		return false
+	var index := action_id.trim_prefix(BUY_PREFIX).to_int()
+	if not _can_buy(ctx, index):
+		return false
+	event.get(CARD_ARRAY)[index].card_clicked.emit()
+	return true
+
+
+func fingerprint(ctx: Dictionary) -> String:
+	var event = _event(ctx)
+	var macro = ctx["macro"]
+	if event == null or macro == null:
+		return ""
+	return "chips=%d,price=%d,left=%d,ist=%d" % [
+		int(macro.get_player_chips()),
+		int(event.get("shop_card_price")),
+		(event.get(CARD_ARRAY) as Array).size(),
+		int(InteractionState.current_state),
+	]
+
+
+func realtime(_ctx: Dictionary) -> Variant:
+	return null
+
+
+func error_text(_ctx: Dictionary) -> String:
+	return ""
+
+
+# A card is buyable when the game's click handler is connected and the player can pay the price.
+func _can_buy(ctx: Dictionary, index: int) -> bool:
+	var event = _event(ctx)
+	var macro = ctx["macro"]
+	if event == null or macro == null:
+		return false
+	var cards: Array = event.get(CARD_ARRAY)
+	if index < 0 or index >= cards.size():
+		return false
+	var card = cards[index]
+	var views = ctx["views"]
+	if not is_instance_valid(card) or not views.is_shown(card) or card.is_queued_for_deletion():
+		return false
+	if not views.is_connected_to(card, "card_clicked", event, CARD_CLICK_METHOD):
+		return false
+	return int(macro.get_player_chips()) >= int(event.get("shop_card_price"))
+
+
+func _event(ctx: Dictionary) -> Variant:
+	var macro = ctx["macro"]
+	if macro == null:
+		return null
+	return ctx["observer"].find_child_scene(macro, EVENT_NAME)

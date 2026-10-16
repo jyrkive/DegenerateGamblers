@@ -30,7 +30,9 @@ func decision(ctx: Dictionary) -> Dictionary:
 			options.append({"hidden": true})
 			actions.append({"id": ROOM_PREFIX + str(index), "label": "Go to unknown room %d" % (index + 1)})
 			continue
-		var room: Dictionary = views.room_view(_room_id(ctx, choices[index]))
+		var card = choices[index]
+		var room: Dictionary = views.room_view(_room_id(ctx, card))
+		room["name"] = _visible_name(ctx, card, str(room["name"]))
 		options.append(room)
 		actions.append({"id": ROOM_PREFIX + str(index), "label": "Go to " + str(room["name"])})
 	return {"prompt": "Choose the next room.", "actions": actions, "options": options}
@@ -82,6 +84,22 @@ func _choices(ctx: Dictionary) -> Array:
 		if views.is_connected_to(child, "card_clicked", ui, CLICK_METHOD) and views.is_shown(child):
 			choices.append(child)
 	return choices
+
+
+# The name a human reads on the card: the opponent name for encounter rooms, or the child label
+# that create_event_text_and_add_as_child adds for event rooms. Falls back to the room name.
+func _visible_name(ctx: Dictionary, card: Variant, fallback: String) -> String:
+	var views = ctx["views"]
+	var label = views.valid_object(card, "name_label")
+	if label == null:
+		for child in card.get_children():
+			if child is Label:
+				label = child
+				break
+	if label == null:
+		return fallback
+	var text: String = views.localised_label(label)
+	return text if not text.is_empty() else fallback
 
 
 func _room_id(ctx: Dictionary, card: Variant) -> String:

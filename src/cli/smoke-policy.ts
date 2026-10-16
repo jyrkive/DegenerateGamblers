@@ -8,6 +8,12 @@ const STAND_ACTION = "stand";
 const SKIP_PREFIX = "skip";
 const CHOOSE_FIRST_ACTION = "choose:0";
 const ROOM_FIRST_ACTION = "room:0";
+const LAND_FIRST_ACTION = "land:0";
+const RELIC_FIRST_ACTION = "relic:0";
+const FLIP_PREFIX = "flip:";
+const SIMPLE_CHOICE_PREFIX = "event:";
+const PICK_FIRST_ACTION = "pick:0";
+const LEAVE_ACTION = "leave";
 const NEVER_CHOOSE = new Set(["back", "main_menu"]);
 
 export type StopReason = "no_decision" | "run_end" | "no_action";
@@ -16,7 +22,23 @@ export type PolicyChoice =
   | { kind: "act"; actionId: string }
   | { kind: "stop"; reason: StopReason; message: string };
 
-export function choosePolicyAction(observation: Observation): PolicyChoice {
+// actedInEvent: the policy already acted in the current event visit (the previous action was taken in an event decision).
+export interface PolicyContext {
+  actedInEvent?: boolean;
+}
+
+// An event visit lasts through the event's own card pickers (event_choice) and ends at any other phase.
+export function nextActedInEvent(actedInEvent: boolean, actedPhase: string | undefined): boolean {
+  if (actedPhase === "event") {
+    return true;
+  }
+  if (actedPhase === "event_choice") {
+    return actedInEvent;
+  }
+  return false;
+}
+
+export function choosePolicyAction(observation: Observation, context: PolicyContext = {}): PolicyChoice {
   const decision = observation.decision;
   if (decision === null) {
     return { kind: "stop", reason: "no_decision", message: `no decision offered in phase ${observation.phase}` };
@@ -33,6 +55,12 @@ export function choosePolicyAction(observation: Observation): PolicyChoice {
   }
   if (decision.phase === "room_choice") {
     return chooseFirstOf(ROOM_FIRST_ACTION, ids);
+  }
+  if (decision.phase === "land_card_choice") {
+    return chooseFirstOf(LAND_FIRST_ACTION, ids);
+  }
+  if (decision.phase === "event") {
+    return chooseEventAction(ids, context.actedInEvent === true);
   }
   if (ids.includes(CONFIRM_ACTION)) {
     return act(CONFIRM_ACTION);
@@ -54,6 +82,37 @@ function chooseEncounterAction(observation: Observation, ids: readonly string[])
     return act(STAND_ACTION);
   }
   return { kind: "stop", reason: "no_action", message: "no hit or stand action offered in the encounter" };
+}
+
+// Unique-UI events: take the first relic, flip the first face-down tarot then pick the first,
+// and leave shops rather than spend chips. Simple-choice events take a choice first; once the policy has acted in
+// this event visit, it leaves if leave is offered (repeatable counterfeiter events re-present their choices after
+// every pick). Other events fall through to the first choosable.
+function chooseEventAction(ids: readonly string[], actedInEvent: boolean): PolicyChoice {
+  if (actedInEvent && ids.includes(LEAVE_ACTION)) {
+    return act(LEAVE_ACTION);
+  }
+  if (ids.includes(RELIC_FIRST_ACTION)) {
+    return act(RELIC_FIRST_ACTION);
+  }
+  const simpleChoice = ids.find((id) => id.startsWith(SIMPLE_CHOICE_PREFIX));
+  if (simpleChoice !== undefined) {
+    return act(simpleChoice);
+  }
+  for (const preferred of [LEAVE_ACTION, PICK_FIRST_ACTION]) {
+    if (ids.includes(preferred)) {
+      return act(preferred);
+    }
+  }
+  const flip = ids.find((id) => id.startsWith(FLIP_PREFIX));
+  if (flip !== undefined) {
+    return act(flip);
+  }
+  const actionId = ids.find(isChoosable);
+  if (actionId === undefined) {
+    return { kind: "stop", reason: "no_action", message: "no usable action in event" };
+  }
+  return act(actionId);
 }
 
 function chooseFirstOf(actionId: string, ids: readonly string[]): PolicyChoice {

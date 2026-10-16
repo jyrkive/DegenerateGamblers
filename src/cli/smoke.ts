@@ -4,7 +4,7 @@ import { BridgeError, type BridgeClient } from "../bridge-client/index.js";
 import { DEFAULT_LAUNCH_CONFIG, launchGame, type GameLaunch } from "../launcher/index.js";
 import { observationSchema, type Observation } from "../protocol/index.js";
 import type { SmokeOptions } from "./args.js";
-import { choosePolicyAction } from "./smoke-policy.js";
+import { choosePolicyAction, nextActedInEvent } from "./smoke-policy.js";
 
 const ENCOUNTER_PHASE = "encounter";
 const MAX_ACTION_REJECTIONS = 2;
@@ -114,13 +114,15 @@ export async function runSmoke(options: SmokeOptions): Promise<number> {
 
 async function playLoop(run: SmokeRun): Promise<StopResult> {
   let observation = await run.client.wait();
+  // Whether the previous action was taken in an event decision, so the policy knows it is still in that event visit.
+  let actedInEvent = false;
   for (;;) {
     run.trackObservation(observation);
     await run.record({ kind: "observation", observation });
     if (run.decisions >= run.options.maxDecisions) {
       return { stop: "max_decisions", exitCode: 0, message: `reached ${String(run.options.maxDecisions)} decisions` };
     }
-    const choice = choosePolicyAction(observation);
+    const choice = choosePolicyAction(observation, { actedInEvent });
     if (choice.kind === "stop") {
       return stopFor(run, observation, choice.reason, choice.message);
     }
@@ -128,6 +130,7 @@ async function playLoop(run: SmokeRun): Promise<StopResult> {
     if (outcome.kind === "stop") {
       return outcome.result;
     }
+    actedInEvent = nextActedInEvent(actedInEvent, observation.decision?.phase);
     observation = outcome.observation;
   }
 }

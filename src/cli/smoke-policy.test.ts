@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Decision, EncounterState, Observation, SideState } from "../protocol/index.js";
-import { choosePolicyAction } from "./smoke-policy.js";
+import { choosePolicyAction, nextActedInEvent } from "./smoke-policy.js";
 
 function side(score: number | null): SideState {
   return {
@@ -121,6 +121,82 @@ describe("choosePolicyAction", () => {
 
   it("stops when a room choice does not offer room:0", () => {
     const obs = observation(makeDecision("room_choice", ["room:1", "room:2"]));
+    expect(choosePolicyAction(obs)).toMatchObject({ kind: "stop", reason: "no_action" });
+  });
+
+  it("takes the first relic in a relic reward and never rerolls", () => {
+    const obs = observation(makeDecision("event", ["relic:0", "relic:1", "relic:2", "reroll"]));
+    expect(choosePolicyAction(obs)).toEqual({ kind: "act", actionId: "relic:0" });
+  });
+
+  it("flips the first face-down tarot before picking in a fortune teller", () => {
+    const flipping = observation(makeDecision("event", ["flip:0", "flip:1", "flip:2"]));
+    expect(choosePolicyAction(flipping)).toEqual({ kind: "act", actionId: "flip:0" });
+    const flippedOne = observation(makeDecision("event", ["flip:1", "flip:2"]));
+    expect(choosePolicyAction(flippedOne)).toEqual({ kind: "act", actionId: "flip:1" });
+  });
+
+  it("picks the first tarot once all three are flipped", () => {
+    const obs = observation(makeDecision("event", ["pick:0", "pick:1", "pick:2"]));
+    expect(choosePolicyAction(obs)).toEqual({ kind: "act", actionId: "pick:0" });
+  });
+
+  it("leaves a shop rather than buying or spinning", () => {
+    const standard = observation(makeDecision("event", ["buy:0", "buy:1", "leave"]));
+    expect(choosePolicyAction(standard)).toEqual({ kind: "act", actionId: "leave" });
+    const rerollable = observation(makeDecision("event", ["spin", "buy_all", "leave"]));
+    expect(choosePolicyAction(rerollable)).toEqual({ kind: "act", actionId: "leave" });
+  });
+
+  it("leaves the card removal shop when no tier is affordable", () => {
+    const obs = observation(makeDecision("event", ["leave"]));
+    expect(choosePolicyAction(obs)).toEqual({ kind: "act", actionId: "leave" });
+  });
+
+  it("falls through to the first choosable action in other simple events", () => {
+    const obs = observation(makeDecision("event", ["event:1", "event:2"]));
+    expect(choosePolicyAction(obs)).toEqual({ kind: "act", actionId: "event:1" });
+  });
+
+  it("opens a simple event with its first choice even when leave is offered", () => {
+    const obs = observation(makeDecision("event", ["event:1", "event:2", "leave"]));
+    expect(choosePolicyAction(obs, { actedInEvent: false })).toEqual({ kind: "act", actionId: "event:1" });
+  });
+
+  it("leaves a simple event once it has already acted in the same visit", () => {
+    const repeated = observation(makeDecision("event", ["event:1", "event:2", "leave"]));
+    expect(choosePolicyAction(repeated, { actedInEvent: true })).toEqual({ kind: "act", actionId: "leave" });
+  });
+
+  it("does not leave after acting in a visit when no leave is offered", () => {
+    const obs = observation(makeDecision("event", ["event:1", "event:2"]));
+    expect(choosePolicyAction(obs, { actedInEvent: true })).toEqual({ kind: "act", actionId: "event:1" });
+  });
+
+  it("still takes the relic before leaving on a fresh visit", () => {
+    const obs = observation(makeDecision("event", ["relic:0", "leave"]));
+    expect(choosePolicyAction(obs, { actedInEvent: false })).toEqual({ kind: "act", actionId: "relic:0" });
+  });
+
+  it("keeps the visit open through the event's own card pickers", () => {
+    expect(nextActedInEvent(false, "event")).toBe(true);
+    expect(nextActedInEvent(true, "event_choice")).toBe(true);
+    expect(nextActedInEvent(false, "event_choice")).toBe(false);
+  });
+
+  it("ends the visit at any other phase", () => {
+    expect(nextActedInEvent(true, "room_choice")).toBe(false);
+    expect(nextActedInEvent(true, "encounter")).toBe(false);
+    expect(nextActedInEvent(true, undefined)).toBe(false);
+  });
+
+  it("takes the first land in a land card choice", () => {
+    const obs = observation(makeDecision("land_card_choice", ["land:1", "land:0"]));
+    expect(choosePolicyAction(obs)).toEqual({ kind: "act", actionId: "land:0" });
+  });
+
+  it("stops when a land card choice does not offer land:0", () => {
+    const obs = observation(makeDecision("land_card_choice", ["land:1"]));
     expect(choosePolicyAction(obs)).toMatchObject({ kind: "stop", reason: "no_action" });
   });
 

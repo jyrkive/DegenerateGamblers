@@ -14,9 +14,19 @@ const HANDLER_FILES := [
 	"events/MacroChoice.gd",
 	"events/EventStartOfFloor.gd",
 	"events/EventLuckyCharmReward.gd",
+	"events/EventRelicReward.gd",
+	"events/EventFortuneTellerOne.gd",
+	"events/EventFortuneTellerTwo.gd",
+	"events/EventFortuneTellerThree.gd",
+	"events/EventShopStandard.gd",
+	"events/EventShopSpecialOnly.gd",
+	"events/EventShopUnchosen.gd",
+	"events/EventShopRerollable.gd",
 	"Reward.gd",
+	"LandCardChoice.gd",
 	"Encounter.gd",
 	"RoomChoice.gd",
+	"events/EventShopCardRemoval.gd",
 	"events/SimpleChoiceEvent.gd",
 ]
 const NEWLINE_BYTE := 10
@@ -55,6 +65,7 @@ func _ready() -> void:
 		push_error("HarnessBridge: no valid %s argument after '--', bridge inactive" % PORT_ARG_PREFIX)
 		set_process(false)
 		return
+	push_warning("HarnessBridge loaded, port %d" % port)
 	_server = TCPServer.new()
 	var listen_error := _server.listen(port, HOST)
 	if listen_error != OK:
