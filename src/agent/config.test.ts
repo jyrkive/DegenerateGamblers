@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { loadAgentConfig } from "./config.js";
+import { loadAgentConfig, loadManualViewerConfig } from "./config.js";
 
 const REPO_ROOT = fileURLToPath(new URL("../../", import.meta.url));
 
@@ -89,5 +89,34 @@ describe("loadAgentConfig viewer", () => {
     const path = join(dir, "agent.json");
     await writeFile(path, JSON.stringify({ ...original, viewer: { enabled: true, port: 47800, fps: 5, saveDecisionFrames: true, quality: 80 } }));
     await expect(loadAgentConfig(path)).rejects.toThrow(/quality/);
+  });
+});
+
+describe("loadManualViewerConfig", () => {
+  it("reads the port and fps of the viewer object of the committed config", async () => {
+    const original = JSON.parse(await readFile(join(REPO_ROOT, "config", "agent.json"), "utf8")) as {
+      viewer: { port: number; fps: number };
+    };
+    expect(await loadManualViewerConfig(join(REPO_ROOT, "config", "agent.json"))).toEqual({
+      port: original.viewer.port,
+      fps: original.viewer.fps,
+    });
+  });
+
+  it("ignores the agent's enabled and saveDecisionFrames, and any other key of the file", async () => {
+    const path = join(dir, "agent.json");
+    const viewer = { enabled: "no", port: 47810, fps: 2, saveDecisionFrames: 7 };
+    await writeFile(path, JSON.stringify({ model: "not checked here", viewer }));
+    expect(await loadManualViewerConfig(path)).toEqual({ port: 47810, fps: 2 });
+  });
+
+  it("rejects a port or fps out of range, and a file with no viewer object", async () => {
+    const path = join(dir, "agent.json");
+    await writeFile(path, JSON.stringify({ viewer: { port: 0, fps: 5 } }));
+    await expect(loadManualViewerConfig(path)).rejects.toThrow(/viewer/);
+    await writeFile(path, JSON.stringify({ viewer: { port: 47800, fps: 31 } }));
+    await expect(loadManualViewerConfig(path)).rejects.toThrow(/viewer/);
+    await writeFile(path, JSON.stringify({ model: "x" }));
+    await expect(loadManualViewerConfig(path)).rejects.toThrow(/viewer/);
   });
 });

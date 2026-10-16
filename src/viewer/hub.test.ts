@@ -83,3 +83,24 @@ describe("ViewerHub streamed text", () => {
     expect(hub.snapshot()).toEqual([expect.objectContaining({ reasoning: "a" })]);
   });
 });
+
+describe("ViewerHub without a run folder", () => {
+  it("publishes events and frames to their listeners, with no run directory", () => {
+    const hub = new ViewerHub("live");
+    const events: ViewerEvent[] = [];
+    const frames: Buffer[] = [];
+    hub.subscribeEvents((event) => {
+      events.push(event);
+    });
+    hub.subscribeFrames((png) => {
+      frames.push(png);
+    });
+    hub.publish(notice);
+    hub.publishFrame(Buffer.from([1, 2]));
+    expect(hub.runDirectory).toBeNull();
+    expect(hub.snapshot()).toEqual([notice]);
+    expect(events).toEqual([notice]);
+    expect(hub.latestFrame()).toEqual(Buffer.from([1, 2]));
+    expect(frames).toHaveLength(1);
+  });
+});

@@ -777,7 +777,7 @@ function isBridgeError(error: unknown, code: BridgeError["code"]): error is Brid
 }
 
 // The game's own text for a refused action, from the error details, else the error message.
-function refusalText(error: BridgeError): string {
+export function refusalText(error: BridgeError): string {
   const details: unknown = error.details;
   if (typeof details === "object" && details !== null && "errorText" in details) {
     const text = details.errorText;

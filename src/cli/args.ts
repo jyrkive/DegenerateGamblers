@@ -49,9 +49,16 @@ export interface AgentOptions {
   seed: number | undefined;
 }
 
+// The live viewer of a launch (manual play): on by default, with its port from config/agent.json unless given.
+export interface LaunchViewerOptions {
+  enabled: boolean;
+  // From --viewer-port. Undefined means the port in config/agent.json.
+  port: number | undefined;
+}
+
 export type CliCommand =
   | { kind: "help" }
-  | { kind: "launch"; options: LaunchOptions }
+  | { kind: "launch"; options: LaunchOptions; viewer: LaunchViewerOptions }
   | { kind: "smoke"; options: SmokeOptions }
   | { kind: "event-test"; options: EventTestOptions }
   | { kind: "agent"; options: AgentOptions }
@@ -63,7 +70,8 @@ export function parseCliArgs(argv: readonly string[]): CliCommand {
     return { kind: "help" };
   }
   if (command === "launch") {
-    return { kind: "launch", options: parseLaunchOptions(rest) };
+    const { options, viewer } = parseLaunchArgs(rest);
+    return { kind: "launch", options, viewer };
   }
   if (command === "smoke") {
     return { kind: "smoke", options: parseSmokeOptions(rest) };
@@ -86,7 +94,7 @@ function parseViewOptions(args: readonly string[]): ViewOptions {
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index] ?? "";
     if (arg === "--port") {
-      port = parsePort(readValue(args, index, arg));
+      port = parsePort(readValue(args, index, arg), arg);
       index += 1;
     } else if (arg.startsWith("--")) {
       throw new Error(`unknown option "${arg}"`);
@@ -102,10 +110,10 @@ function parseViewOptions(args: readonly string[]): ViewOptions {
   return { runDir, port };
 }
 
-function parsePort(value: string): number {
-  const port = parsePositiveInteger(value, "--port");
+function parsePort(value: string, flag: string): number {
+  const port = parsePositiveInteger(value, flag);
   if (port > 65535) {
-    throw new Error("--port must be at most 65535");
+    throw new Error(`${flag} must be at most 65535`);
   }
   return port;
 }
@@ -171,11 +179,19 @@ function parseStubKind(text: string): StubKind {
   return found;
 }
 
-function parseLaunchOptions(args: readonly string[]): LaunchOptions {
+function parseLaunchArgs(args: readonly string[]): { options: LaunchOptions; viewer: LaunchViewerOptions } {
   const options: LaunchOptions = {};
+  const viewer: LaunchViewerOptions = { enabled: true, port: undefined };
   for (let index = 0; index < args.length; index += 1) {
     const flag = args[index] ?? "";
     switch (flag) {
+      case "--viewer-port":
+        viewer.port = parsePort(readValue(args, index, flag), flag);
+        index += 1;
+        break;
+      case "--no-viewer":
+        viewer.enabled = false;
+        break;
       case "--profile":
         options.profile = readValue(args, index, flag);
         index += 1;
@@ -198,7 +214,10 @@ function parseLaunchOptions(args: readonly string[]): LaunchOptions {
         throw new Error(`unknown option "${flag}"`);
     }
   }
-  return options;
+  if (!viewer.enabled && viewer.port !== undefined) {
+    throw new Error("--viewer-port and --no-viewer cannot be used together");
+  }
+  return { options, viewer };
 }
 
 function parseEventTestOptions(args: readonly string[]): EventTestOptions {

@@ -49,20 +49,44 @@ export const agentConfigSchema = z
 export type AgentConfig = z.infer<typeof agentConfigSchema>;
 export type ViewerConfig = AgentConfig["viewer"];
 
+// The manual play viewer (the launch command) reads only the port and the frame rate of the viewer object. Its other
+// keys belong to the agent and are not checked here.
+const manualViewerSchema = z.object({
+  port: viewerConfigSchema.shape.port,
+  fps: viewerConfigSchema.shape.fps,
+});
+
+export type ManualViewerConfig = z.infer<typeof manualViewerSchema>;
+
 export async function loadAgentConfig(path: string): Promise<AgentConfig> {
+  const parsed = agentConfigSchema.safeParse(await readJson(path));
+  if (!parsed.success) {
+    throw new Error(`${path} is invalid:\n  ${issuesOf(parsed.error)}`);
+  }
+  return parsed.data;
+}
+
+export async function loadManualViewerConfig(path: string): Promise<ManualViewerConfig> {
+  const json = await readJson(path);
+  const viewer: unknown = typeof json === "object" && json !== null && "viewer" in json ? json.viewer : undefined;
+  const parsed = manualViewerSchema.safeParse(viewer);
+  if (!parsed.success) {
+    throw new Error(`${path} has an invalid viewer object:\n  ${issuesOf(parsed.error)}`);
+  }
+  return parsed.data;
+}
+
+async function readJson(path: string): Promise<unknown> {
   const text = await readFile(path, "utf8");
-  let json: unknown;
   try {
-    json = JSON.parse(text);
+    return JSON.parse(text);
   } catch (error: unknown) {
     throw new Error(`${path} is not valid JSON: ${error instanceof Error ? error.message : String(error)}`, {
       cause: error,
     });
   }
-  const parsed = agentConfigSchema.safeParse(json);
-  if (!parsed.success) {
-    const issues = parsed.error.issues.map((issue) => `${issue.path.join(".") || "(root)"}: ${issue.message}`);
-    throw new Error(`${path} is invalid:\n  ${issues.join("\n  ")}`);
-  }
-  return parsed.data;
+}
+
+function issuesOf(error: z.ZodError): string {
+  return error.issues.map((issue) => `${issue.path.join(".") || "(root)"}: ${issue.message}`).join("\n  ");
 }

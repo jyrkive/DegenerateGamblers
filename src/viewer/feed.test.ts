@@ -7,6 +7,7 @@ import {
   decisionCards,
   emptyFeed,
   headerTitle,
+  modelTilesShown,
   outcomeLabel,
   phaseLabel,
   runCostUsd,
@@ -365,5 +366,79 @@ describe("feed labels", () => {
   it("lists decision cards only", () => {
     const state = run(emptyFeed(), [started(), observation(1, 2), { type: "summary", index: 1, text: "s", t: 3 }]);
     expect(decisionCards(state.cards).map((card) => card.key)).toEqual(["d1"]);
+  });
+});
+
+function manualStarted(t = 1000): ViewerEvent {
+  return {
+    type: "run_started",
+    runDir: "",
+    model: "",
+    reasoningEffort: "",
+    summarizeAtTokens: 0,
+    maxCostUsdPerRun: 0,
+    driver: "manual",
+    t,
+  };
+}
+
+describe("manual runs", () => {
+  it("names the player in the title and shows MANUAL until the run finishes", () => {
+    const playing = run(emptyFeed(), [manualStarted(), observation(1, 2)]);
+    expect(headerTitle(playing.run)).toBe("Manual play: Dungeons & Degenerate Gamblers");
+    expect(statusText(playing)).toBe("MANUAL");
+    const finished = run(playing, [
+      {
+        type: "run_finished",
+        outcome: "interrupted",
+        message: "manual session ended",
+        decisions: 0,
+        reAsks: 0,
+        rejections: 0,
+        requests: 0,
+        summaries: 0,
+        tokens: { prompt: 0, completion: 0, reasoning: 0, cached: 0 },
+        costUsd: 0,
+        wallMs: 5,
+        t: 9,
+      },
+    ]);
+    expect(statusText(finished)).toBe("FINISHED: interrupted");
+  });
+
+  it("hides the model tiles for a manual run, and keeps them for an agent run", () => {
+    expect(modelTilesShown(run(emptyFeed(), [manualStarted()]))).toBe(false);
+    expect(modelTilesShown(run(emptyFeed(), [started()]))).toBe(true);
+    expect(modelTilesShown(emptyFeed())).toBe(true);
+  });
+
+  it("keeps the agent's title and status when the run is the agent's", () => {
+    const state = run(emptyFeed(), [started()]);
+    expect(statusText(state)).toBe("STARTING");
+    expect(headerTitle(state.run)).toBe("xiaomi/mimo (high) plays Dungeons & Degenerate Gamblers");
+  });
+
+  it("adds one card per decision number, however often it is observed", () => {
+    const state = run(emptyFeed(), [manualStarted(), observation(1, 2), observation(1, 3), observation(2, 4)]);
+    expect(decisionCards(state.cards).map((card) => card.key)).toEqual(["d1", "d2"]);
+    expect(state.totals.decisions).toBe(2);
+  });
+
+  it("replaces the observation of a decision observed again, keeping its answer and result", () => {
+    const again = makeObservation(1, ["a"]);
+    const state = run(emptyFeed(), [
+      manualStarted(),
+      observation(1, 2),
+      { type: "answer", seq: 1, actionId: "a", label: "Take it", invalid: null, t: 3 },
+      { type: "act_result", seq: 1, accepted: false, refusal: "illegal_action", text: "No.", lines: [], entries: [], t: 4 },
+      { type: "observation", seq: 1, observation: again, frame: null, t: 5 },
+    ]);
+    const cards = decisionCards(state.cards);
+    expect(cards).toHaveLength(1);
+    expect(cards[0]?.observation).toBe(again);
+    expect(cards[0]?.t).toBe(2);
+    expect(cards[0]?.label).toBe("Take it");
+    expect(cards[0]?.result?.refusal).toBe("illegal_action");
+    expect(state.touched).toEqual(["d1"]);
   });
 });

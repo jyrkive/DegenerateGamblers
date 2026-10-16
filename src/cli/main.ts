@@ -1,13 +1,27 @@
+import { join } from "node:path";
 import { createInterface } from "node:readline";
+import { fileURLToPath } from "node:url";
 import { BridgeError, type BridgeClient } from "../bridge-client/index.js";
+import { loadManualViewerConfig, type ManualViewerConfig } from "../agent/config.js";
 import { launchGame, type GameLaunch, type LaunchOptions } from "../launcher/index.js";
+import type { Observation } from "../protocol/observation.js";
 import { runAgent } from "../agent/run.js";
+import { noopViewerSink } from "../viewer/events.js";
+import { ViewerHub } from "../viewer/hub.js";
+import { hubSink, ManualSession } from "../viewer/manual.js";
+import { startViewerServer, type ViewerServer } from "../viewer/server.js";
 import { runView } from "../viewer/view.js";
-import { parseCliArgs, parsePositiveNumber } from "./args.js";
+import { parseCliArgs, parsePositiveNumber, type LaunchViewerOptions } from "./args.js";
 import { runEventTest, runSmoke } from "./smoke.js";
+
+const REPO_ROOT = fileURLToPath(new URL("../../", import.meta.url));
+const AGENT_CONFIG_PATH = join(REPO_ROOT, "config", "agent.json");
+const VIEWER_WEB_ROOT = join(REPO_ROOT, "dist", "viewer-web");
+const EXIT_USAGE = 2;
 
 const USAGE = `usage:
   npm run cli -- launch [--profile <name>] [--fresh] [--headless] [--time-scale <factor>] [--dev]
+                        [--viewer-port <n>] [--no-viewer]
   npm run cli -- smoke [--profile <name>] [--fresh] [--max-decisions <n>] [--time-scale <factor>]
                        [--animation-speed <factor>] [--headless] [--policy first|random|explore] [--seed <n>]
   npm run cli -- event-test --room <id> [--chips <n>] [--policy explore|first|random] [--seed <n>]
@@ -55,32 +69,94 @@ async function main(): Promise<void> {
     process.exitCode = await runView(command.options);
     return;
   }
-  await runLaunch(command.options);
+  process.exitCode = await runLaunch(command.options, command.viewer);
 }
 
-async function runLaunch(options: LaunchOptions): Promise<void> {
+// Starts the game and the REPL. With the viewer on, its server starts first, so a port that cannot be listened on stops
+// the command before the game launches. Returns the exit code.
+async function runLaunch(options: LaunchOptions, viewer: LaunchViewerOptions): Promise<number> {
+  const hub = new ViewerHub("live");
+  let server: ViewerServer | null = null;
+  let fps = 0;
+  if (viewer.enabled) {
+    let settings: ManualViewerConfig;
+    try {
+      settings = await loadManualViewerConfig(AGENT_CONFIG_PATH);
+    } catch (error: unknown) {
+      console.error(errorMessage(error));
+      return EXIT_USAGE;
+    }
+    fps = settings.fps;
+    try {
+      server = await startViewerServer({ port: viewer.port ?? settings.port, hub, webRoot: VIEWER_WEB_ROOT });
+    } catch (error: unknown) {
+      console.error(
+        `${errorMessage(error)}; pass --viewer-port <n> or set viewer.port in config/agent.json to a free port (no game was launched)`,
+      );
+      return EXIT_USAGE;
+    }
+    console.log(`viewer: ${server.url}`);
+  }
+  const session = new ManualSession(server === null ? noopViewerSink : hubSink(hub));
+
   console.log("launching game...");
-  const game = await launchGame(options);
+  let game: GameLaunch;
+  try {
+    game = await launchGame(options);
+  } catch (error: unknown) {
+    await server?.close();
+    throw error;
+  }
   console.log(`game process ${String(game.child.pid)} started, log: ${game.logPath}`);
   console.log(pretty(game.hello));
-  startRepl(game);
+
+  const unsubscribeFrames =
+    server === null
+      ? () => undefined
+      : game.client.onEvent((event) => {
+          hub.publishFrame(Buffer.from(event.png, "base64"));
+        });
+  if (server !== null && fps > 0) {
+    await requestFrames(game, fps);
+  }
+  session.start();
+  startRepl(game, session, async () => {
+    session.finish();
+    if (server !== null && fps > 0) {
+      await requestFrames(game, 0);
+    }
+    unsubscribeFrames();
+    await game.dispose();
+    await server?.close();
+    console.log("game closed");
+  });
+  return 0;
 }
 
-function startRepl(game: GameLaunch): void {
+// Starts or stops the game's frame stream for the viewer. A failure only costs the viewer its frames.
+async function requestFrames(game: GameLaunch, fps: number): Promise<void> {
+  try {
+    await game.client.frames({ fps });
+  } catch (error: unknown) {
+    console.log(`viewer: game frames unavailable (${describeError(error)}); the viewer shows no game frames`);
+  }
+}
+
+function startRepl(game: GameLaunch, session: ManualSession, dispose: () => Promise<void>): void {
   const rl = createInterface({ input: process.stdin, output: process.stdout, prompt: "dndg> " });
   let shutdown: Promise<void> | undefined;
+  // The shutdown is recorded before the readline closes: closing it fires the "close" handler, which calls quit again.
   const quit = (): Promise<void> => {
-    shutdown ??= (async (): Promise<void> => {
+    if (shutdown === undefined) {
+      shutdown = dispose();
       rl.close();
-      await game.dispose();
-      console.log("game closed");
-    })();
+    }
     return shutdown;
   };
 
   let queue: Promise<void> = Promise.resolve();
   rl.on("line", (line: string) => {
-    queue = queue.then(() => runCommand(line, game.client, quit));
+    queue = queue.then(() => runCommand(line, game.client, session, quit));
   });
   rl.on("SIGINT", () => {
     void quit();
@@ -91,26 +167,31 @@ function startRepl(game: GameLaunch): void {
   rl.prompt();
 }
 
-async function runCommand(line: string, client: BridgeClient, quit: () => Promise<void>): Promise<void> {
+async function runCommand(
+  line: string,
+  client: BridgeClient,
+  session: ManualSession,
+  quit: () => Promise<void>,
+): Promise<void> {
   const [name = "", ...args] = line.trim().split(/\s+/);
   try {
     switch (name) {
       case "":
         break;
       case "observe":
-        console.log(pretty(await client.observe()));
+        console.log(pretty(await observe(client, session, false)));
         break;
       case "debug":
-        console.log(pretty(await client.observe(true)));
+        console.log(pretty(await observe(client, session, true)));
         break;
       case "actions":
-        console.log(pretty((await client.observe()).decision?.actions ?? []));
+        console.log(pretty((await observe(client, session, false)).decision?.actions ?? []));
         break;
       case "wait":
-        console.log(pretty(await client.wait(optionalTimeout(args))));
+        console.log(pretty(await wait(client, session, optionalTimeout(args))));
         break;
       case "act":
-        await act(client, args);
+        await act(client, session, args);
         break;
       case "configure":
         await configure(client, args);
@@ -129,6 +210,19 @@ async function runCommand(line: string, client: BridgeClient, quit: () => Promis
   }
 }
 
+// An observation the REPL received: shown to the viewer under the current decision number too.
+async function observe(client: BridgeClient, session: ManualSession, debug: boolean): Promise<Observation> {
+  const observation = debug ? await client.observe(true) : await client.observe();
+  session.observed(observation);
+  return observation;
+}
+
+async function wait(client: BridgeClient, session: ManualSession, timeoutMs: number | undefined): Promise<Observation> {
+  const observation = await client.wait(timeoutMs);
+  session.observed(observation);
+  return observation;
+}
+
 function optionalTimeout(args: readonly string[]): number | undefined {
   const [text, ...extra] = args;
   if (text === undefined) {
@@ -140,12 +234,12 @@ function optionalTimeout(args: readonly string[]): number | undefined {
   return parsePositiveNumber(text, "timeoutMs");
 }
 
-async function act(client: BridgeClient, args: readonly string[]): Promise<void> {
+async function act(client: BridgeClient, session: ManualSession, args: readonly string[]): Promise<void> {
   const [actionId, ...extra] = args;
   if (actionId === undefined || extra.length > 0) {
     throw new Error("usage: act <actionId>");
   }
-  console.log(pretty(await client.act(actionId)));
+  console.log(pretty(await session.act(client, actionId)));
 }
 
 async function configure(client: BridgeClient, args: readonly string[]): Promise<void> {

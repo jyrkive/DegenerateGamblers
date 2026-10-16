@@ -13,6 +13,9 @@ export interface ReplyUsage {
   costUsd: number | null;
 }
 
+// Who plays the run: the agent loop, or a person through the launch command's REPL. Absent means the agent.
+export type RunDriver = "agent" | "manual";
+
 export interface RunStartedEvent {
   type: "run_started";
   runDir: string;
@@ -20,6 +23,7 @@ export interface RunStartedEvent {
   reasoningEffort: string;
   summarizeAtTokens: number;
   maxCostUsdPerRun: number;
+  driver?: RunDriver;
 }
 
 // The settled observation of a decision. `frame` is the file name under frames/ of the game frame saved with it, or

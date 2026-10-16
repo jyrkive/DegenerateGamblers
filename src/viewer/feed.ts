@@ -182,20 +182,32 @@ export function decisionCards(cards: readonly FeedCard[]): DecisionCard[] {
   return cards.filter((card): card is DecisionCard => card.kind === "decision");
 }
 
-// The header title: the model and its reasoning effort, as the page shows them.
+// The header title: the model and its reasoning effort, as the page shows them. A manual run names the player instead.
 export function headerTitle(run: RunStarted | null): string {
   if (run === null) {
     return "Dungeons & Degenerate Gamblers";
   }
+  if (run.driver === "manual") {
+    return "Manual play: Dungeons & Degenerate Gamblers";
+  }
   return `${run.model} (${run.reasoningEffort}) plays Dungeons & Degenerate Gamblers`;
 }
 
-// The status tile: STARTING, THINKING, ACTING, SUMMARIZING, or FINISHED with the outcome.
+// The status tile: STARTING, THINKING, ACTING, SUMMARIZING, or FINISHED with the outcome. A manual run shows MANUAL
+// until it finishes.
 export function statusText(state: FeedState): string {
   if (state.finished !== null) {
     return `FINISHED: ${outcomeLabel(state.finished.outcome)}`;
   }
+  if (state.run?.driver === "manual") {
+    return "MANUAL";
+  }
   return state.status.toUpperCase();
+}
+
+// The tiles of the model (thinking time, tokens, cost, context) mean nothing without a model, so a manual run hides them.
+export function modelTilesShown(state: FeedState): boolean {
+  return state.run?.driver !== "manual";
 }
 
 export function outcomeLabel(outcome: RunOutcome): string {
@@ -245,28 +257,31 @@ function observed(
   frame: string | null,
 ): FeedState {
   const key = decisionKey(seq);
-  const isNew = !decisionCards(state.cards).some((existing) => existing.key === key);
-  const card: DecisionCard = {
-    kind: "decision",
-    key,
-    t,
-    seq,
-    phase: observation.phase,
-    observation,
-    reasoning: null,
-    streamKey: null,
-    thinkingMs: 0,
-    actionId: null,
-    label: null,
-    invalid: null,
-    result: null,
-    warnings: [],
-    frame,
-  };
+  const existing = findDecision(state, seq);
+  const card: DecisionCard =
+    existing === null
+      ? {
+          kind: "decision",
+          key,
+          t,
+          seq,
+          phase: observation.phase,
+          observation,
+          reasoning: null,
+          streamKey: null,
+          thinkingMs: 0,
+          actionId: null,
+          label: null,
+          invalid: null,
+          result: null,
+          warnings: [],
+          frame,
+        }
+      : { ...existing, phase: observation.phase, observation, frame };
   return {
     ...withCard(state, card),
     latest: observation,
-    totals: isNew ? { ...state.totals, decisions: state.totals.decisions + 1 } : state.totals,
+    totals: existing === null ? { ...state.totals, decisions: state.totals.decisions + 1 } : state.totals,
   };
 }
 

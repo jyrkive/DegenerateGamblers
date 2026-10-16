@@ -1,5 +1,5 @@
 import type { Observation } from "../../protocol/observation.js";
-import { headerTitle, runCostUsd, runElapsedMs, statusText, type FeedState } from "../feed.js";
+import { headerTitle, modelTilesShown, runCostUsd, runElapsedMs, statusText, type FeedState } from "../feed.js";
 import { contextPercent, formatCount, formatDuration, formatPercent, formatTokens, formatUsd } from "../format.js";
 import { statusTable, type StatusRow, type StatusTable } from "../status.js";
 import { el } from "./dom.js";
@@ -16,6 +16,8 @@ export interface HeaderRefs {
   budget: HTMLElement;
   context: HTMLElement;
   contextLimit: HTMLElement;
+  // The tiles of the model: hidden when the run has no model.
+  modelTiles: HTMLElement[];
 }
 
 // The header title and the stat tiles. `now` is the run's clock: wall time when live, the last event's time in replay.
@@ -35,6 +37,9 @@ export function renderHeader(feed: FeedState, now: number, refs: HeaderRefs): vo
   setText(refs.budget, budget === null ? "of budget" : `of ${formatUsd(budget)} budget`);
   setText(refs.context, `${String(contextPercent(totals.lastPromptTokens, summarizeAt))}%`);
   setText(refs.contextLimit, summarizeAt > 0 ? `of ${formatTokens(summarizeAt)} tokens` : "of summary limit");
+  for (const tile of refs.modelTiles) {
+    tile.hidden = !modelTilesShown(feed);
+  }
 }
 
 function setText(element: HTMLElement, text: string): void {

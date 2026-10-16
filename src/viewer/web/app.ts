@@ -64,6 +64,7 @@ const headerRefs: HeaderRefs = {
   budget: htmlElement("tile-budget"),
   context: htmlElement("tile-context"),
   contextLimit: htmlElement("tile-context-limit"),
+  modelTiles: [...document.querySelectorAll<HTMLElement>("[data-model-tile]")],
 };
 
 void start();

@@ -10,6 +10,7 @@ describe("parseCliArgs", () => {
     expect(parseCliArgs(["launch", "--profile", "dev", "--time-scale", "2.5"])).toEqual({
       kind: "launch",
       options: { profile: "dev", timeScale: 2.5 },
+      viewer: { enabled: true, port: undefined },
     });
   });
 
@@ -17,6 +18,7 @@ describe("parseCliArgs", () => {
     expect(parseCliArgs(["launch", "--headless"])).toEqual({
       kind: "launch",
       options: { headless: true, windowed: false },
+      viewer: { enabled: true, port: undefined },
     });
   });
 
@@ -24,7 +26,34 @@ describe("parseCliArgs", () => {
     expect(parseCliArgs(["launch", "--fresh"])).toEqual({
       kind: "launch",
       options: { freshProfile: true },
+      viewer: { enabled: true, port: undefined },
     });
+  });
+
+  it("turns the live viewer on for launch by default, on the port from config unless --viewer-port is given", () => {
+    expect(parseCliArgs(["launch"])).toEqual({ kind: "launch", options: {}, viewer: { enabled: true, port: undefined } });
+    expect(parseCliArgs(["launch", "--viewer-port", "47810"])).toEqual({
+      kind: "launch",
+      options: {},
+      viewer: { enabled: true, port: 47810 },
+    });
+  });
+
+  it("turns the viewer off with --no-viewer", () => {
+    expect(parseCliArgs(["launch", "--no-viewer"])).toEqual({
+      kind: "launch",
+      options: {},
+      viewer: { enabled: false, port: undefined },
+    });
+  });
+
+  it("rejects a viewer port that is not a port number, and --viewer-port with --no-viewer", () => {
+    expect(() => parseCliArgs(["launch", "--viewer-port"])).toThrow(/needs a value/);
+    expect(() => parseCliArgs(["launch", "--viewer-port", "0"])).toThrow(/--viewer-port must be a positive number/);
+    expect(() => parseCliArgs(["launch", "--viewer-port", "2.5"])).toThrow(/--viewer-port must be a whole number/);
+    expect(() => parseCliArgs(["launch", "--viewer-port", "70000"])).toThrow(/--viewer-port must be at most 65535/);
+    expect(() => parseCliArgs(["launch", "--viewer-port", "47810", "--no-viewer"])).toThrow(/cannot be used together/);
+    expect(() => parseCliArgs(["launch", "--no-viewer", "--viewer-port", "47810"])).toThrow(/cannot be used together/);
   });
 
   it("parses smoke with its defaults", () => {
@@ -102,7 +131,11 @@ describe("parseCliArgs", () => {
 
 describe("parseCliArgs for dev launches and event tests", () => {
   it("turns on the dev methods only for launch --dev", () => {
-    expect(parseCliArgs(["launch", "--dev"])).toEqual({ kind: "launch", options: { dev: true } });
+    expect(parseCliArgs(["launch", "--dev"])).toEqual({
+      kind: "launch",
+      options: { dev: true },
+      viewer: { enabled: true, port: undefined },
+    });
     expect(() => parseCliArgs(["smoke", "--dev"])).toThrow(/unknown option "--dev"/);
   });
 
