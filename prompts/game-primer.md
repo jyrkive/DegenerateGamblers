@@ -28,6 +28,7 @@ An encounter is a game of blackjack against one foe, played in rounds. Each of y
 - Hit: draw the top card of your draw pile onto your play pile. If the draw pile is empty, the discard pile is shuffled into it.
 - Stand: you are done for the round. Once you stand you take no more actions that round, while the foe continues until it stands too.
 - Play a card from your sleeve (`hand`), or Exploit a played card whose effect is clickable. Both cost 1 Advantage (see below).
+- Click a Unique Chip that is clickable (`activate_relic`). This only works with some Unique Chips and costs either Advantage or HP.
 - Click a Lucky Charm that is clickable (`activate_charm`). This costs nothing.
 
 Each of these uses up your turn and passes play to the foe.
