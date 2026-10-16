@@ -31,7 +31,9 @@ func decision(ctx: Dictionary) -> Dictionary:
 		options.append(views.card_view(card, true))
 		if _deck_is_offered(views, choice, card):
 			var deck_id := str(views.bound_argument(card, "card_clicked", choice, DECK_CLICK_METHOD, 1))
-			actions.append({"id": DECK_PREFIX + deck_id, "label": "Play the " + card.get_card_name() + " deck"})
+			var deck_name: String = card.get_card_name()
+			var deck_label: String = "Play the " + deck_name + ("" if deck_name.to_lower().ends_with("deck") else " deck")
+			actions.append({"id": DECK_PREFIX + deck_id, "label": deck_label})
 	var chips := _difficulty_chips(ctx)
 	for index in chips.size():
 		var chip = chips[index]
