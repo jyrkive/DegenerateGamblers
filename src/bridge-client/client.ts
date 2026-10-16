@@ -4,6 +4,7 @@ import {
   actResultSchema,
   bridgeEventSchema,
   configureResultSchema,
+  devCharmTextsResultSchema,
   devListRoomsResultSchema,
   framesResultSchema,
   helloResultSchema,
@@ -15,6 +16,7 @@ import {
   type BridgeEvent,
   type ConfigureParams,
   type ConfigureResult,
+  type DevCharmTextsResult,
   type DevGotoRoomParams,
   type DevListRoomsResult,
   type DevSetChipsParams,
@@ -160,6 +162,10 @@ export class BridgeClient {
 
   devListRooms(): Promise<DevListRoomsResult> {
     return this.request("dev_list_rooms", devListRoomsResultSchema, {}, this.requestTimeoutMs);
+  }
+
+  devCharmTexts(): Promise<DevCharmTextsResult> {
+    return this.request("dev_charm_texts", devCharmTextsResultSchema, {}, this.requestTimeoutMs);
   }
 
   async close(): Promise<void> {

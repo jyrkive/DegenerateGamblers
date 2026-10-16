@@ -95,9 +95,11 @@ func build_run_state(scene: Node) -> Variant:
 	for relic_id in _prop(scene, "player_relics", []):
 		relics.append(_relic_view(str(relic_id)))
 	var charms: Array[Dictionary] = []
+	# The game's missing-HP input for Walking Under Ladder: max minus current, from the run state.
+	var missing_hp: int = int(_prop(scene, "player_max_hitpoints", 0)) - int(_call(scene, "get_player_hitpoints", 0))
 	for charm in _prop(scene, "player_lucky_charms", []):
 		if typeof(charm) == TYPE_DICTIONARY:
-			charms.append(_charm_dict_view(charm))
+			charms.append(_charm_dict_view(charm, missing_hp, deck_ids))
 	return {
 		"seed": SeededRNG.get_run_seed(),
 		"floor": str(_prop(scene, "floor_name", "")),
@@ -231,7 +233,7 @@ func _side_charms(side: Node) -> Array[Dictionary]:
 	var charm_list: Array = _prop(controller, "lucky_charm_list", [])
 	for charm in charm_list:
 		if is_instance_valid(charm):
-			charms.append(_views.charm_view(charm))
+			charms.append(_views.charm_view(charm, side))
 	return charms
 
 
@@ -260,7 +262,8 @@ func _opponent_deck(opponent: Node) -> Array[Dictionary]:
 	return deck
 
 
-func _charm_dict_view(charm: Dictionary) -> Dictionary:
+# A run-state charm: its text as the game shows it, with the run's missing HP and the deck's card at its x value.
+func _charm_dict_view(charm: Dictionary, missing_hp: int, deck_ids: Array) -> Dictionary:
 	var charm_id := int(charm.get(DataAccess.ID, -1))
 	var entry: Dictionary = LuckyCharmList.LUCKY_CHARM_DICTIONARY.get(charm_id, {})
 	var x_value: Variant = charm.get(DataAccess.X_VAL, null)
@@ -268,7 +271,7 @@ func _charm_dict_view(charm: Dictionary) -> Dictionary:
 		"id": charm_id,
 		"name": tr(str(entry.get(DataAccess.NAME, str(charm_id)))),
 		"x": null if x_value == null else int(x_value),
-		"text": "",
+		"text": _views.charm_description(charm_id, x_value, missing_hp, _views.card_id_at(deck_ids, x_value)),
 	}
 
 

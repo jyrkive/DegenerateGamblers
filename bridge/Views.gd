@@ -140,21 +140,66 @@ func collection_order(card_id: String) -> int:
 	return int(entry.get("collection_order", 0))
 
 
-func charm_view(charm) -> Dictionary:
+# A charm on a side (owner is that side's DeckController), or a charm only offered (owner null, as the game sees it).
+func charm_view(charm, owner: Object = null) -> Dictionary:
 	var charm_name: String = tr(str(charm.charm_name))
+	var x_value: Variant = charm.x_value
+	var missing_hp := 0
+	var card_id := ""
+	if is_instance_valid(owner):
+		missing_hp = int(owner.get("max_hitpoints")) - int(owner.get("hitpoints"))
+		card_id = card_id_at(owner.get("deck_storage"), x_value)
 	return {
 		"id": int(charm.id),
 		"name": charm_name,
-		"x": null if charm.x_value == null else int(charm.x_value),
-		"text": charm_text(charm),
+		"x": null if x_value == null else int(x_value),
+		"text": charm_description(int(charm.id), x_value, missing_hp, card_id),
 		"clickable": charm_is_clickable(charm),
 	}
 
 
-func charm_text(charm) -> String:
-	var description: String = tr(str(charm.description))
-	description = description.format(charm.description_format)
-	return plain_text(CardList.get_keyworded_description(description, false, {}))
+# The text the game shows for a lucky charm: the dictionary description with its format values filled in, as
+# LuckyCharm.initialise_lucky_charm and update_description_format fill them, then keyworded as Views always did.
+# Built from the dictionary alone, so no charm node is needed. missing_hp is the owner's max minus current HP;
+# card_id is the card White Elephant names, "" when it names none. Any missing piece leaves its placeholder as is.
+func charm_description(charm_id: int, x_value: Variant, missing_hp: int, card_id: String) -> String:
+	var entry: Dictionary = LuckyCharmList.LUCKY_CHARM_DICTIONARY.get(charm_id, {})
+	var description: String = tr(str(entry.get(DataAccess.DESC, "")))
+	var format_values: Dictionary = {}
+	var raw_format: Variant = entry.get(DataAccess.FRMT, {})
+	if typeof(raw_format) == TYPE_DICTIONARY:
+		format_values = raw_format.duplicate()
+	if x_value != null and format_values.has("x_value"):
+		format_values["x_value"] = str(int(x_value))
+	var x_number: int = -1 if x_value == null else int(x_value)
+	if charm_id == LuckyCharmList.Charm.WALKING_UNDER_LADDER:
+		var damage_for_missing: int = int(float(missing_hp) / (float(LuckyCharmParameters.WALKING_UNDER_LADDER_MISSING_HEALTH_DECREMENT) * 1.0))
+		format_values["total_extra_damage"] = LuckyCharmParameters.WALKING_UNDER_LADDER_STARTING_DAMAGE_INCREASE + damage_for_missing
+	elif charm_id == LuckyCharmList.Charm.WHITE_ELEPHANT:
+		var chosen_card: String = tr("CHOSEN_CARD")
+		if x_number > 0 and not card_id.is_empty():
+			chosen_card = "{card_" + card_id + "}"
+		format_values["card_name"] = chosen_card
+	var text: String = description.format(format_values)
+	return plain_text(CardList.get_keyworded_description(text, false, {}))
+
+
+# The id of the card at index x of a deck (card nodes, or ids as the run state holds them). Index 0 and anything out of
+# range name no card; the game's own bound lets the index equal the size, which this guards against.
+func card_id_at(cards: Variant, index: Variant) -> String:
+	if typeof(cards) != TYPE_ARRAY or typeof(index) != TYPE_INT:
+		return ""
+	var position: int = index
+	if position <= 0 or position >= cards.size():
+		return ""
+	var card: Variant = cards[position]
+	if typeof(card) == TYPE_STRING:
+		return str(card)
+	if typeof(card) == TYPE_OBJECT and is_instance_valid(card):
+		var card_id: Variant = card.get("card_id")
+		if typeof(card_id) == TYPE_STRING:
+			return str(card_id)
+	return ""
 
 
 func charm_is_clickable(charm) -> bool:

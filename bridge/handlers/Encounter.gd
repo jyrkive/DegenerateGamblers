@@ -304,7 +304,7 @@ func _append_charm_actions(ctx: Dictionary, actions: Array[Dictionary]) -> void:
 	for index in charms.size():
 		actions.append({
 			"id": ACTIVATE_CHARM_PREFIX + str(index),
-			"label": "Use %s (no cost)" % views.charm_view(charms[index]).get("name", "a charm"),
+			"label": "Use %s (no cost)" % views.charm_view(charms[index], _player(ctx)).get("name", "a charm"),
 		})
 
 

@@ -267,6 +267,29 @@ describe("BridgeClient dev methods", () => {
     }
   });
 
+  it("parses dev_charm_texts and rejects a charm without text", async () => {
+    const charms = [{ id: 57, name: "Ladder", text: "Deal 3 more damage." }];
+    const bridge = await startFakeBridge((socket, request) => {
+      socket.write(encodeResponse(request.id, { charms }));
+    });
+    const client = await BridgeClient.connect(bridge.port);
+    try {
+      expect(await client.devCharmTexts()).toEqual({ charms });
+      expect(bridge.requests).toEqual([{ id: 1, method: "dev_charm_texts", params: {} }]);
+    } finally {
+      await client.close();
+    }
+    const badBridge = await startFakeBridge((socket, request) => {
+      socket.write(encodeResponse(request.id, { charms: [{ id: 57, name: "Ladder" }] }));
+    });
+    const badClient = await BridgeClient.connect(badBridge.port);
+    try {
+      await expect(badClient.devCharmTexts()).rejects.toBeInstanceOf(BridgeProtocolError);
+    } finally {
+      await badClient.close();
+    }
+  });
+
   it("parses dev_list_rooms and rejects a room with a malformed floor", async () => {
     const rooms = [{ id: "event_card_printer", type: "unique_event", floor: null }];
     const bridge = await startFakeBridge((socket, request) => {

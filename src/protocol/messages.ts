@@ -97,6 +97,16 @@ export type DevRoom = z.infer<typeof devRoomSchema>;
 export const devListRoomsResultSchema = z.object({ rooms: z.array(devRoomSchema) });
 export type DevListRoomsResult = z.infer<typeof devListRoomsResultSchema>;
 
+export const devCharmTextSchema = z.object({
+  id: z.number().int(),
+  name: z.string(),
+  text: z.string(),
+});
+export type DevCharmText = z.infer<typeof devCharmTextSchema>;
+
+export const devCharmTextsResultSchema = z.object({ charms: z.array(devCharmTextSchema) });
+export type DevCharmTextsResult = z.infer<typeof devCharmTextsResultSchema>;
+
 // Frame stream (optional capability, docs/architecture.md section 5.2). Only the viewer asks for it; the agent never does.
 export const MAX_FRAMES_FPS = 30;
 

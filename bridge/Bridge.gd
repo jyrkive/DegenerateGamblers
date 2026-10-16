@@ -254,7 +254,7 @@ func _handle_request(request: Dictionary) -> Dictionary:
 			return await _wait(id, params)
 		"act":
 			return await _act(id, params)
-		"dev_goto_room", "dev_set_chips", "dev_list_rooms":
+		"dev_goto_room", "dev_set_chips", "dev_list_rooms", "dev_charm_texts":
 			return await _dev(id, str(request["method"]), params)
 		_:
 			return _error(id, "unknown_method", "unknown method: " + str(request["method"]))
@@ -346,6 +346,8 @@ func _dev(id: int, method: String, params: Dictionary) -> Dictionary:
 	match method:
 		"dev_list_rooms":
 			return _dev_list_rooms(id)
+		"dev_charm_texts":
+			return _dev_charm_texts(id)
 		"dev_goto_room":
 			return await _dev_goto_room(id, params)
 		_:
@@ -364,6 +366,21 @@ func _dev_list_rooms(id: int) -> Dictionary:
 			"floor": room.get("floor", null),
 		})
 	return _ok(id, {"rooms": rooms})
+
+
+# Every lucky charm's text at x_value 1, 10 missing HP and no deck, so a placeholder left in a text shows up here.
+func _dev_charm_texts(id: int) -> Dictionary:
+	var charm_ids: Array = LuckyCharmList.LUCKY_CHARM_DICTIONARY.keys()
+	charm_ids.sort()
+	var charms: Array[Dictionary] = []
+	for charm_id in charm_ids:
+		var entry: Dictionary = LuckyCharmList.LUCKY_CHARM_DICTIONARY[charm_id]
+		charms.append({
+			"id": int(charm_id),
+			"name": tr(str(entry.get(DataAccess.NAME, ""))),
+			"text": _views.charm_description(int(charm_id), 1, 10, ""),
+		})
+	return _ok(id, {"charms": charms})
 
 
 # Replays the game's own room pick: clear the choice nodes, then emit next_room_chosen as a click would.
