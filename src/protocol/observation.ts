@@ -138,10 +138,29 @@ export const encounterStateSchema = z.object({
 });
 export type EncounterState = z.infer<typeof encounterStateSchema>;
 
+// Any JSON value: scalars, nulls, arrays and records, nested to any depth. Adapters send structured state through it.
+export type JsonValue = null | boolean | number | string | JsonValue[] | JsonRecord;
+// An interface rather than Record<string, JsonValue>, because a mapped alias cannot refer back to JsonValue.
+export interface JsonRecord {
+  [key: string]: JsonValue;
+}
+export const jsonValueSchema: z.ZodType<JsonValue> = z.lazy(() =>
+  z.union([
+    z.null(),
+    z.boolean(),
+    z.number(),
+    z.string(),
+    z.array(jsonValueSchema),
+    z.record(z.string(), jsonValueSchema),
+  ]),
+);
+
+// Live values of a real-time element: they change without the agent acting. elapsedMs is the element's own clock
+// (0 when it has not started); values holds the live fields; history is the per-tick record, when the element has one.
 export const realtimeViewSchema = z.object({
   elapsedMs: z.number(),
-  values: z.record(z.string(), z.union([z.number(), z.string(), z.boolean()])),
-  history: z.array(z.number()).optional(),
+  values: z.record(z.string(), jsonValueSchema),
+  history: z.array(jsonValueSchema).optional(),
 });
 export type RealtimeView = z.infer<typeof realtimeViewSchema>;
 
@@ -161,6 +180,8 @@ export const observationSchema = z.object({
   encounter: encounterStateSchema.nullable(),
   dialogue: z.string().nullable(),
   realtime: realtimeViewSchema.nullable(),
+  // Visible event state that changes only through actions or animations (see architecture.md section 4.1).
+  eventState: z.record(z.string(), jsonValueSchema).nullable(),
   debug: z.unknown().optional(),
 });
 export type Observation = z.infer<typeof observationSchema>;

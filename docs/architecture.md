@@ -111,15 +111,19 @@ interface Observation {
   run: RunState | null;         // null outside a run
   encounter: EncounterState | null;
   dialogue: string | null;      // dialogue text currently on screen (plain text), e.g. Interrogation questions
-  realtime: RealtimeView | null; // live values of a real-time event (see §4.1); null otherwise
+  realtime: RealtimeView | null; // live values that change without agent action (see §4.1); null otherwise
+  eventState: Record<string, JsonValue> | null; // slow-changing event state the agent acts on (see §4.1); null otherwise
   debug?: unknown;              // only when observe({debug:true}); never used by the agent
 }
 
 interface RealtimeView {
-  elapsedMs: number;            // game time since the real-time element started
-  values: Record<string, number | string | boolean>;  // adapter-defined, e.g. { currentValue, tickCount, ... }
-  history?: number[];           // adapter-defined visible history, e.g. the Crypto Bro chart
+  elapsedMs: number;            // adapter-defined game time: Crypto Bro since the buy, Pachinko since the press (0 when not pulled)
+  values: Record<string, JsonValue>;  // live values, e.g. { currentValue, tickCount, ... } or { pullFrame, ball, ... }
+  history?: JsonValue[];        // adapter-defined visible history, e.g. the Crypto Bro tick list
 }
+
+// eventState differs from realtime: it changes only when the game or the agent acts, so it is not a clock. It is
+// read from the event adapter's optional event_state(); adapters without one report null.
 
 type Phase =
   | "boot" | "title" | "deck_selection" | "encounter" | "encounter_choice" | "event_choice" | "reward"
@@ -158,6 +162,13 @@ interface LegalAction { id: string; label: string }
 | event (EventCounterfeiterFlip) | `flip` (strict: chips > current flip cost, and a card of the chosen kind exists), `leave`. |
 | event (EventCounterfeiterSticker) | `sticker` (strict: chips > current sticker cost, and an unstickered deck card exists), `leave`. |
 | event (EventRatMaze) | `setup` (opens the experiment panel), `experiment:<1-3>` (each of the three experiment cards, once, while the panel is up), `leave` (only before race preparation starts; the skip handler has no guard of its own). The race has no actions and no realtime payload, so the bridge waits on it as busy. |
+| event (EventCryptoBro) | `buy` (PLAYING, the buy card shown and wired, chips >= the coin cost, not yet bought), `sell` (PLAYING, coin held and not yet sold; performed through the sell button's own method), `skip` (PLAYING and skip usable; the skip button hides on buy). |
+| event (EventPachinko) | `package:<0-2>` (PLAYING, no package chosen yet, affordable, card still wired; index 3 is the debug-only test package and is never offered), `lever_press` (PLAYING, lever ready, a ball in play, no pull in progress), `lever_release` (PLAYING and a pull in progress; releases on the next decision, no timed release), `jiggle` (a ball in play, lever idle, the game's jiggle gate open), `skip` (PLAYING and skip usable). Tulip pickers use the shared `choose:<i>` / `pick:<i>` picker. |
+| event (EventMemory) | `flip:<slot>` (0-based, the card grid's slot order; PLAYING, the card face down and in play, its handler wired, fewer than two cards up, attempts left above zero), `skip` (PLAYING, no card face up, skip usable). |
+| event (EventGoFish) | `ask:<i>` (index into the player's hand; PLAYING, no dialogue up, card face up and still wired), `leave` (skip reward usable, no dialogue, and PLAYING or the hand is empty). The opponent's ids and the draw pile are hidden; their counts are in eventState. |
+| event (EventMontyHall) | `pick:<i>` (first pick among the three teleporters), `stay` / `switch` (second pick: keep the first teleporter or take the other closed one), `replay` (play-again card, chips >= replay cost), `leave` (before the first pick or on the replay offer, skip usable). The bridge keeps the first pick itself, because the game drops the connections on it. |
+| event (EventThreeCardMonte) | `start` (PLAYING, start button usable, chips >= cost), `skip` (PLAYING and skip usable; the label shows the HP cost), `pick:<slot>` (slot 0-2, left to right, once the shuffle has finished and the cards are wired). |
+| event (EventInterrogation) | `left` / `right` (answer option A or B; PLAYING, both option titles set, the button clickable). No skip. The answers are judged from hidden state, so the adapter never reads `correct_button`, `both_correct` or MetaProgression. |
 | land_card_choice | `land:<i>` (index into the choosable cards in display order; split-mode history cards that are no longer wired to the handler are not offered) |
 | run_lost / run_won | `main_menu`, `try_again` |
 
@@ -245,6 +256,7 @@ Text: all names and descriptions are English plain text. The bridge sets `Transl
   func perform(ctx: Dictionary, action_id: String) -> bool   # false = id not recognised
   func fingerprint(ctx: Dictionary) -> String    # phase-specific state summary (see below)
   func realtime(ctx: Dictionary) -> Variant      # RealtimeView or null
+  func event_state(ctx: Dictionary) -> Variant   # optional; Dictionary or null, see §4.1. Only read when the method exists
   func error_text(ctx: Dictionary) -> String     # visible error feedback after a rejected action, "" if none
   ```
 
@@ -275,13 +287,17 @@ Text: all names and descriptions are English plain text. The bridge sets `Transl
 The user's decision is that real-time mechanics are exposed faithfully and never frozen or neutralised. If the agent struggles with them because of model latency, that's acceptable. The known cases (details in Notes/events.md):
 
 - **EventCryptoBro:**
-  - The value updates every 0.2 s of game time.
-  - Actions: buy, then sell. The skip button appears only when the player can't afford to buy.
-  - `realtime` exposes the current value, tick count, elapsed time, visible chart history, cost and the sell/skip availability. Market state and future values are hidden.
+  - The value updates every 0.2 s of game time. The bridge records each tick after the game's own tick handler (a timeout connection made after the scene's), so `realtime.history` lists every tick as `{ tick, value, direction }`.
+  - Actions: buy, then sell, with skip usable while PLAYING. The skip button hides on buy, so it is offered only before the purchase.
+  - `realtime` has `elapsedMs` (game time since the buy, 0 before it), `values` (the current value, tick count, cost, the held/sold state, chart end, seconds to the next tick, and `highestValue` and `soldValue` after the sale) and the top-level `history`. Live values are never part of the fingerprint. Crypto Bro has no `eventState`.
 - **EventPachinko:**
-  - The lever is press-then-release, and launch strength depends on when it's released.
-  - Expose `lever_press` and `lever_release` as separate actions, executed when received, and expose the current lever frame in `realtime`.
-  - Jiggle has a 3 s cooldown.
+  - The lever is press-then-release. `lever_press` pulls it and `lever_release` releases it on the next decision, with no timed release and no launch-strength prediction (`launchStrengthIfReleasedNow` is not exposed).
+  - `realtime` has `elapsedMs` (`msSincePress` while the lever is held, else 0) and `values`: the lever frame and animation (`pullFrame`, `leverAnimation`, `leverBeingPulled`, `leverCanBePulled`), the ball position and velocity while a ball is in play (null otherwise), `jiggleReady` and `jiggleCooldownMs` (3 s cooldown). It has no history.
+  - `eventState` has the slow state: the packages (name, cost, affordable, chosen), the tulips (type, name, description, position), `prizeCardId`, `ballsRemaining` and `skipAvailable`.
+  - The game does not guard its package cards, so a second click would charge again. The bridge therefore marks the package as chosen on perform, per event instance, and also treats a ball in play or a queued ball as chosen. While a ball is in play with nothing legal, the decision is empty and the bridge is busy.
+  - The game re-enables the lever on any later dialogue clear (`_on_MacroController_dialogue_cleared` is not one-shot). This is a game quirk. The bridge does not work around it.
+- **Harness ruling: Three card monte shuffle.** The agent does not see the shuffle's final mapping. It sees only what a watching player sees. Before Start, `initialCards` lists the three face-up ids by slot. During the shuffle, the bridge samples the left-to-right order every frame and appends each change to `shuffleLog` as the permutation of the previous order (`[1,0,2]` means the first two swapped). At the pick stage the observation's `eventState` carries `initialCards` and `shuffleLog` but not the final slot-to-card mapping, and the cards stay face down. Three card monte has no `realtime`: nothing in it changes on a clock.
+- **Harness ruling: Interrogation question.** The question text is the observation's `dialogue` field. It is non-clearable (`can_clear` stays false during the question, so the bridge never clears it). `eventState` carries the question number, the total, and options A and B as `{ letter, title, description }`. The answers are judged from hidden state, which is never exposed.
 
 While a real-time element is active, its decision stays settled as the values change. `act` returns as soon as the action has been applied and the decision is settled again; it doesn't wait for the clock.
 

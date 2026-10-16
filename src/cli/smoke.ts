@@ -16,6 +16,7 @@ import {
   actionKind,
   choosePolicyAction,
   nextActedInEvent,
+  realtimeDelayMs,
   type PolicyContext,
 } from "./smoke-policy.js";
 
@@ -180,6 +181,8 @@ async function playLoop(
   // Whether the previous action was taken in an event decision, so the policy knows it is still in that event visit.
   let actedInEvent = false;
   let unsettledRetries = 0;
+  // The seq of the real-time decision that has already been paced, so each one waits only once.
+  let pacedSeq: number | undefined;
   for (;;) {
     run.trackObservation(observation);
     await run.record({ kind: "observation", observation });
@@ -189,6 +192,16 @@ async function playLoop(
     const reached = stopAt(observation);
     if (reached !== undefined) {
       return reached;
+    }
+    // A real-time decision waits a seeded delay, then is observed again, so that the policy acts on the moved state.
+    // The first policy has no generator and never waits.
+    if (observation.realtime !== null && observation.settled && run.random !== undefined && pacedSeq !== observation.seq) {
+      pacedSeq = observation.seq;
+      const delayMs = realtimeDelayMs(run.random);
+      await run.record({ kind: "pace", seq: observation.seq, delayMs });
+      await sleep(delayMs);
+      observation = await run.client.wait();
+      continue;
     }
     const choice = choosePolicyAction(observation, policyContext(run, actedInEvent));
     if (choice.kind === "stop") {
@@ -360,6 +373,12 @@ async function finish(run: SmokeRun, outcome: StopResult): Promise<void> {
   for (const entry of rejected) {
     console.log(`  ${entry.actionId}: ${entry.errorText}`);
   }
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
 }
 
 function countsSince(now: ReadonlyMap<string, number>, before: ReadonlyMap<string, number>): Map<string, number> {

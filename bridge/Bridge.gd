@@ -29,6 +29,7 @@ const HANDLER_FILES := [
 	"Encounter.gd",
 	"RoomChoice.gd",
 	"events/EventShopCardRemoval.gd",
+	"events/EventMemory.gd",
 	"events/SimpleChoiceEvent.gd",
 	"events/EventSofaSleeper.gd",
 	"events/EventCollectorHeal.gd",
@@ -40,6 +41,12 @@ const HANDLER_FILES := [
 	"events/EventCounterfeiterFlip.gd",
 	"events/EventCounterfeiterSticker.gd",
 	"events/EventRatMaze.gd",
+	"events/EventGoFish.gd",
+	"events/EventMontyHall.gd",
+	"events/EventThreeCardMonte.gd",
+	"events/EventCryptoBro.gd",
+	"events/EventPachinko.gd",
+	"events/EventInterrogation.gd",
 ]
 const NEWLINE_BYTE := 10
 const SETTLE_FRAMES := 3
@@ -585,7 +592,15 @@ func _observation(frame: Dictionary) -> Dictionary:
 		"encounter": encounter,
 		"dialogue": _observer.dialogue_text(macro) if macro != null else null,
 		"realtime": handler.realtime(ctx) if handler != null else null,
+		"eventState": _event_state(handler, ctx),
 	}
+
+
+# Slow-changing event state, read only from handlers that implement event_state. Other handlers have no such method.
+func _event_state(handler: Variant, ctx: Dictionary) -> Variant:
+	if handler == null or not handler.has_method("event_state"):
+		return null
+	return handler.event_state(ctx)
 
 
 func _offers_action(action_id: String) -> bool:

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Decision, EncounterState, Observation, SideState } from "../protocol/index.js";
 import { mulberry32 } from "./prng.js";
-import { choosePolicyAction, nextActedInEvent } from "./smoke-policy.js";
+import { choosePolicyAction, nextActedInEvent, realtimeDelayMs, REALTIME_DELAY_MAX_MS } from "./smoke-policy.js";
 
 function side(score: number | null): SideState {
   return {
@@ -42,6 +42,7 @@ function observation(decision: Decision | null, enc: EncounterState | null = nul
     encounter: enc,
     dialogue: null,
     realtime: null,
+    eventState: null,
   };
 }
 
@@ -343,5 +344,29 @@ describe("choosePolicyAction with the explore policy", () => {
       });
     };
     expect(choose(11)).toEqual(choose(11));
+  });
+});
+
+describe("realtimeDelayMs", () => {
+  it("draws zero for the lowest value and the maximum for the highest", () => {
+    expect(realtimeDelayMs(() => 0)).toBe(0);
+    expect(realtimeDelayMs(() => 0.999999)).toBe(REALTIME_DELAY_MAX_MS);
+  });
+
+  it("is uniform over 0 to 2500 ms", () => {
+    expect(realtimeDelayMs(() => 0.5)).toBe(1250);
+    expect(REALTIME_DELAY_MAX_MS).toBe(2500);
+  });
+
+  it("is reproducible from the same seeded generator", () => {
+    const draws = (seed: number): number[] => {
+      const random = mulberry32(seed);
+      return [realtimeDelayMs(random), realtimeDelayMs(random), realtimeDelayMs(random)];
+    };
+    expect(draws(7)).toEqual(draws(7));
+    for (const delay of draws(7)) {
+      expect(delay).toBeGreaterThanOrEqual(0);
+      expect(delay).toBeLessThanOrEqual(REALTIME_DELAY_MAX_MS);
+    }
   });
 });

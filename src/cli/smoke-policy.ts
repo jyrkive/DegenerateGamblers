@@ -39,6 +39,14 @@ export interface PolicyContext {
   explore?: ExploreContext | undefined;
 }
 
+export const REALTIME_DELAY_MAX_MS = 2500;
+
+// Waits before a decision on a real-time element, so that the chart or the lever has moved when the policy acts.
+// The draw is uniform over 0 to REALTIME_DELAY_MAX_MS and comes from the run's seeded generator.
+export function realtimeDelayMs(random: () => number): number {
+  return Math.round(random() * REALTIME_DELAY_MAX_MS);
+}
+
 // The kind of an action is the text before its first colon, so "pick:2" and "pick:0" share the kind "pick".
 export function actionKind(actionId: string): string {
   return actionId.split(":")[0] ?? actionId;

@@ -58,6 +58,7 @@ describe("protocol schemas", () => {
       encounter: null,
       dialogue: null,
       realtime: null,
+      eventState: null,
     });
     expect(parsed.success).toBe(true);
   });
@@ -70,6 +71,21 @@ describe("protocol schemas", () => {
       decision: null,
       run: null,
       encounter: null,
+      realtime: null,
+      eventState: null,
+    });
+    expect(parsed.success).toBe(false);
+  });
+
+  it("rejects an observation that omits eventState", () => {
+    const parsed = observationSchema.safeParse({
+      seq: 0,
+      settled: false,
+      phase: "busy",
+      decision: null,
+      run: null,
+      encounter: null,
+      dialogue: null,
       realtime: null,
     });
     expect(parsed.success).toBe(false);
@@ -85,8 +101,67 @@ describe("protocol schemas", () => {
       encounter: null,
       dialogue: "Welcome back!",
       realtime: { elapsedMs: 1200, values: { currentValue: 3.5, sold: false, label: "up" }, history: [1, 2, 3] },
+      eventState: null,
     });
     expect(parsed.success).toBe(true);
+  });
+
+  it("accepts nested realtime values and history records", () => {
+    const parsed = observationSchema.safeParse({
+      seq: 4,
+      settled: true,
+      phase: "event",
+      decision: null,
+      run: null,
+      encounter: null,
+      dialogue: null,
+      realtime: {
+        elapsedMs: 0,
+        values: { leverAnimation: "down", pullFrame: null, ball: { x: 444, y: 286, vx: null, vy: 0.5 } },
+        history: [{ tick: 1, value: 200, direction: "up" }, { tick: 2, value: 180, direction: "down" }],
+      },
+      eventState: null,
+    });
+    expect(parsed.success).toBe(true);
+  });
+
+  it("accepts an eventState record with nested lists and nulls", () => {
+    const parsed = observationSchema.safeParse({
+      seq: 5,
+      settled: true,
+      phase: "event",
+      decision: null,
+      run: null,
+      encounter: null,
+      dialogue: "Which machine is honest?",
+      realtime: null,
+      eventState: {
+        questionNumber: 1,
+        totalQuestions: 3,
+        options: [
+          { letter: "A", title: "Machine A", description: "Pays out often." },
+          { letter: "B", title: "Machine B", description: "" },
+        ],
+        shuffleLog: [[1, 0, 2], []],
+        firstPick: null,
+      },
+    });
+    expect(parsed.success).toBe(true);
+  });
+
+  it("rejects an eventState value that is not JSON", () => {
+    const parsed = observationSchema.safeParse({
+      seq: 5,
+      settled: true,
+      phase: "event",
+      decision: null,
+      run: null,
+      encounter: null,
+      dialogue: null,
+      realtime: null,
+      eventState: { handle: () => 1 },
+    });
+    expect(parsed.success).toBe(false);
   });
 
   it("rejects a phase outside the protocol", () => {

@@ -32,6 +32,7 @@ const OBSERVATION = {
   encounter: null,
   dialogue: null,
   realtime: null,
+  eventState: null,
 };
 
 const openBridges: FakeBridge[] = [];
