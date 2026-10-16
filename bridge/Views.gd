@@ -276,6 +276,12 @@ func is_usable_button(button: Variant) -> bool:
 	return not bool(_prop(button, "is_disabled", false))
 
 
+func is_card_moving(card: Variant) -> bool:
+	var movement: Variant = _prop(card, "movement_handler", null)
+	var tween: Variant = _prop(movement, "position_tween", null)
+	return tween is Tween and (tween as Tween).is_running()
+
+
 func valid_object(obj: Object, prop_name: String) -> Object:
 	if not is_instance_valid(obj):
 		return null

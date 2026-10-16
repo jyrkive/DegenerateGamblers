@@ -50,6 +50,8 @@ const HANDLER_FILES := [
 ]
 const NEWLINE_BYTE := 10
 const SETTLE_FRAMES := 3
+# The deck display counts as still after its position is unchanged for this many frames.
+const DECK_STILL_FRAMES := 3
 # A dialogue is cleared only after it has been continuously shown this many frames, so the bridge is never faster than a
 # human. This avoids races with events that defer state changes after showing a dialogue (ChangeDirection).
 const DIALOGUE_MIN_FRAMES := 10
@@ -88,6 +90,9 @@ var _frame_task := -1
 var _frame_result: Dictionary = {}
 var _frame_readback_pending := false
 var _warned_sync_capture := false
+var _ended_events := {}
+var _deck_position: Variant = null
+var _deck_still_frames := 0
 
 
 func _ready() -> void:
@@ -307,6 +312,9 @@ func _act(id: int, params: Dictionary) -> Dictionary:
 	var handler: Variant = before["handler"]
 	if handler == null or not handler.perform(before["ctx"], str(action_id)):
 		return _error(id, "internal", "handler did not perform action: " + str(action_id))
+	var ended_node: Variant = before["event_node"]
+	if is_instance_valid(ended_node) and handler.has_method("ends_event") and handler.ends_event(str(action_id)):
+		_ended_events[ended_node.get_instance_id()] = true
 	var start_signature := _settled_signature
 	var start_seq := _seq
 	if not await _await_change(start_signature):
@@ -607,13 +615,23 @@ func _build_ctx() -> Dictionary:
 	if _observer != null and _observer.is_macro(scene):
 		macro = scene
 		game_controller = _views.valid_object(macro, "game_controller") as Node
+	var deck_idle: bool = macro != null and bool(_observer.deck_idle(macro)) and _deck_still_frames >= DECK_STILL_FRAMES
 	return {
 		"scene": scene,
 		"macro": macro,
 		"game_controller": game_controller,
 		"views": _views,
 		"observer": _observer,
+		"deck_idle": deck_idle,
+		# Quiet means idle with the game PLAYING and no dialogue showing (clearable or not). Fallback timers count only
+		# quiet frames, so a dialogue wait before an animation never counts toward a fallback.
+		"deck_quiet": deck_idle and InteractionState.current_state == InteractionState.States.PLAYING and not _dialogue_showing(macro),
 	}
+
+
+func _dialogue_showing(macro: Node) -> bool:
+	var manager: Variant = _views.valid_object(macro, "dialogue_manager")
+	return manager != null and bool(manager.get("showing_dialogue"))
 
 
 func _compute_frame() -> Dictionary:
@@ -626,6 +644,7 @@ func _compute_frame() -> Dictionary:
 		"ready": false,
 		"decision": null,
 		"signature": "",
+		"event_node": null,
 	}
 	if _observer == null:
 		return frame
@@ -637,12 +656,25 @@ func _compute_frame() -> Dictionary:
 	var phase: String = handler.phase(ctx)
 	var decision: Dictionary = handler.decision(ctx)
 	decision["phase"] = phase
+	var event_node: Variant = _event_node(handler, ctx)
+	var ended := _is_ended(event_node)
+	var fingerprint: String = handler.fingerprint(ctx)
+	if ended:
+		fingerprint += ",ended"
 	frame["handler"] = handler
 	frame["phase"] = phase
 	frame["decision"] = decision
-	frame["signature"] = _signature(phase, decision, handler.fingerprint(ctx))
+	frame["event_node"] = event_node
+	frame["signature"] = _signature(phase, decision, fingerprint, _deck_size(phase, ctx))
 	# An empty action list is a mid-transition state (e.g. a lucky charm pickup effect), so it is never settled.
-	frame["ready"] = handler.is_ready(ctx) and _globals_ready() and not (decision.get("actions", []) as Array).is_empty()
+	frame["ready"] = (
+		handler.is_ready(ctx)
+		and _globals_ready()
+		and _event_node_live(event_node)
+		and not ended
+		and _deck_idle(phase, ctx)
+		and not (decision.get("actions", []) as Array).is_empty()
+	)
 	return frame
 
 
@@ -657,14 +689,68 @@ func _globals_ready() -> bool:
 	return not InteractionState.debouncing and not NavigationController.debouncing
 
 
-func _signature(phase: String, decision: Dictionary, fingerprint: String) -> String:
+func _signature(phase: String, decision: Dictionary, fingerprint: String, deck_size: int) -> String:
 	var parts: Array[String] = [phase]
 	for action in decision.get("actions", []):
 		parts.append(str(action["id"]))
 	for index in (decision.get("options", []) as Array).size():
 		parts.append(_option_key(decision["options"][index], index))
 	parts.append(fingerprint)
+	if deck_size >= 0:
+		parts.append("deck=%d" % deck_size)
 	return "|".join(parts)
+
+
+func _outside_encounter(phase: String, ctx: Dictionary) -> bool:
+	return phase != PHASE_ENCOUNTER and phase != PHASE_ENCOUNTER_CHOICE and ctx["macro"] != null
+
+
+# The deck size joins the signature outside encounters, where the deck changes between decisions. -1 means not counted.
+func _deck_size(phase: String, ctx: Dictionary) -> int:
+	if not _outside_encounter(phase, ctx):
+		return -1
+	return _observer.deck_size(ctx["macro"])
+
+
+func _deck_idle(phase: String, ctx: Dictionary) -> bool:
+	if not _outside_encounter(phase, ctx):
+		return true
+	return bool(ctx["deck_idle"])
+
+
+# A handler that hosts an event node reports it, so the bridge can tell when that event is leaving.
+func _event_node(handler: Variant, ctx: Dictionary) -> Variant:
+	if handler == null or not handler.has_method("event_node"):
+		return null
+	return handler.event_node(ctx)
+
+
+func _event_node_live(event_node: Variant) -> bool:
+	if event_node == null:
+		return true
+	return is_instance_valid(event_node) and event_node.is_inside_tree() and not event_node.is_queued_for_deletion()
+
+
+func _is_ended(event_node: Variant) -> bool:
+	return is_instance_valid(event_node) and _ended_events.has(event_node.get_instance_id())
+
+
+func _prune_ended_events() -> void:
+	for instance_id in _ended_events.keys():
+		if not is_instance_id_valid(instance_id):
+			_ended_events.erase(instance_id)
+
+
+# Counts the process frames in which the deck display stayed at the same position. Called once per process frame,
+# before any handler tick reads ctx["deck_idle"].
+func _update_deck_still() -> void:
+	var macro: Node = _build_ctx()["macro"]
+	var position: Variant = _observer.deck_display_position(macro) if macro != null else null
+	if position == _deck_position:
+		_deck_still_frames += 1
+		return
+	_deck_position = position
+	_deck_still_frames = 0
 
 
 func _option_key(option: Variant, index: int) -> String:
@@ -680,7 +766,9 @@ func _option_key(option: Variant, index: int) -> String:
 func _track_frame() -> void:
 	if _observer == null:
 		return
+	_update_deck_still()
 	_run_handler_tick()
+	_prune_ended_events()
 	var frame := _compute_frame()
 	_last_signature = str(frame["signature"])
 	_update_phase_log(str(frame["phase"]))
@@ -770,7 +858,7 @@ func _observation(frame: Dictionary) -> Dictionary:
 		"settled": settled,
 		"phase": phase,
 		"decision": _settled_decision if settled else null,
-		"run": _observer.build_run_state(ctx["scene"]),
+		"run": _observer.build_run_state(ctx["scene"], ctx["game_controller"]),
 		"encounter": encounter,
 		"dialogue": _observer.dialogue_text(macro) if macro != null else null,
 		"realtime": handler.realtime(ctx) if handler != null else null,

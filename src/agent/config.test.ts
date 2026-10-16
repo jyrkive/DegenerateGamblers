@@ -28,7 +28,7 @@ describe("loadAgentConfig", () => {
     expect(config.summaryPromptFile).toBe("prompts/summarize.md");
     expect(config.structuredOutput).toBe("auto");
     expect(config.stream).toBe(true);
-    expect(config.includeReasoningInHistory).toBe(false);
+    expect(config.includeReasoningInHistory).toBe(true);
   });
 
   it("accepts stream as true or false and requires it to be a boolean", async () => {

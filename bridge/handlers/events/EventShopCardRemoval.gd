@@ -6,6 +6,7 @@ const SIMPLE_CHOICE_CARDS := "card_array"
 const CARD_CLICK_METHOD := "_on_Card_clicked"
 const LEAVE_METHOD := "_on_SkipEventButton_button_pressed"
 const SKIP_BUTTON := "SkipEventButton"
+const CHOICE_CONTROLLER := "ChoiceController"
 const CHOICE_PREFIX := "event:"
 const LEAVE_ACTION := "leave"
 const TIER_COST_PROPERTIES := {
@@ -13,6 +14,13 @@ const TIER_COST_PROPERTIES := {
 	"EVENT_REMOVAL_SHOP_CHOICE_TWO_NAME": "removal_two_cost",
 	"EVENT_REMOVAL_SHOP_CHOICE_THREE_NAME": "removal_three_cost",
 }
+
+
+# If the removal's completion signal never arrives, the pending pick is released after this many idle frames.
+const DECK_IDLE_FALLBACK_FRAMES := 30
+
+var _pending_removal_id := 0
+var _idle_frames := 0
 
 
 func matches(ctx: Dictionary) -> bool:
@@ -23,8 +31,32 @@ func phase(_ctx: Dictionary) -> String:
 	return "event"
 
 
-func is_ready(_ctx: Dictionary) -> bool:
-	return InteractionState.current_state == InteractionState.States.PLAYING
+func is_ready(ctx: Dictionary) -> bool:
+	var removal = _removal(ctx)
+	if removal == null or InteractionState.current_state != InteractionState.States.PLAYING:
+		return false
+	return not _removal_pending(removal) and not _leave_disabled(removal)
+
+
+func event_node(ctx: Dictionary) -> Variant:
+	return _removal(ctx)
+
+
+func ends_event(action_id: String) -> bool:
+	return action_id == LEAVE_ACTION
+
+
+# Fallback for a missing card_remove_animation_completed: a pending pick is released once the deck has been idle
+# for DECK_IDLE_FALLBACK_FRAMES consecutive quiet frames (idle, PLAYING, no dialogue) after the pick. The note is logged by the bridge.
+func tick(ctx: Dictionary) -> String:
+	if _pending_removal_id == 0:
+		return ""
+	_idle_frames = _idle_frames + 1 if bool(ctx["deck_quiet"]) else 0
+	if _idle_frames < DECK_IDLE_FALLBACK_FRAMES:
+		return ""
+	_pending_removal_id = 0
+	_idle_frames = 0
+	return "EventShopCardRemoval: no card_remove_animation_completed after %d idle frames; pending pick released" % DECK_IDLE_FALLBACK_FRAMES
 
 
 func decision(ctx: Dictionary) -> Dictionary:
@@ -66,6 +98,7 @@ func perform(ctx: Dictionary, action_id: String) -> bool:
 	var card = cards[position]
 	if not _can_pick(ctx, card):
 		return false
+	_await_removal_pick(ctx["macro"], removal, removal.get_node_or_null(CHOICE_CONTROLLER))
 	card.card_clicked.emit()
 	return true
 
@@ -144,3 +177,32 @@ func _removal(ctx: Dictionary) -> Variant:
 	if simple == null:
 		return null
 	return ctx["observer"].find_child_scene(simple, EVENT_NAME)
+
+
+func _leave_disabled(removal) -> bool:
+	var button = removal.get_node_or_null(SKIP_BUTTON)
+	return not is_instance_valid(button) or bool(button.get("is_disabled"))
+
+
+func _removal_pending(removal) -> bool:
+	return _pending_removal_id == removal.get_instance_id()
+
+
+# The pick in the event's ChoiceController starts the removal, which changes the deck until its animation ends.
+func _await_removal_pick(macro, removal, controller) -> void:
+	if not is_instance_valid(controller):
+		return
+	var on_pick := Callable(self, "_on_removal_picked").bind(macro, removal.get_instance_id())
+	if not controller.choice_made_with_origin.is_connected(on_pick):
+		controller.choice_made_with_origin.connect(on_pick, CONNECT_ONE_SHOT)
+
+
+func _on_removal_picked(_origin, _choices, _choice_index, macro, removal_id: int) -> void:
+	_pending_removal_id = removal_id
+	_idle_frames = 0
+	if not macro.card_remove_animation_completed.is_connected(_on_removal_finished):
+		macro.card_remove_animation_completed.connect(_on_removal_finished, CONNECT_ONE_SHOT)
+
+
+func _on_removal_finished() -> void:
+	_pending_removal_id = 0

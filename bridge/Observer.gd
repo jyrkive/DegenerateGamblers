@@ -78,7 +78,7 @@ func fallback_phase(scene: Node, macro: Node, game_controller: Node) -> String:
 	return PHASE_BUSY
 
 
-func build_run_state(scene: Node) -> Variant:
+func build_run_state(scene: Node, game_controller: Node) -> Variant:
 	if not is_macro(scene):
 		return null
 	var deck: Array[Dictionary] = []
@@ -95,8 +95,9 @@ func build_run_state(scene: Node) -> Variant:
 	for relic_id in _prop(scene, "player_relics", []):
 		relics.append(_relic_view(str(relic_id)))
 	var charms: Array[Dictionary] = []
-	# The game's missing-HP input for Walking Under Ladder: max minus current, from the run state.
-	var missing_hp: int = int(_prop(scene, "player_max_hitpoints", 0)) - int(_call(scene, "get_player_hitpoints", 0))
+	var vitals := _run_vitals(scene, game_controller)
+	# The game's missing-HP input for Walking Under Ladder: max minus current, from the same values as the run state.
+	var missing_hp: int = int(vitals["maxHp"]) - int(vitals["hp"])
 	for charm in _prop(scene, "player_lucky_charms", []):
 		if typeof(charm) == TYPE_DICTIONARY:
 			charms.append(_charm_dict_view(charm, missing_hp, deck_ids))
@@ -104,14 +105,55 @@ func build_run_state(scene: Node) -> Variant:
 		"seed": SeededRNG.get_run_seed(),
 		"floor": str(_prop(scene, "floor_name", "")),
 		"encounterCount": int(_prop(scene, "encounter_count", 0)),
-		"hp": int(_call(scene, "get_player_hitpoints", 0)),
-		"maxHp": int(_prop(scene, "player_max_hitpoints", 0)),
-		"chips": int(_call(scene, "get_player_chips", 0)),
+		"hp": vitals["hp"],
+		"maxHp": vitals["maxHp"],
+		"chips": vitals["chips"],
 		"deck": deck,
 		"relics": relics,
 		"luckyCharms": charms,
 		"room": _room_view(_prop(scene, "current_room", null)),
 	}
+
+
+# During an encounter the run's values are the encounter's player side, which the game copies back to the run only at
+# the encounter's end. Outside encounters the run state is read from the macro.
+func _run_vitals(scene: Node, game_controller: Node) -> Dictionary:
+	var side := _views.valid_object(game_controller, "player") as Node
+	if side == null:
+		return {
+			"hp": int(_call(scene, "get_player_hitpoints", 0)),
+			"maxHp": int(_prop(scene, "player_max_hitpoints", 0)),
+			"chips": int(_call(scene, "get_player_chips", 0)),
+		}
+	return {
+		"hp": int(side.get("hitpoints")),
+		"maxHp": int(side.get("max_hitpoints")),
+		"chips": int(side.get("chips")),
+	}
+
+
+func deck_size(macro: Node) -> int:
+	return (_prop(macro, "player_deck", []) as Array).size()
+
+
+# The rest position of the deck display varies with context (6,265 in deck selection, 0,420 in events), so it is not
+# compared here. The bridge tracks whether the position stays unchanged across frames. Busy means a deck display
+# tween is running or a card copy is left under the macro.
+func deck_display_position(macro: Node) -> Variant:
+	var deck_display := _views.valid_object(macro, "deck_display") as Node2D
+	if deck_display == null:
+		return null
+	return deck_display.position
+
+
+func deck_idle(macro: Node) -> bool:
+	var deck_tween: Tween = macro.get("deck_display_movement_tween")
+	if deck_tween != null and deck_tween.is_running():
+		return false
+	for child in macro.get_children():
+		if child is Card:
+			return false
+	return true
 
 
 func build_encounter_state(macro: Node, game_controller: Node) -> Variant:

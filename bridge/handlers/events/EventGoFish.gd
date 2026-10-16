@@ -4,6 +4,11 @@ const EVENT_NAME := "EventGoFish"
 const ASK_METHOD := "_on_Card_clicked"
 const ASK_PREFIX := "ask:"
 const LEAVE_ACTION := "leave"
+# If the add animation's completion signal never arrives, the ask is released after this many idle frames.
+const DECK_IDLE_FALLBACK_FRAMES := 30
+
+var _pending_add_id := 0
+var _idle_frames := 0
 
 
 func matches(ctx: Dictionary) -> bool:
@@ -16,8 +21,33 @@ func phase(_ctx: Dictionary) -> String:
 
 # Asks are offered while PLAYING with no dialogue up. The opening deal is complete once the hand and the opponent's
 # hand are full and the skip button is shown (EventGoFish.gd:256-263).
+# An ask adds a card to the deck only once its add animation has ended, so the event is not ready until then.
 func is_ready(ctx: Dictionary) -> bool:
+	var event = _event(ctx)
+	if event == null or _pending_add_id == event.get_instance_id() or _leave_disabled(event):
+		return false
 	return not _legal_actions(ctx).is_empty()
+
+
+func event_node(ctx: Dictionary) -> Variant:
+	return _event(ctx)
+
+
+func ends_event(action_id: String) -> bool:
+	return action_id == LEAVE_ACTION
+
+
+# Fallback for a missing card_add_animation_completed: an ask is released once the deck has been quiet for
+# DECK_IDLE_FALLBACK_FRAMES consecutive quiet frames (idle, PLAYING, no dialogue) after the perform. The note is logged by the bridge.
+func tick(ctx: Dictionary) -> String:
+	if _pending_add_id == 0:
+		return ""
+	_idle_frames = _idle_frames + 1 if bool(ctx["deck_quiet"]) else 0
+	if _idle_frames < DECK_IDLE_FALLBACK_FRAMES:
+		return ""
+	_pending_add_id = 0
+	_idle_frames = 0
+	return "EventGoFish: no card_add_animation_completed after %d idle frames; pending ask released" % DECK_IDLE_FALLBACK_FRAMES
 
 
 func decision(ctx: Dictionary) -> Dictionary:
@@ -45,6 +75,7 @@ func perform(ctx: Dictionary, action_id: String) -> bool:
 		var hand: Array = event.get("player_cards")
 		if index < 0 or index >= hand.size() or not _ask_legal(ctx, hand[index]):
 			return false
+		_await_card_added(ctx, event)
 		hand[index].card_clicked.emit()
 		return true
 	if action_id == LEAVE_ACTION:
@@ -144,6 +175,23 @@ func _leave_legal(ctx: Dictionary) -> bool:
 func _dialogue_showing(ctx: Dictionary) -> bool:
 	var manager: Variant = ctx["views"].valid_object(ctx["macro"], "dialogue_manager")
 	return manager != null and bool(manager.get("showing_dialogue"))
+
+
+func _leave_disabled(event) -> bool:
+	var button = event.get("skip_reward_button")
+	return not is_instance_valid(button) or bool(button.get("is_disabled"))
+
+
+func _await_card_added(ctx: Dictionary, event) -> void:
+	_pending_add_id = event.get_instance_id()
+	_idle_frames = 0
+	var macro = ctx["macro"]
+	if not macro.card_add_animation_completed.is_connected(_on_card_added):
+		macro.card_add_animation_completed.connect(_on_card_added, CONNECT_ONE_SHOT)
+
+
+func _on_card_added() -> void:
+	_pending_add_id = 0
 
 
 func _event(ctx: Dictionary) -> Variant:

@@ -16,8 +16,23 @@ func phase(_ctx: Dictionary) -> String:
 	return "event"
 
 
-func is_ready(_ctx: Dictionary) -> bool:
-	return InteractionState.current_state == InteractionState.States.PLAYING
+# The cards are shown and wired at frame 12 of the intro, after the dialogue clear may already have set PLAYING.
+# Affordability is not part of readiness: an unaffordable card is simply not offered.
+func is_ready(ctx: Dictionary) -> bool:
+	var event = _event(ctx)
+	if event == null or InteractionState.current_state != InteractionState.States.PLAYING or event.get("ending_event"):
+		return false
+	var shop_cards: Node2D = event.get("shop_cards")
+	if not is_instance_valid(shop_cards) or not shop_cards.visible:
+		return false
+	for card in event.get(CARD_ARRAY):
+		if is_instance_valid(card) and not card.is_queued_for_deletion() and not ctx["views"].is_connected_to(card, "card_clicked", event, CARD_CLICK_METHOD):
+			return false
+	return true
+
+
+func event_node(ctx: Dictionary) -> Variant:
+	return _event(ctx)
 
 
 func decision(ctx: Dictionary) -> Dictionary:

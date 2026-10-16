@@ -10,6 +10,11 @@ const CHOICE_ACTIONS := {
 	"EVENT_SOFA_SLEEPER_CHOICE_TWO_NAME": "wallet",
 }
 const REMOVE_ACTION := "remove"
+# If the removal's completion signal never arrives, the pending pick is released after this many idle frames.
+const DECK_IDLE_FALLBACK_FRAMES := 30
+
+var _pending_removal_id := 0
+var _idle_frames := 0
 
 
 func matches(ctx: Dictionary) -> bool:
@@ -20,10 +25,30 @@ func phase(_ctx: Dictionary) -> String:
 	return "event"
 
 
-# Choice cards are dealt in and the state becomes PLAYING on the first card (EventSofaSleeper.gd:153).
+# Choice cards are dealt in and the state becomes PLAYING on the first card (EventSofaSleeper.gd:153). The event is not
+# ready from a remove pick until its removal animation has ended.
 func is_ready(ctx: Dictionary) -> bool:
 	var event = _event(ctx)
-	return InteractionState.current_state == InteractionState.States.PLAYING and event != null and (_choice_cards(event)).size() > 0
+	if event == null or InteractionState.current_state != InteractionState.States.PLAYING or _choice_cards(event).size() == 0:
+		return false
+	return _pending_removal_id != event.get_instance_id()
+
+
+func event_node(ctx: Dictionary) -> Variant:
+	return _event(ctx)
+
+
+# Fallback for a missing card_remove_animation_completed: a pending pick is released once the deck has been quiet for
+# DECK_IDLE_FALLBACK_FRAMES consecutive frames after the pick. The returned note is logged by the bridge.
+func tick(ctx: Dictionary) -> String:
+	if _pending_removal_id == 0:
+		return ""
+	_idle_frames = _idle_frames + 1 if bool(ctx["deck_quiet"]) else 0
+	if _idle_frames < DECK_IDLE_FALLBACK_FRAMES:
+		return ""
+	_pending_removal_id = 0
+	_idle_frames = 0
+	return "EventSofaSleeper: no card_remove_animation_completed after %d idle frames; pending pick released" % DECK_IDLE_FALLBACK_FRAMES
 
 
 func decision(ctx: Dictionary) -> Dictionary:
@@ -57,6 +82,8 @@ func perform(ctx: Dictionary, action_id: String) -> bool:
 		return true
 	for card in _choice_cards(event):
 		if is_instance_valid(card) and _action_for(card) == action_id and _is_offered(ctx, card):
+			if action_id == REMOVE_ACTION:
+				_await_removal_pick(ctx["macro"], event, event.get("choice_controller"))
 			card.card_clicked.emit()
 			return true
 	return false
@@ -104,6 +131,25 @@ func _is_offered(ctx: Dictionary, card) -> bool:
 # The choice cards are a local in the game's _ready() (EventSofaSleeper.gd:91), so they are found in the scene tree.
 func _choice_cards(event) -> Array:
 	return event.find_children("*", "Card", true, false)
+
+
+func _await_removal_pick(macro, event, controller) -> void:
+	if not is_instance_valid(controller):
+		return
+	var on_pick := Callable(self, "_on_removal_picked").bind(macro, event.get_instance_id())
+	if not controller.choice_made_with_origin.is_connected(on_pick):
+		controller.choice_made_with_origin.connect(on_pick, CONNECT_ONE_SHOT)
+
+
+func _on_removal_picked(_origin, _choices, _choice_index, macro, event_id: int) -> void:
+	_pending_removal_id = event_id
+	_idle_frames = 0
+	if not macro.card_remove_animation_completed.is_connected(_on_removal_finished):
+		macro.card_remove_animation_completed.connect(_on_removal_finished, CONNECT_ONE_SHOT)
+
+
+func _on_removal_finished() -> void:
+	_pending_removal_id = 0
 
 
 func _event(ctx: Dictionary) -> Variant:

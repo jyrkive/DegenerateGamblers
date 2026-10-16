@@ -16,8 +16,24 @@ func phase(_ctx: Dictionary) -> String:
 	return "event"
 
 
-func is_ready(_ctx: Dictionary) -> bool:
-	return InteractionState.current_state == InteractionState.States.PLAYING
+# The cards are dealt one by one, so the shop is ready only when every card is shown and none is still moving.
+func is_ready(ctx: Dictionary) -> bool:
+	var event = _event(ctx)
+	if event == null or InteractionState.current_state != InteractionState.States.PLAYING or _leave_disabled(event):
+		return false
+	var views = ctx["views"]
+	for card in event.get(CARD_ARRAY):
+		if not is_instance_valid(card) or not views.is_shown(card) or views.is_card_moving(card):
+			return false
+	return true
+
+
+func event_node(ctx: Dictionary) -> Variant:
+	return _event(ctx)
+
+
+func ends_event(action_id: String) -> bool:
+	return action_id == LEAVE_ACTION
 
 
 func decision(ctx: Dictionary) -> Dictionary:
@@ -92,6 +108,11 @@ func _can_buy(ctx: Dictionary, index: int) -> bool:
 	if not views.is_connected_to(card, "card_clicked", event, CARD_CLICK_METHOD):
 		return false
 	return int(macro.get_player_chips()) >= int(event.get("shop_card_price"))
+
+
+func _leave_disabled(event) -> bool:
+	var button = event.get("shop_finished_button")
+	return not is_instance_valid(button) or bool(button.get("is_disabled"))
 
 
 func _event(ctx: Dictionary) -> Variant:
