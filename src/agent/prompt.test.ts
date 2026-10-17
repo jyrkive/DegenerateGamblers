@@ -161,13 +161,28 @@ describe("buildMoveSchema", () => {
     expect(root.additionalProperties).toBe(false);
     const { memory: memoryShape } = root.properties;
     const ops = JSON.stringify(memoryShape);
-    for (const name of ["save", "edit", "delete", "load"]) {
+    for (const name of ["save", "edit", "conditions", "delete", "load"]) {
       expect(ops).toContain(`"enum":["${name}"]`);
     }
-    // Each of the four op shapes lists all seven keys as required, strict mode.
-    const allKeys = '"required":["op","path","title","text","conditions","old","new"]';
-    expect(ops.split(allKeys)).toHaveLength(5);
+    // Each of the five op shapes lists all nine keys as required, strict mode.
+    const allKeys = '"required":["op","path","title","text","conditions","add","remove","old","new"]';
+    expect(ops.split(allKeys)).toHaveLength(6);
     expect(ops).toContain('"additionalProperties":false');
+  });
+
+  it("gives the conditions op nullable add and remove lists of conditions, and null for the rest of its keys", () => {
+    const { schema } = buildMoveSchema(["x"], true);
+    const root = schema as { properties: { memory: { anyOf: { items: { anyOf: { properties: Record<string, unknown> }[] } }[] } } };
+    const shapes = root.properties.memory.anyOf[1]?.items.anyOf ?? [];
+    const conditionsOp = shapes.find((shape) => JSON.stringify(shape.properties.op) === '{"type":"string","enum":["conditions"]}');
+    expect(conditionsOp?.properties).toMatchObject({
+      path: { type: "string" },
+      title: { type: "null" },
+      conditions: { type: "null" },
+      old: { type: "null" },
+      add: { anyOf: [{ type: "null" }, { type: "array", items: { required: ["kind", "id"], additionalProperties: false } }] },
+      remove: { anyOf: [{ type: "null" }, { type: "array", items: { required: ["kind", "id"], additionalProperties: false } }] },
+    });
   });
 });
 
@@ -215,6 +230,31 @@ describe("memory sections", () => {
       ]),
     ).toBe(
       "## Memory\n- saved cards/glitched_card (created cards)\n- saved cards/bard\n- saved floor/tavern/rules (created floor, floor/tavern)",
+    );
+  });
+
+  it("says what a conditions op added and removed, or that it changed nothing", () => {
+    expect(
+      memoryResultSection([
+        {
+          ok: true,
+          op: "conditions",
+          path: "cards/glitched_card",
+          added: [{ kind: "card_offered", id: "166" }],
+          removed: [{ kind: "card_owned", id: "166" }],
+        },
+        { ok: true, op: "conditions", path: "cards/bard", added: [], removed: [] },
+        { ok: true, op: "conditions", path: "cards/x", added: [{ kind: "always", id: null }], removed: [] },
+        {
+          ok: true,
+          op: "conditions",
+          path: "cards/y",
+          added: [{ kind: "chip_owned", id: "305" }],
+          removed: [{ kind: "card_owned", id: "1" }, { kind: "card_owned", id: "2" }],
+        },
+      ]),
+    ).toBe(
+      "## Memory\n- conditions cards/glitched_card: added card_offered 166; removed card_owned 166\n- conditions cards/bard: no change\n- conditions cards/x: added always\n- conditions cards/y: added chip_owned 305; removed card_owned 1, card_owned 2",
     );
   });
 

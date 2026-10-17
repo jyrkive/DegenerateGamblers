@@ -1015,6 +1015,30 @@ describe("runAgentRun: memory", () => {
     );
   });
 
+  it("a conditions op changes the note's conditions and shows what it did in the next Result", async () => {
+    const store = storeWithFloor();
+    const out = await run({
+      memory: { store, runId: "run-test" },
+      waits: [makeObservation(1, ["a"])],
+      replies: [
+        reply(
+          '{"actionId":"a","memory":[{"op":"conditions","path":"floor","add":[{"kind":"card_offered","id":"166"}],"remove":[{"kind":"floor_offered","id":"tavern"}]}]}',
+        ),
+        reply(ANSWER_A),
+      ],
+      acts: [actOk(offering(2)), actOk(terminal(3, "run_lost"))],
+    });
+    expect(out.summary.outcome).toBe("lost");
+    expect(store.get("floor")).toMatchObject({ text: "Text of floor", conditions: [{ kind: "card_offered", id: "166" }] });
+    expect(lastContent(out.model, 1)).toContain(
+      "## Memory\n- conditions floor: added card_offered 166; removed floor_offered tavern",
+    );
+    expect(out.recorder.turns[0]?.memoryOps).toEqual([{ op: "conditions", path: "floor", ok: true }]);
+    expect(out.viewer.events).toContainEqual(
+      expect.objectContaining({ type: "memory", seq: 1, loaded: [], ops: [{ op: "conditions", path: "floor", ok: true }] }),
+    );
+  });
+
   it("a load op shows the memory's text in the next Result and stops its auto-load", async () => {
     const out = await run({
       memory: { store: storeWithFloor(), runId: "run-test" },
@@ -1130,6 +1154,27 @@ describe("runAgentRun: memory", () => {
   };
   const SAVE_OTHER_BLOCK = '```memory\n[{"op":"save","path":"other","title":"Other","text":"o","conditions":[]}]\n```';
   const EDIT_FLOOR_BLOCK = '```memory\n[{"op":"edit","path":"floor","old":"Text of floor","new":"Edited text"}]\n```';
+
+  it("applies a conditions op in the memory block of a summary, and the index shows the new conditions", async () => {
+    const store = storeWithFloor();
+    const conditionsBlock =
+      '```memory\n[{"op":"conditions","path":"floor","add":[{"kind":"card_offered","id":"166"}],"remove":[{"kind":"floor_offered","id":"tavern"}]}]\n```';
+    const out = await run({
+      ...SUMMARY_LOOP,
+      memory: { store, runId: "run-test" },
+      replies: [reply(ANSWER_A, 0, 150), reply(`${conditionsBlock}\n\nA SUMMARY`, 0, 9000), reply(ANSWER_A, 0, 10)],
+    });
+    expect(out.summary.summaries).toBe(1);
+    expect(out.recorder.turns[1]).toMatchObject({
+      kind: "summary",
+      parseError: null,
+      memoryOps: [{ op: "conditions", path: "floor", ok: true }],
+    });
+    expect(store.get("floor")?.conditions).toEqual([{ kind: "card_offered", id: "166" }]);
+    expect(lastContent(out.model, 2)).toContain(
+      "## Summary of the run so far\n\nA SUMMARY\n\n## Memory\n- conditions floor: added card_offered 166; removed floor_offered tavern\n\n## Memory index\nfloor: Floor [card_offered:166]\n\n## Result\n",
+    );
+  });
 
   it("applies the memory block of a summary, keeps the rest as the summary, and records the ops on the summary turn", async () => {
     const out = await run({

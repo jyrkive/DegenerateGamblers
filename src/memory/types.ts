@@ -45,13 +45,15 @@ export interface Memory extends MemoryEntry {
   authorModel: string | null;
 }
 
-export const MEMORY_OP_NAMES = ["save", "edit", "delete", "load"] as const;
+export const MEMORY_OP_NAMES = ["save", "edit", "conditions", "delete", "load"] as const;
 export type MemoryOpName = (typeof MEMORY_OP_NAMES)[number];
 
-// A memory operation whose shape has been checked. The store checks the rules (paths, limits, ids).
+// A memory operation whose shape has been checked. The store checks the rules (paths, limits, ids). A conditions op
+// has at least one condition in add or remove; the lists are empty, not absent, when the agent left them out.
 export type MemoryOp =
   | { op: "save"; path: string; title: string; text: string; conditions: RawCondition[] }
   | { op: "edit"; path: string; old: string; new: string }
+  | { op: "conditions"; path: string; add: RawCondition[]; remove: RawCondition[] }
   | { op: "delete"; path: string }
   | { op: "load"; path: string };
 
@@ -60,9 +62,19 @@ export type MemoryOp =
 export type MemoryOpParse = { ok: true; op: MemoryOp } | { ok: false; op: string; path: string; error: string };
 
 // What one op did. A load carries the memory's title and text, which the next Result shows. A save that auto-created
-// missing parents carries their paths (top-down) in `created`; the key is absent when none were created.
+// missing parents carries their paths (top-down) in `created`; the key is absent when none were created. A conditions op
+// carries the conditions it added and removed (either may be empty; an add of a condition already held is not listed).
 export type MemoryOpOutcome =
-  | { ok: true; op: MemoryOpName; path: string; title?: string; text?: string; created?: string[] }
+  | {
+      ok: true;
+      op: MemoryOpName;
+      path: string;
+      title?: string;
+      text?: string;
+      created?: string[];
+      added?: MemoryCondition[];
+      removed?: MemoryCondition[];
+    }
   | { ok: false; op: string; path: string; error: string };
 
 // An op as the viewer and the turn record keep it.

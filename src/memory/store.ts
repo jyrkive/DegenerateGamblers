@@ -1,6 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import { openDatabase, withTransaction } from "../db/database.js";
-import { checkCondition } from "./conditions.js";
+import { checkCondition, describeCondition } from "./conditions.js";
 import { MEMORY_MIGRATIONS } from "./schema.js";
 import type { Memory, MemoryCondition, MemoryOp, MemoryOpOutcome, RawCondition } from "./types.js";
 
@@ -89,6 +89,8 @@ export class MemoryStore {
         return this.save(op, author);
       case "edit":
         return this.edit(op, author);
+      case "conditions":
+        return this.conditions(op);
       case "delete":
         return this.delete(op.path);
       case "load":
@@ -191,6 +193,48 @@ export class MemoryStore {
     return { ok: true, op: "edit", path: op.path };
   }
 
+  // Removes the conditions in `remove` (each must be held), then adds those in `add` that are not held yet. Nothing is
+  // written unless every check passes. Title, text and author stay as they are; updated_at is stamped.
+  private conditions(op: Extract<MemoryOp, { op: "conditions" }>): MemoryOpOutcome {
+    const fail = (error: string): MemoryOpOutcome => ({ ok: false, op: "conditions", path: op.path, error });
+    const memory = this.get(op.path);
+    if (memory === null) {
+      return fail(`no memory at "${op.path}"`);
+    }
+    if (op.add.length === 0 && op.remove.length === 0) {
+      return fail('conditions needs at least one condition in "add" or "remove"');
+    }
+    const remove = checkConditions(op.remove, "remove condition");
+    if (!remove.ok) {
+      return fail(remove.error);
+    }
+    const add = checkConditions(op.add, "add condition");
+    if (!add.ok) {
+      return fail(add.error);
+    }
+    const conditions = [...memory.conditions];
+    const removed: MemoryCondition[] = [];
+    for (const condition of remove.conditions) {
+      const index = conditions.findIndex((held) => sameCondition(held, condition));
+      if (index === -1) {
+        return fail(`cannot remove ${describeCondition(condition)}: it is not a condition of "${op.path}"`);
+      }
+      conditions.splice(index, 1);
+      removed.push(condition);
+    }
+    const added: MemoryCondition[] = [];
+    for (const condition of add.conditions) {
+      if (!conditions.some((held) => sameCondition(held, condition))) {
+        conditions.push(condition);
+        added.push(condition);
+      }
+    }
+    this.db
+      .prepare("UPDATE memories SET conditions = ?, updated_at = ? WHERE path = ?")
+      .run(JSON.stringify(conditions), this.now(), op.path);
+    return { ok: true, op: "conditions", path: op.path, added, removed };
+  }
+
   private delete(path: string): MemoryOpOutcome {
     const fail = (error: string): MemoryOpOutcome => ({ ok: false, op: "delete", path, error });
     if (this.get(path) === null) {
@@ -273,16 +317,22 @@ function autoTitle(path: string): string {
 
 type ConditionsCheck = { ok: true; conditions: MemoryCondition[] } | { ok: false; error: string };
 
-function checkConditions(raw: readonly RawCondition[]): ConditionsCheck {
+// Checks each condition's kind and id. The error names the condition by its position, after `label` ("condition" by
+// default, so a save's error reads "condition 2: ...").
+function checkConditions(raw: readonly RawCondition[], label = "condition"): ConditionsCheck {
   const conditions: MemoryCondition[] = [];
   for (const [index, condition] of raw.entries()) {
     const checked = checkCondition(condition.kind, condition.id);
     if (!checked.ok) {
-      return { ok: false, error: `condition ${String(index + 1)}: ${checked.error}` };
+      return { ok: false, error: `${label} ${String(index + 1)}: ${checked.error}` };
     }
     conditions.push(checked.condition);
   }
   return { ok: true, conditions };
+}
+
+function sameCondition(a: MemoryCondition, b: MemoryCondition): boolean {
+  return a.kind === b.kind && a.id === b.id;
 }
 
 function toMemory(row: MemoryRow): Memory {

@@ -20,7 +20,7 @@ describe("parseSummaryReply", () => {
     const parsed = parseSummaryReply('```memory\n[{"op":"nope","path":"x"}]\n```\nS', true);
     expect(parsed.text).toBe("S");
     expect(parsed.memory).toEqual([
-      { ok: false, op: "nope", path: "x", error: 'unknown op "nope"; use save, edit, delete or load' },
+      { ok: false, op: "nope", path: "x", error: 'unknown op "nope"; use save, edit, conditions, delete or load' },
     ]);
   });
 
@@ -37,6 +37,17 @@ describe("parseSummaryReply", () => {
     expect(parsed).toEqual({
       text: "S",
       memory: [{ ok: false, op: "", path: "", error: "memory block: it must be a JSON list of ops" }],
+    });
+  });
+
+  it("parses a conditions op in the block as an answer's op is parsed", () => {
+    const parsed = parseSummaryReply(
+      '```memory\n[{"op":"conditions","path":"x","add":[{"kind":"card_offered","id":"166"}],"remove":null}]\n```\nS',
+      true,
+    );
+    expect(parsed).toEqual({
+      text: "S",
+      memory: [{ ok: true, op: { op: "conditions", path: "x", add: [{ kind: "card_offered", id: "166" }], remove: [] } }],
     });
   });
 

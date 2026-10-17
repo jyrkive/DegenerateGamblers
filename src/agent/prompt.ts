@@ -1,7 +1,7 @@
 import type { LogEntry, Observation } from "../protocol/index.js";
 import { CONDITION_KINDS } from "../memory/types.js";
-import type { Memory, MemoryOpOutcome } from "../memory/types.js";
-import { conditionKey } from "../memory/conditions.js";
+import type { Memory, MemoryCondition, MemoryOpOutcome } from "../memory/types.js";
+import { conditionKey, describeCondition } from "../memory/conditions.js";
 import type { EndedOutcome } from "./outcome.js";
 
 export const SCHEMA_NAME = "move";
@@ -94,6 +94,8 @@ export function memoryResultSection(outcomes: readonly MemoryOpOutcome[]): strin
         return [`- saved ${outcome.path}${createdNote(outcome.created)}`];
       case "edit":
         return [`- edited ${outcome.path}`];
+      case "conditions":
+        return [`- conditions ${outcome.path}: ${conditionChanges(outcome.added ?? [], outcome.removed ?? [])}`];
       case "delete":
         return [`- deleted ${outcome.path}`];
       case "load":
@@ -106,6 +108,19 @@ export function memoryResultSection(outcomes: readonly MemoryOpOutcome[]): strin
 // The " (created cards, cards/x)" note a save adds for the parents it auto-created; empty when it created none.
 function createdNote(created: readonly string[] | undefined): string {
   return created === undefined || created.length === 0 ? "" : ` (created ${created.join(", ")})`;
+}
+
+// What a conditions op changed: "added card_offered 166; removed card_owned 166", or "no change" when neither list has
+// an entry.
+function conditionChanges(added: readonly MemoryCondition[], removed: readonly MemoryCondition[]): string {
+  const parts: string[] = [];
+  if (added.length > 0) {
+    parts.push(`added ${added.map(describeCondition).join(", ")}`);
+  }
+  if (removed.length > 0) {
+    parts.push(`removed ${removed.map(describeCondition).join(", ")}`);
+  }
+  return parts.length === 0 ? "no change" : parts.join("; ");
 }
 
 export function renderLogEntry(entry: LogEntry): string {
@@ -185,6 +200,8 @@ function memoryOpShape(op: string, used: Record<string, object>): object {
     title: { type: "null" },
     text: { type: "null" },
     conditions: { type: "null" },
+    add: { type: "null" },
+    remove: { type: "null" },
     old: { type: "null" },
     new: { type: "null" },
     ...used,
@@ -202,6 +219,9 @@ const CONDITION_SHAPE = {
   additionalProperties: false,
 };
 
+// The add and remove lists of a conditions op are optional: null when left out.
+const NULLABLE_CONDITIONS = { anyOf: [{ type: "null" }, { type: "array", items: CONDITION_SHAPE }] };
+
 const MEMORY_OP_SHAPES: readonly object[] = [
   memoryOpShape("save", {
     title: { type: "string" },
@@ -209,6 +229,7 @@ const MEMORY_OP_SHAPES: readonly object[] = [
     conditions: { type: "array", items: CONDITION_SHAPE },
   }),
   memoryOpShape("edit", { old: { type: "string" }, new: { type: "string" } }),
+  memoryOpShape("conditions", { add: NULLABLE_CONDITIONS, remove: NULLABLE_CONDITIONS }),
   memoryOpShape("delete", {}),
   memoryOpShape("load", {}),
 ];

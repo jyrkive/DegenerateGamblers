@@ -497,6 +497,8 @@ function memoryVerb(op: string): string {
       return "Saved";
     case "edit":
       return "Edited";
+    case "conditions":
+      return "Updated conditions of";
     case "delete":
       return "Deleted";
     case "load":

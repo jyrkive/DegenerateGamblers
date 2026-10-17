@@ -241,6 +241,36 @@ describe("applyEvent", () => {
     ]);
   });
 
+  it("shows a conditions op as an updated row, and a failed one as a bad row", () => {
+    const state = run(emptyFeed(), [
+      started(),
+      observation(1, 2),
+      {
+        type: "memory",
+        seq: 1,
+        loaded: [],
+        ops: [
+          { op: "conditions", path: "cards/glitched_card", ok: true },
+          {
+            op: "conditions",
+            path: "cards/glitched_card",
+            ok: false,
+            error: "cannot remove card_owned 999: it is not a condition of \"cards/glitched_card\"",
+          },
+        ],
+        t: 3,
+      },
+    ]);
+    const [card] = decisionCards(state.cards);
+    expect(card?.memory).toEqual([
+      { text: "Updated conditions of cards/glitched_card", bad: false },
+      {
+        text: 'Failed conditions cards/glitched_card: cannot remove card_owned 999: it is not a condition of "cards/glitched_card"',
+        bad: true,
+      },
+    ]);
+  });
+
   it("adds memory rows to the card of a later memory event, and ignores an event with nothing to show", () => {
     const state = run(emptyFeed(), [
       started(),

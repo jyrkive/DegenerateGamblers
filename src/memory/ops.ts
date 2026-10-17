@@ -7,6 +7,8 @@ interface RawFields {
   title?: unknown;
   text?: unknown;
   conditions?: unknown;
+  add?: unknown;
+  remove?: unknown;
   old?: unknown;
   new?: unknown;
   kind?: unknown;
@@ -34,7 +36,7 @@ function parseOp(entry: unknown): MemoryOpParse {
   const path = typeof entry.path === "string" ? entry.path : "";
   const fail = (error: string): MemoryOpParse => ({ ok: false, op: name, path, error });
   if (!isOpName(name)) {
-    return fail(`unknown op "${name}"; use save, edit, delete or load`);
+    return fail(`unknown op "${name}"; use save, edit, conditions, delete or load`);
   }
   if (path === "") {
     return fail(`${name} needs a path`);
@@ -44,6 +46,8 @@ function parseOp(entry: unknown): MemoryOpParse {
       return parseSave(entry, path, fail);
     case "edit":
       return parseEdit(entry, path, fail);
+    case "conditions":
+      return parseConditionsOp(entry, path, fail);
     case "delete":
     case "load":
       return { ok: true, op: { op: name, path } };
@@ -73,6 +77,19 @@ function parseEdit(entry: RawFields, path: string, fail: (error: string) => Memo
     return fail('edit needs "old" and "new" strings');
   }
   return { ok: true, op: { op: "edit", path, old, new: replacement } };
+}
+
+// "add" and "remove" are optional lists; a missing or null one is empty. At least one of them must hold a condition.
+function parseConditionsOp(entry: RawFields, path: string, fail: (error: string) => MemoryOpParse): MemoryOpParse {
+  const add = entry.add === undefined || entry.add === null ? [] : parseConditions(entry.add);
+  const remove = entry.remove === undefined || entry.remove === null ? [] : parseConditions(entry.remove);
+  if (add === null || remove === null) {
+    return fail('conditions needs "add" and "remove" to be lists of {kind, id}, or null');
+  }
+  if (add.length === 0 && remove.length === 0) {
+    return fail('conditions needs at least one condition in "add" or "remove"');
+  }
+  return { ok: true, op: { op: "conditions", path, add, remove } };
 }
 
 // The conditions list, or null when the shape is wrong. A null id means the condition takes no id (always).

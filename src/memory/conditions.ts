@@ -62,6 +62,11 @@ export function conditionKey(condition: MemoryCondition): string {
   return condition.kind === "always" ? "always" : `${condition.kind}:${condition.id ?? ""}`;
 }
 
+// A condition as the agent writes it back: "always", or "<kind> <id>" such as "card_owned 166".
+export function describeCondition(condition: MemoryCondition): string {
+  return condition.id === null ? condition.kind : `${condition.kind} ${condition.id}`;
+}
+
 // Whether a memory's conditions hold under the active set (OR across the list). An empty list never holds.
 export function conditionsHold(conditions: readonly MemoryCondition[], active: ReadonlySet<string>): boolean {
   return conditions.some((condition) => active.has(conditionKey(condition)));

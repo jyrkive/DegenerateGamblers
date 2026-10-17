@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { checkPath, MemoryStore, parentPath, type MemoryAuthor } from "./store.js";
-import type { MemoryOp } from "./types.js";
+import type { MemoryCondition, MemoryOp } from "./types.js";
 
 const AUTHOR: MemoryAuthor = { runId: "run-1", model: "test/model" };
 const LATER: MemoryAuthor = { runId: "run-2", model: "other/model" };
@@ -318,6 +318,161 @@ describe("edit", () => {
       error: "text is 11 characters; the limit is 10",
     });
     expect(store.get("rules")?.text).toBe("short");
+  });
+});
+
+describe("conditions", () => {
+  const PATH = "cards/glitched_card";
+  const OWNED: MemoryCondition = { kind: "card_owned", id: "166" };
+  const OFFERED: MemoryCondition = { kind: "card_offered", id: "166" };
+
+  function withConditions(conditions: MemoryCondition[]): MemoryStore {
+    const store = openStore();
+    store.apply(save(PATH, { conditions }), AUTHOR);
+    return store;
+  }
+
+  it("adds a condition, keeps the title, text and author, and stamps the change", () => {
+    const store = withConditions([OWNED]);
+    clock = SECOND_TIME;
+    expect(store.apply({ op: "conditions", path: PATH, add: [OFFERED], remove: [] }, LATER)).toEqual({
+      ok: true,
+      op: "conditions",
+      path: PATH,
+      added: [OFFERED],
+      removed: [],
+    });
+    expect(store.get(PATH)).toEqual({
+      path: PATH,
+      title: `Title of ${PATH}`,
+      text: `Text of ${PATH}`,
+      conditions: [OWNED, OFFERED],
+      createdAt: FIRST_TIME,
+      updatedAt: SECOND_TIME,
+      authorRunId: "run-1",
+      authorModel: "test/model",
+    });
+  });
+
+  it("removes a condition and keeps the others", () => {
+    const store = withConditions([OWNED, OFFERED]);
+    expect(store.apply({ op: "conditions", path: PATH, add: [], remove: [OWNED] }, AUTHOR)).toEqual({
+      ok: true,
+      op: "conditions",
+      path: PATH,
+      added: [],
+      removed: [OWNED],
+    });
+    expect(store.get(PATH)?.conditions).toEqual([OFFERED]);
+  });
+
+  it("applies remove before add, so a condition named in both is held afterwards", () => {
+    const store = withConditions([OWNED]);
+    expect(store.apply({ op: "conditions", path: PATH, add: [OWNED], remove: [OWNED] }, AUTHOR)).toEqual({
+      ok: true,
+      op: "conditions",
+      path: PATH,
+      added: [OWNED],
+      removed: [OWNED],
+    });
+    expect(store.get(PATH)?.conditions).toEqual([OWNED]);
+  });
+
+  it("does nothing for an add of a condition already held, and says so with empty lists", () => {
+    const store = withConditions([OFFERED]);
+    expect(store.apply({ op: "conditions", path: PATH, add: [OFFERED], remove: [] }, AUTHOR)).toEqual({
+      ok: true,
+      op: "conditions",
+      path: PATH,
+      added: [],
+      removed: [],
+    });
+    expect(store.get(PATH)?.conditions).toEqual([OFFERED]);
+  });
+
+  it("adds each condition once when the add list repeats it", () => {
+    const store = withConditions([]);
+    expect(store.apply({ op: "conditions", path: PATH, add: [OFFERED, OFFERED], remove: [] }, AUTHOR)).toMatchObject({
+      ok: true,
+      added: [OFFERED],
+    });
+    expect(store.get(PATH)?.conditions).toEqual([OFFERED]);
+  });
+
+  it("fails and changes nothing when a removed condition is not held, and names it", () => {
+    const store = withConditions([OWNED]);
+    clock = SECOND_TIME;
+    expect(
+      store.apply(
+        { op: "conditions", path: PATH, add: [OFFERED], remove: [{ kind: "card_owned", id: "999" }] },
+        LATER,
+      ),
+    ).toEqual({
+      ok: false,
+      op: "conditions",
+      path: PATH,
+      error: `cannot remove card_owned 999: it is not a condition of "${PATH}"`,
+    });
+    expect(store.get(PATH)).toMatchObject({ conditions: [OWNED], updatedAt: FIRST_TIME, authorRunId: "run-1" });
+  });
+
+  it("fails for a memory that does not exist", () => {
+    const store = openStore();
+    expect(store.apply({ op: "conditions", path: "nope", add: [OFFERED], remove: [] }, AUTHOR)).toEqual({
+      ok: false,
+      op: "conditions",
+      path: "nope",
+      error: 'no memory at "nope"',
+    });
+  });
+
+  it("fails when both lists are empty", () => {
+    const store = withConditions([OWNED]);
+    expect(store.apply({ op: "conditions", path: PATH, add: [], remove: [] }, AUTHOR)).toMatchObject({
+      ok: false,
+      error: 'conditions needs at least one condition in "add" or "remove"',
+    });
+    expect(store.get(PATH)?.conditions).toEqual([OWNED]);
+  });
+
+  it("checks the ids of each list, naming the list and the position", () => {
+    const store = withConditions([]);
+    expect(store.apply({ op: "conditions", path: PATH, add: [{ kind: "card_offered", id: "12" }], remove: [] }, AUTHOR))
+      .toMatchObject({
+        ok: false,
+        error: 'add condition 1: condition "card_offered" needs an id: three digits, like 185; got "12"',
+      });
+    expect(store.apply({ op: "conditions", path: PATH, add: [], remove: [{ kind: "always", id: "1" }] }, AUTHOR))
+      .toMatchObject({ ok: false, error: 'remove condition 1: condition "always" takes no id' });
+    expect(store.apply({ op: "conditions", path: PATH, add: [], remove: [{ kind: "boss_owned", id: "1" }] }, AUTHOR))
+      .toMatchObject({ ok: false, error: 'remove condition 1: unknown condition kind "boss_owned"' });
+    expect(store.get(PATH)?.conditions).toEqual([]);
+  });
+
+  it("adds and removes the always kind, which takes no id", () => {
+    const store = withConditions([]);
+    const always: MemoryCondition = { kind: "always", id: null };
+    expect(store.apply({ op: "conditions", path: PATH, add: [always], remove: [] }, AUTHOR)).toMatchObject({
+      ok: true,
+      added: [always],
+    });
+    expect(store.apply({ op: "conditions", path: PATH, add: [], remove: [always] }, AUTHOR)).toMatchObject({
+      ok: true,
+      removed: [always],
+    });
+    expect(store.get(PATH)?.conditions).toEqual([]);
+  });
+
+  it("can leave a memory with no conditions, which then loads only by hand", () => {
+    const store = withConditions([OWNED]);
+    expect(store.apply({ op: "conditions", path: PATH, add: [], remove: [OWNED] }, AUTHOR)).toEqual({
+      ok: true,
+      op: "conditions",
+      path: PATH,
+      added: [],
+      removed: [OWNED],
+    });
+    expect(store.get(PATH)).toMatchObject({ text: `Text of ${PATH}`, conditions: [] });
   });
 });
 

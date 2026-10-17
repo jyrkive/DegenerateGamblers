@@ -31,6 +31,74 @@ describe("parseMemoryOps", () => {
     ]);
   });
 
+  it("parses a conditions op, with a missing or null list as empty and an integer id kept as a string", () => {
+    expect(
+      parseMemoryOps([
+        { op: "conditions", path: "a", add: [{ kind: "charm_owned", id: 7 }, { kind: "always" }], remove: [] },
+        { op: "conditions", path: "a", add: null, remove: [{ kind: "card_owned", id: "166" }] },
+        { op: "conditions", path: "a", remove: [{ kind: "foe_playing", id: "tavern" }] },
+      ]),
+    ).toEqual([
+      {
+        ok: true,
+        op: {
+          op: "conditions",
+          path: "a",
+          add: [
+            { kind: "charm_owned", id: "7" },
+            { kind: "always", id: null },
+          ],
+          remove: [],
+        },
+      },
+      { ok: true, op: { op: "conditions", path: "a", add: [], remove: [{ kind: "card_owned", id: "166" }] } },
+      { ok: true, op: { op: "conditions", path: "a", add: [], remove: [{ kind: "foe_playing", id: "tavern" }] } },
+    ]);
+  });
+
+  it("rejects a conditions op with neither list holding a condition, or with a list of the wrong shape", () => {
+    expect(
+      parseMemoryOps([
+        { op: "conditions", path: "a" },
+        { op: "conditions", path: "a", add: [], remove: null },
+        { op: "conditions", path: "a", add: "card_offered", remove: [] },
+        { op: "conditions", path: "a", add: [{ id: "166" }], remove: [] },
+        { op: "conditions", path: "a", add: [], remove: [{ kind: "card_owned", id: 1.5 }] },
+      ]),
+    ).toEqual([
+      {
+        ok: false,
+        op: "conditions",
+        path: "a",
+        error: 'conditions needs at least one condition in "add" or "remove"',
+      },
+      {
+        ok: false,
+        op: "conditions",
+        path: "a",
+        error: 'conditions needs at least one condition in "add" or "remove"',
+      },
+      {
+        ok: false,
+        op: "conditions",
+        path: "a",
+        error: 'conditions needs "add" and "remove" to be lists of {kind, id}, or null',
+      },
+      {
+        ok: false,
+        op: "conditions",
+        path: "a",
+        error: 'conditions needs "add" and "remove" to be lists of {kind, id}, or null',
+      },
+      {
+        ok: false,
+        op: "conditions",
+        path: "a",
+        error: 'conditions needs "add" and "remove" to be lists of {kind, id}, or null',
+      },
+    ]);
+  });
+
   it("keeps a charm id written as an integer as a string", () => {
     const [entry] = parseMemoryOps([
       {
@@ -74,7 +142,7 @@ describe("parseMemoryOps", () => {
     ]);
     expect(parsed).toEqual([
       { ok: false, op: "", path: "", error: "a memory op must be an object" },
-      { ok: false, op: "rename", path: "a", error: 'unknown op "rename"; use save, edit, delete or load' },
+      { ok: false, op: "rename", path: "a", error: 'unknown op "rename"; use save, edit, conditions, delete or load' },
       { ok: false, op: "load", path: "", error: "load needs a path" },
       { ok: false, op: "save", path: "a", error: "save needs a title string" },
       {
