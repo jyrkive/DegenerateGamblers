@@ -7,7 +7,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 A harness that lets an LLM agent play *Dungeons & Degenerate Gamblers* (Godot 4.6.3, `DnDG_64.exe`) through JSON only, with no vision. There are two halves:
 
 - **`bridge/`**: a GDScript mod loaded into the unmodified game as an autoload. It observes live state, decides when the screen is "settled", and performs actions by calling the same handlers the UI calls.
-- **`src/`**: TypeScript (Node, ESM). It has the launcher, the NDJSON TCP client, the protocol schemas, the OpenRouter agent loop, the live viewer and the developer CLI.
+- **`src/`**: TypeScript (Node, ESM). It has the launcher, the NDJSON TCP client, the protocol schemas, the agent loop (OpenRouter or DeepSeek), the live viewer and the developer CLI.
 
 `docs/architecture.md` is the spec and the source of truth for the protocol, the bridge design, the agent loop, the viewer and every ruling made so far (§5.5 records fixes and known gaps). Read the relevant section before changing behaviour, and keep it in step with the code. §1 has the repository layout.
 
@@ -28,12 +28,13 @@ CLI (`src/cli/main.ts`; each command launches the real game unless noted):
 npm run cli -- launch [--profile <name>] [--fresh] [--dev] ...   # game + interactive REPL (observe/act/wait/...)
 npm run cli -- smoke [--policy first|random|explore] [--seed <n>] [--max-decisions <n>]
 npm run cli -- event-test --room <id> [--chips <n>] [--add-card <id>]... [--seed <n>]   # jump to one room (dev methods)
-npm run cli -- agent [--config <path>] [--runs <n>] [--stub-model first|random]       # the real agent run
+npm run cli -- agent [--config <path>] [--runs <n>] [--stub-model first|random]       # the real agent run (DeepSeek by default)
+npm run cli -- agent --config config/agent.openrouter.json                            # the OpenRouter backend
 npm run cli -- view <run folder> [--port <n>]                                         # replay a run (no game)
-.\scripts\launch.ps1                                                                  # agent run + viewer opened in Firefox
+.\scripts\launch.ps1 [-Config <path>]                                                 # agent run + viewer opened in Firefox
 ```
 
-Room ids for `event-test` come from the bridge's `dev_list_rooms`. `--stub-model` runs the agent loop without OpenRouter.
+Room ids for `event-test` come from the bridge's `dev_list_rooms`. `--stub-model` runs the agent loop without a model backend. The default config, `config/agent.json`, is the DeepSeek one; `config/agent.openrouter.json` has the Xiaomi/OpenRouter settings.
 
 ## Architecture (big picture)
 
@@ -46,7 +47,7 @@ Room ids for `event-test` come from the bridge's `dev_list_rooms`. `--stub-model
   - `GameLog.gd`: per-frame diffs that become `{kind:"game"}` log entries.
   - Handlers: one per phase in `bridge/handlers/` and one per event in `bridge/handlers/events/`. Each implements `matches / is_ready / decision / perform / fingerprint / realtime / error_text` (spec §4). The first match wins.
   - A decision is **settled** when the handler is ready and the signature (phase + actions + options + handler fingerprint) has been stable for a few frames. After every action, the bridge waits for a fresh settle. The fingerprint must include anything an action can change without changing the action list.
-- **Agent** (`src/agent/`, `src/openrouter/`, `config/agent.json`, `prompts/`): an OpenRouter chat loop on one model, configured in `config/agent.json`. Each turn sends the action result, the game log and the observation, and gets back `{"actionId": ...}`. Artifacts go to `output/agent-runs/<UTC stamp>-<n>/`: `turns.jsonl` (reasoning, provider, usage), `events.jsonl`, `frames/`, `summary.json`.
+- **Agent** (`src/agent/`, `src/chat/`, `src/openrouter/`, `src/deepseek/`, `config/agent*.json`, `prompts/`): a chat loop on one model, configured in `config/agent.json` (DeepSeek default) or `config/agent.openrouter.json`. Each turn sends the action result, the game log and the observation, and gets back `{"actionId": ...}`. Artifacts go to `output/agent-runs/<UTC stamp>-<n>/`: `turns.jsonl` (reasoning, provider, usage), `events.jsonl`, `frames/`, `summary.json`.
 - **Viewer** (`src/viewer/`): a local HTTP + SSE server with a browser page in `src/viewer/web`. It shows the PNG frame stream from the bridge and the decision feed. The same page replays a run folder.
 
 ## GDScript pitfalls (none of these are caught by lint, typecheck or tests)
@@ -65,7 +66,7 @@ Room ids for `event-test` come from the bridge's `dev_list_rooms`. `--stub-model
   - Never modify the Steam install dir (`E:\SteamLibrary\steamapps\common\Dungeons & Degenerate Gamblers`).
   - Never read or write the real save (`%APPDATA%\Godot\app_userdata\Dungeons & Degenerate Gamblers`).
   - Profile cleanup may only delete `%APPDATA%\DnDG_harness_*`.
-- **API key:** the OpenRouter key lives in `.env` (git-ignored). Never print or copy it; tests use `sk-or-test-secret-value`.
+- **API keys:** the OpenRouter (`OPENROUTER_API_KEY`) and DeepSeek (`DEEPSEEK_API_KEY`) keys live in `.env` (git-ignored). Never print or copy them; tests use `sk-or-test-secret-value`.
 - **Viewer browser:** open the viewer in Firefox Portable (`F:\FirefoxPortable\FirefoxPortable.exe`), never Vivaldi. The user streams with OBS.
 - **Live runs:** while a run or stream of the user's is live, launch nothing that starts the game or binds the viewer or bridge port.
 - **Workflow:** the main session acts as architect and orchestrator, and owns `docs/architecture.md` and `config/`. Code is written by the `code-writer` subagent, and game behaviour is found out by the `reverse-engineer` subagent (`.claude/agents/`). Commits go on `main`.

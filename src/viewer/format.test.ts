@@ -7,7 +7,6 @@ import {
   formatPercent,
   formatSeconds,
   formatTokens,
-  formatUsd,
   GAME_HEIGHT,
   BELOW_ROOM_PX,
   GAME_WIDTH,
@@ -28,13 +27,7 @@ describe("formatDuration", () => {
   });
 });
 
-describe("money and token figures", () => {
-  it("shows dollars to two places, and a small amount as under a cent", () => {
-    expect(formatUsd(1.234)).toBe("$1.23");
-    expect(formatUsd(0)).toBe("$0.00");
-    expect(formatUsd(0.004)).toBe("<$0.01");
-  });
-
+describe("count, token and percentage figures", () => {
   it("groups counts in English digits", () => {
     expect(formatCount(12_345)).toBe("12,345");
   });

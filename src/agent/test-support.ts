@@ -1,6 +1,6 @@
 // Shared fakes for the agent tests: a scripted chat model, a scripted bridge, an in-memory recorder and builders.
 import { BridgeError } from "../bridge-client/index.js";
-import type { ChatDelta, ChatModel, ChatRequest, ChatResult } from "../openrouter/types.js";
+import type { ChatDelta, ChatModel, ChatRequest, ChatResult } from "../chat/types.js";
 import type { ActResult, ErrorCode, LogEntry, Observation } from "../protocol/index.js";
 import type { ViewerEventBody, ViewerSink } from "../viewer/events.js";
 import type { AgentConfig } from "./config.js";
@@ -8,6 +8,7 @@ import type { AgentBridge, RunRecorder, TurnRecord } from "./loop.js";
 
 export function testConfig(overrides: Partial<AgentConfig> = {}): AgentConfig {
   return {
+    backend: "openrouter",
     model: "test/model",
     reasoningEffort: "high",
     maxOutputTokens: 1000,

@@ -40,7 +40,6 @@ export class ManualSession {
       model: "",
       reasoningEffort: "",
       summarizeAtTokens: 0,
-      maxCostUsdPerRun: 0,
       driver: "manual",
     });
   }
@@ -92,7 +91,7 @@ export class ManualSession {
     return result;
   }
 
-  // The session ends. Its totals are zero: a manual run has no model and no costs. The wall time is the session's.
+  // The session ends. Its totals are zero: a manual run has no model. The wall time is the session's.
   finish(): void {
     if (this.finished) {
       return;
@@ -108,7 +107,6 @@ export class ManualSession {
       requests: 0,
       summaries: 0,
       tokens: { prompt: 0, completion: 0, reasoning: 0, cached: 0 },
-      costUsd: 0,
       wallMs: Date.now() - this.startedAt,
     });
   }

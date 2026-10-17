@@ -36,7 +36,6 @@ describe("ManualSession", () => {
         model: "",
         reasoningEffort: "",
         summarizeAtTokens: 0,
-        maxCostUsdPerRun: 0,
         driver: "manual",
       },
     ]);
@@ -144,7 +143,6 @@ describe("ManualSession", () => {
         requests: 0,
         summaries: 0,
         tokens: { prompt: 0, completion: 0, reasoning: 0, cached: 0 },
-        costUsd: 0,
         wallMs: expect.any(Number) as number,
       },
     ]);

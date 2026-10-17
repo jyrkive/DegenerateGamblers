@@ -1,0 +1,40 @@
+{
+  "backend": "openrouter",
+  "model": "xiaomi/mimo-v2.6-flash",
+  "reasoningEffort": "high",
+  "maxOutputTokens": 65536,
+  "temperature": null,
+  "providerRouting": {
+    "require_parameters": true,
+    "ignore": ["DeepInfra"]
+  },
+  "apiKeyEnv": "OPENROUTER_API_KEY",
+  "envFile": ".env",
+  "summarizeAtTokens": 262144,
+  "summaryMaxOutputTokens": 16384,
+  "summaryPromptFile": "prompts/summarize.md",
+  "structuredOutput": "auto",
+  "stream": true,
+  "includeReasoningInHistory": true,
+  "maxInvalidRetries": 3,
+  "maxConsecutiveRejections": 5,
+  "maxDecisions": 3000,
+  "maxCostUsdPerRun": 5,
+  "requestTimeoutMs": 600000,
+  "httpRetries": 5,
+  "promptFiles": [
+    "prompts/system.md",
+    "prompts/game-primer.md"
+  ],
+  "profile": "agent",
+  "freshProfile": false,
+  "timeScale": 1,
+  "animationSpeed": null,
+  "windowed": true,
+  "viewer": {
+    "enabled": true,
+    "port": 47800,
+    "fps": 60,
+    "saveDecisionFrames": true
+  }
+}

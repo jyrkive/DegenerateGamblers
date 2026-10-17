@@ -1,6 +1,6 @@
 import type { LaunchOptions } from "../launcher/index.js";
 import type { ViewOptions } from "../viewer/view.js";
-import { STUB_KINDS, type StubKind } from "../openrouter/stub.js";
+import { STUB_KINDS, type StubKind } from "../chat/stub.js";
 
 export const DEFAULT_SMOKE_PROFILE = "smoke";
 export const DEFAULT_MAX_DECISIONS = 200;
@@ -45,7 +45,7 @@ export interface AgentOptions {
   runs: number;
   profile: string | undefined;
   maxDecisions: number | undefined;
-  // Replaces the OpenRouter client with the local stub. Undefined uses OpenRouter.
+  // Replaces the model client with the local stub. Undefined uses the configured backend.
   stubModel: StubKind | undefined;
   // Seed of the random stub. Undefined lets the run pick one and record it.
   seed: number | undefined;

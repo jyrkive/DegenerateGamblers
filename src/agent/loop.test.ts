@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { ChatMessage, ChatModel, ChatRequest } from "../openrouter/types.js";
+import type { ChatMessage, ChatModel, ChatRequest } from "../chat/types.js";
 import type { ActResult, Observation } from "../protocol/index.js";
 import type { AgentConfig } from "./config.js";
 import { buildMoveSchema } from "./prompt.js";

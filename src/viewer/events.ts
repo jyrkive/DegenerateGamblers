@@ -10,7 +10,6 @@ export interface ReplyUsage {
   completionTokens: number;
   reasoningTokens: number;
   cachedTokens: number;
-  costUsd: number | null;
 }
 
 // Who plays the run: the agent loop, or a person through the launch command's REPL. Absent means the agent.
@@ -22,7 +21,6 @@ export interface RunStartedEvent {
   model: string;
   reasoningEffort: string;
   summarizeAtTokens: number;
-  maxCostUsdPerRun: number;
   driver?: RunDriver;
 }
 
@@ -122,7 +120,6 @@ export interface RunFinishedEvent {
   requests: number;
   summaries: number;
   tokens: { prompt: number; completion: number; reasoning: number; cached: number };
-  costUsd: number;
   wallMs: number;
 }
 

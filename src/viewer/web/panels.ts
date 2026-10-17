@@ -1,6 +1,6 @@
 import type { Observation } from "../../protocol/observation.js";
-import { headerTitle, modelTilesShown, runCostUsd, runElapsedMs, statusText, type FeedState } from "../feed.js";
-import { contextPercent, formatCount, formatDuration, formatPercent, formatTokens, formatUsd } from "../format.js";
+import { headerTitle, modelTilesShown, runElapsedMs, statusText, type FeedState } from "../feed.js";
+import { contextPercent, formatCount, formatDuration, formatPercent, formatTokens } from "../format.js";
 import { statusTable, type StatusRow, type StatusTable } from "../status.js";
 import { el } from "./dom.js";
 
@@ -12,8 +12,6 @@ export interface HeaderRefs {
   thinking: HTMLElement;
   tokens: HTMLElement;
   cached: HTMLElement;
-  cost: HTMLElement;
-  budget: HTMLElement;
   context: HTMLElement;
   contextLimit: HTMLElement;
   // The tiles of the model: hidden when the run has no model.
@@ -25,7 +23,6 @@ export function renderHeader(feed: FeedState, now: number, refs: HeaderRefs): vo
   const totals = feed.totals;
   const promptTokens = totals.promptTokens;
   const summarizeAt = feed.run?.summarizeAtTokens ?? 0;
-  const budget = feed.run?.maxCostUsdPerRun ?? null;
   setText(refs.title, headerTitle(feed.run));
   setText(refs.status, statusText(feed));
   setText(refs.runTime, formatDuration(runElapsedMs(feed, now)));
@@ -33,8 +30,6 @@ export function renderHeader(feed: FeedState, now: number, refs: HeaderRefs): vo
   setText(refs.thinking, formatDuration(totals.thinkingMs));
   setText(refs.tokens, formatTokens(promptTokens + totals.completionTokens));
   setText(refs.cached, `cached ${formatPercent(totals.cachedTokens, promptTokens)}`);
-  setText(refs.cost, formatUsd(runCostUsd(feed)));
-  setText(refs.budget, budget === null ? "of budget" : `of ${formatUsd(budget)} budget`);
   setText(refs.context, `${String(contextPercent(totals.lastPromptTokens, summarizeAt))}%`);
   setText(refs.contextLimit, summarizeAt > 0 ? `of ${formatTokens(summarizeAt)} tokens` : "of summary limit");
   for (const tile of refs.modelTiles) {

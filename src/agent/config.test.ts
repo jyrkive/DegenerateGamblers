@@ -18,9 +18,11 @@ afterEach(async () => {
 });
 
 describe("loadAgentConfig", () => {
-  it("loads the committed config/agent.json with the agreed model and defaults", async () => {
+  it("loads the committed config/agent.json with the DeepSeek backend and agreed defaults", async () => {
     const config = await loadAgentConfig(join(REPO_ROOT, "config", "agent.json"));
-    expect(config.model).toBe("xiaomi/mimo-v2.6-flash");
+    expect(config.backend).toBe("deepseek");
+    expect(config.model).toBe("deepseek-flash");
+    expect(config.apiKeyEnv).toBe("DEEPSEEK_API_KEY");
     expect(config.reasoningEffort).toBe("high");
     expect(config.envFile).toBe(".env");
     expect(config.summarizeAtTokens).toBe(262144);
@@ -28,7 +30,26 @@ describe("loadAgentConfig", () => {
     expect(config.summaryPromptFile).toBe("prompts/summarize.md");
     expect(config.structuredOutput).toBe("auto");
     expect(config.stream).toBe(true);
+    expect(config.includeReasoningInHistory).toBe(false);
+  });
+
+  it("loads config/agent.openrouter.json with the OpenRouter backend", async () => {
+    const config = await loadAgentConfig(join(REPO_ROOT, "config", "agent.openrouter.json"));
+    expect(config.backend).toBe("openrouter");
+    expect(config.model).toBe("xiaomi/mimo-v2.6-flash");
+    expect(config.apiKeyEnv).toBe("OPENROUTER_API_KEY");
     expect(config.includeReasoningInHistory).toBe(true);
+  });
+
+  it("rejects an unknown or missing backend", async () => {
+    const original = JSON.parse(await readFile(join(REPO_ROOT, "config", "agent.json"), "utf8")) as Record<string, unknown>;
+    const path = join(dir, "agent.json");
+    await writeFile(path, JSON.stringify({ ...original, backend: "gemini" }));
+    await expect(loadAgentConfig(path)).rejects.toThrow(/backend/);
+    const withoutBackend: Record<string, unknown> = { ...original };
+    delete withoutBackend.backend;
+    await writeFile(path, JSON.stringify(withoutBackend));
+    await expect(loadAgentConfig(path)).rejects.toThrow(/backend/);
   });
 
   it("accepts stream as true or false and requires it to be a boolean", async () => {

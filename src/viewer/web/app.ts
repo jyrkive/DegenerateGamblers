@@ -60,8 +60,6 @@ const headerRefs: HeaderRefs = {
   thinking: htmlElement("tile-thinking"),
   tokens: htmlElement("tile-tokens"),
   cached: htmlElement("tile-cached"),
-  cost: htmlElement("tile-cost"),
-  budget: htmlElement("tile-budget"),
   context: htmlElement("tile-context"),
   contextLimit: htmlElement("tile-context-limit"),
   modelTiles: [...document.querySelectorAll<HTMLElement>("[data-model-tile]")],

@@ -75,7 +75,6 @@ export interface Totals {
   reasoningTokens: number;
   cachedTokens: number;
   thinkingMs: number;
-  costUsd: number;
   // The prompt size of the latest reply: what the model last saw. The context gauge uses it.
   lastPromptTokens: number;
 }
@@ -121,7 +120,6 @@ export function emptyFeed(): FeedState {
       reasoningTokens: 0,
       cachedTokens: 0,
       thinkingMs: 0,
-      costUsd: 0,
       lastPromptTokens: 0,
     },
     noticeCount: 0,
@@ -205,7 +203,7 @@ export function statusText(state: FeedState): string {
   return state.status.toUpperCase();
 }
 
-// The tiles of the model (thinking time, tokens, cost, context) mean nothing without a model, so a manual run hides them.
+// The tiles of the model (thinking time, tokens, context) mean nothing without a model, so a manual run hides them.
 export function modelTilesShown(state: FeedState): boolean {
   return state.run?.driver !== "manual";
 }
@@ -242,11 +240,6 @@ export function runElapsedMs(state: FeedState, now: number): number {
     return state.finished.wallMs;
   }
   return state.run === null ? 0 : Math.max(0, now - state.run.t);
-}
-
-// The cost so far: the recorded total once finished, else the sum of the replies' costs.
-export function runCostUsd(state: FeedState): number {
-  return state.finished !== null ? state.finished.costUsd : state.totals.costUsd;
 }
 
 function observed(
@@ -294,7 +287,6 @@ function replied(state: FeedState, event: Extract<ViewerEvent, { type: "reply" }
     completionTokens: state.totals.completionTokens + (usage?.completionTokens ?? 0),
     reasoningTokens: state.totals.reasoningTokens + (usage?.reasoningTokens ?? 0),
     cachedTokens: state.totals.cachedTokens + (usage?.cachedTokens ?? 0),
-    costUsd: state.totals.costUsd + (usage?.costUsd ?? 0),
     lastPromptTokens: usage === null ? state.totals.lastPromptTokens : usage.promptTokens,
   };
   const next: FeedState = {

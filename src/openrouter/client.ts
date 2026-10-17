@@ -1,10 +1,23 @@
 import { z } from "zod";
-import type { ChatDelta, ChatModel, ChatRequest, ChatResult, ChatUsage } from "./types.js";
+import {
+  abortedError,
+  backoffMs,
+  camelizeKeys,
+  defaultSleep,
+  deliver,
+  errorMessage,
+  isFinalStreamCode,
+  isRetryableStatus,
+  parseRetryAfter,
+  ssePayloads,
+  wireRecord,
+  wireUsageOf,
+  type DeltaListener,
+} from "../chat/transport.js";
+import type { ChatModel, ChatRequest, ChatResult, ChatUsage } from "../chat/types.js";
 
 const OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions";
 const HTTP_REFERER = "https://github.com/";
-const BACKOFF_BASE_MS = 2_000;
-const BACKOFF_CAP_MS = 60_000;
 const REDACTED = "[redacted]";
 
 export interface OpenRouterClientOptions {
@@ -31,14 +44,6 @@ export class OpenRouterError extends Error {
 type AttemptOutcome =
   | { kind: "done"; result: ChatResult }
   | { kind: "retry"; reason: string; retryAfterMs: number | undefined; status: number | null };
-
-type DeltaListener = (delta: ChatDelta) => void;
-
-// The API's wire names are snake_case, while this code follows the camelCase naming rule. Wire objects are therefore
-// built from [key, value] pairs, and response keys are camelized before they are validated.
-function wireRecord<V>(pairs: readonly (readonly [string, V])[]): Record<string, V> {
-  return Object.fromEntries(pairs);
-}
 
 const errorDetailSchema = z.looseObject({
   code: z.union([z.number(), z.string()]).nullish(),
@@ -158,7 +163,7 @@ export class OpenRouterClient implements ChatModel {
       }
       await this.sleep(outcome.retryAfterMs ?? backoffMs(retry));
       if (signal?.aborted === true) {
-        throw abortedError();
+        throw abortedError("OpenRouter");
       }
     }
   }
@@ -213,7 +218,7 @@ export class OpenRouterClient implements ChatModel {
   // A failure to reach the API or to read its reply. An abort by the caller is final; anything else is retried.
   private networkFailure(error: unknown, signal: AbortSignal | undefined): AttemptOutcome {
     if (signal?.aborted === true) {
-      throw abortedError();
+      throw abortedError("OpenRouter");
     }
     const reason = `network error: ${this.scrub(errorMessage(error))}`;
     return { kind: "retry", reason, retryAfterMs: undefined, status: null };
@@ -423,23 +428,6 @@ class StreamReply {
   }
 }
 
-// Turns snake_case keys into camelCase, recursively. Only used on response bodies, never on request content.
-export function camelizeKeys(value: unknown): unknown {
-  if (Array.isArray(value)) {
-    return value.map((item: unknown) => camelizeKeys(item));
-  }
-  if (typeof value === "object" && value !== null) {
-    return Object.fromEntries(
-      Object.entries(value as Record<string, unknown>).map(([key, inner]) => [snakeToCamel(key), camelizeKeys(inner)]),
-    );
-  }
-  return value;
-}
-
-function snakeToCamel(key: string): string {
-  return key.replace(/_([a-z0-9])/g, (match: string, letter: string) => letter.toUpperCase());
-}
-
 function mapUsage(usage: z.infer<typeof usageSchema>): ChatUsage {
   return {
     promptTokens: usage?.promptTokens ?? 0,
@@ -477,113 +465,6 @@ function errorTextOf(body: string): string | undefined {
   }
 }
 
-function isRetryableStatus(status: number): boolean {
-  return status === 408 || status === 429 || status >= 500;
-}
-
-// A stream error code that is final: a client error other than the two that are worth retrying.
-function isFinalStreamCode(code: number): boolean {
-  return code >= 400 && code <= 499 && code !== 408 && code !== 429;
-}
-
 function isEventStream(response: Response): boolean {
   return (response.headers.get("content-type") ?? "").toLowerCase().includes("text/event-stream");
-}
-
-// The usage object of a streamed chunk as the wire sent it, or null when the chunk has none.
-function wireUsageOf(json: unknown): unknown {
-  if (typeof json === "object" && json !== null && "usage" in json) {
-    return json.usage;
-  }
-  return null;
-}
-
-// A throwing listener never fails the request.
-function deliver(onDelta: DeltaListener | undefined, delta: ChatDelta): void {
-  if (onDelta === undefined) {
-    return;
-  }
-  try {
-    onDelta(delta);
-  } catch {
-    // Ignored: the request goes on.
-  }
-}
-
-// The data payload of each server-sent event, in order. Comment lines (starting with ":") and the other fields are
-// skipped, and a blank line ends an event. The bytes are decoded as they arrive, so a character split across chunks
-// is decoded whole. When the body ends, an event still open counts as ended.
-async function* ssePayloads(body: ReadableStream<Uint8Array> | null): AsyncGenerator<string> {
-  if (body === null) {
-    return;
-  }
-  const reader = body.getReader();
-  const decoder = new TextDecoder();
-  let rest = "";
-  let data: string[] = [];
-  try {
-    for (;;) {
-      const chunk = await reader.read();
-      rest += chunk.done ? decoder.decode() : decoder.decode(chunk.value, { stream: true });
-      const lines = rest.split("\n");
-      rest = lines.pop() ?? "";
-      if (chunk.done) {
-        // An unterminated last line and an event still open both end here.
-        lines.push(rest, "");
-        rest = "";
-      }
-      for (const raw of lines) {
-        const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
-        if (line === "") {
-          if (data.length > 0) {
-            yield data.join("\n");
-            data = [];
-          }
-        } else if (line.startsWith("data:")) {
-          data.push(line.slice("data:".length).replace(/^ /, ""));
-        }
-      }
-      if (chunk.done) {
-        return;
-      }
-    }
-  } finally {
-    await reader.cancel().catch(() => undefined);
-  }
-}
-
-// Retry-After is either a number of seconds or an HTTP date. Returns undefined when absent or unusable.
-export function parseRetryAfter(value: string | null, now: number = Date.now()): number | undefined {
-  if (value === null || value.trim() === "") {
-    return undefined;
-  }
-  const seconds = Number(value);
-  if (Number.isFinite(seconds)) {
-    return Math.max(0, seconds * 1000);
-  }
-  const at = Date.parse(value);
-  if (Number.isNaN(at)) {
-    return undefined;
-  }
-  return Math.max(0, at - now);
-}
-
-function backoffMs(retry: number): number {
-  return Math.min(BACKOFF_BASE_MS * 2 ** retry, BACKOFF_CAP_MS);
-}
-
-function defaultSleep(ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    setTimeout(resolve, ms);
-  });
-}
-
-function abortedError(): Error {
-  const error = new Error("OpenRouter request aborted");
-  error.name = "AbortError";
-  return error;
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }

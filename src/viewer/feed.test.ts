@@ -10,14 +10,13 @@ import {
   modelTilesShown,
   outcomeLabel,
   phaseLabel,
-  runCostUsd,
   runElapsedMs,
   selectDecision,
   statusText,
   type FeedState,
 } from "./feed.js";
 
-const usage = { promptTokens: 1000, completionTokens: 200, reasoningTokens: 50, cachedTokens: 400, costUsd: 0.01 };
+const usage = { promptTokens: 1000, completionTokens: 200, reasoningTokens: 50, cachedTokens: 400 };
 
 function run(state: FeedState, events: ViewerEvent[]): FeedState {
   return events.reduce(applyEvent, state);
@@ -30,7 +29,6 @@ function started(t = 1000): ViewerEvent {
     model: "xiaomi/mimo",
     reasoningEffort: "high",
     summarizeAtTokens: 2000,
-    maxCostUsdPerRun: 1,
     t,
   };
 }
@@ -159,26 +157,23 @@ describe("applyEvent", () => {
       requests: 2,
       summaries: 0,
       tokens: { prompt: 1, completion: 1, reasoning: 0, cached: 0 },
-      costUsd: 0.5,
       wallMs: 9000,
       t: 4,
     });
     expect(statusText(state)).toBe("FINISHED: max decisions reached");
     expect(runElapsedMs(state, 99_999)).toBe(9000);
-    expect(runCostUsd(state)).toBe(0.5);
   });
 
   it("adds up usage over every reply, and keeps the last prompt size for the context gauge", () => {
     const state = run(emptyFeed(), [
       started(),
       observation(1, 1),
-      reply(1, 2, { usage: { ...usage, promptTokens: 1000, cachedTokens: 400, costUsd: 0.01 } }),
-      reply(1, 3, { attempt: 2, usage: { ...usage, promptTokens: 1200, cachedTokens: 0, costUsd: 0.02 }, latencyMs: 500 }),
+      reply(1, 2, { usage: { ...usage, promptTokens: 1000, cachedTokens: 400 } }),
+      reply(1, 3, { attempt: 2, usage: { ...usage, promptTokens: 1200, cachedTokens: 0 }, latencyMs: 500 }),
       reply(1, 4, { usage: null, latencyMs: null }),
     ]);
     expect(state.totals.promptTokens).toBe(2200);
     expect(state.totals.cachedTokens).toBe(400);
-    expect(state.totals.costUsd).toBeCloseTo(0.03);
     expect(state.totals.thinkingMs).toBe(2000);
     expect(state.totals.lastPromptTokens).toBe(1200);
     expect(state.totals.decisions).toBe(1);
@@ -341,7 +336,6 @@ describe("streamed text", () => {
         requests: 0,
         summaries: 0,
         tokens: { prompt: 0, completion: 0, reasoning: 0, cached: 0 },
-        costUsd: 0,
         wallMs: 1,
         t: 2000,
       },
@@ -368,7 +362,6 @@ describe("streamed text", () => {
         requests: 1,
         summaries: 0,
         tokens: { prompt: 0, completion: 0, reasoning: 0, cached: 0 },
-        costUsd: 0,
         wallMs: 1,
         t: 1900,
       },
@@ -404,7 +397,6 @@ function manualStarted(t = 1000): ViewerEvent {
     model: "",
     reasoningEffort: "",
     summarizeAtTokens: 0,
-    maxCostUsdPerRun: 0,
     driver: "manual",
     t,
   };
@@ -426,7 +418,6 @@ describe("manual runs", () => {
         requests: 0,
         summaries: 0,
         tokens: { prompt: 0, completion: 0, reasoning: 0, cached: 0 },
-        costUsd: 0,
         wallMs: 5,
         t: 9,
       },

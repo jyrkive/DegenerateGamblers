@@ -34,7 +34,6 @@ const runStarted: ViewerEventBody = {
   model: "stub",
   reasoningEffort: "high",
   summarizeAtTokens: 1000,
-  maxCostUsdPerRun: 1,
 };
 
 function observation(seq: number): ViewerEventBody {

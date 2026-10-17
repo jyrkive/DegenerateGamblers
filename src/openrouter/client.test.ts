@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { buildChatBody, OpenRouterClient, OpenRouterError, parseRetryAfter } from "./client.js";
-import type { ChatDelta, ChatRequest } from "./types.js";
+import { buildChatBody, OpenRouterClient, OpenRouterError } from "./client.js";
+import type { ChatDelta, ChatRequest } from "../chat/types.js";
 
 const SECRET = "sk-or-test-secret-value";
 
@@ -455,16 +455,5 @@ describe("OpenRouterClient streaming", () => {
     await client.complete(request);
     expect(sentBody(calls[0])).toHaveProperty("stream", true);
     expect(sentBody(calls[1])).not.toHaveProperty("stream");
-  });
-});
-
-describe("parseRetryAfter", () => {
-  it("reads seconds and HTTP dates, and ignores absent or unusable values", () => {
-    expect(parseRetryAfter("3")).toBe(3000);
-    expect(parseRetryAfter("0")).toBe(0);
-    expect(parseRetryAfter("Wed, 21 Oct 2015 07:28:00 GMT", Date.parse("Wed, 21 Oct 2015 07:27:00 GMT"))).toBe(60_000);
-    expect(parseRetryAfter(null)).toBeUndefined();
-    expect(parseRetryAfter("  ")).toBeUndefined();
-    expect(parseRetryAfter("soon, maybe")).toBeUndefined();
   });
 });

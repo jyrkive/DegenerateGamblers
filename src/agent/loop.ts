@@ -1,7 +1,13 @@
 import { BridgeError } from "../bridge-client/index.js";
-import type { ChatDelta, ChatMessage, ChatModel, ChatRequest, ChatResult } from "../openrouter/types.js";
+import type { ChatDelta, ChatMessage, ChatModel, ChatRequest, ChatResult } from "../chat/types.js";
 import type { ActResult, Decision, Observation, Phase, RunState } from "../protocol/index.js";
-import { noopViewerSink, type ActLogEntry, type ViewerEventBody, type ViewerSink } from "../viewer/events.js";
+import {
+  noopViewerSink,
+  type ActLogEntry,
+  type ReplyUsage,
+  type ViewerEventBody,
+  type ViewerSink,
+} from "../viewer/events.js";
 import { parseAnswer } from "./answer.js";
 import type { AgentConfig } from "./config.js";
 import type { RunOutcome, TurnKind } from "./outcome.js";
@@ -518,7 +524,7 @@ class AgentRun {
         attempt: base.attempt,
         reasoning: result.reasoning,
         content: result.content,
-        usage: toTurnUsage(result),
+        usage: toReplyUsage(result),
         latencyMs: result.latencyMs,
         provider: result.provider,
       });
@@ -759,6 +765,15 @@ function finalRunOf(run: RunState | null): FinalRun | null {
     maxHp: run.maxHp,
     chips: run.chips,
     encounterCount: run.encounterCount,
+  };
+}
+
+function toReplyUsage(result: ChatResult): ReplyUsage {
+  return {
+    promptTokens: result.usage.promptTokens,
+    completionTokens: result.usage.completionTokens,
+    reasoningTokens: result.usage.reasoningTokens,
+    cachedTokens: result.usage.cachedTokens,
   };
 }
 

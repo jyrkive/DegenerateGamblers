@@ -3,9 +3,10 @@ import { fileURLToPath } from "node:url";
 import type { AgentOptions } from "../cli/args.js";
 import { BridgeConnectionError, BridgeError, BridgeProtocolError } from "../bridge-client/index.js";
 import { DEFAULT_LAUNCH_CONFIG, launchGame, type GameLaunch } from "../launcher/index.js";
+import { DeepSeekClient } from "../deepseek/client.js";
 import { OpenRouterClient } from "../openrouter/client.js";
-import { StubModel, type StubKind } from "../openrouter/stub.js";
-import type { ChatModel } from "../openrouter/types.js";
+import { StubModel, type StubKind } from "../chat/stub.js";
+import type { ChatModel } from "../chat/types.js";
 import { RunViewer } from "../viewer/run-viewer.js";
 import { ViewerHub, forwardGameEvent } from "../viewer/hub.js";
 import { startViewerServer, type ViewerServer } from "../viewer/server.js";
@@ -56,7 +57,7 @@ export async function runAgent(options: AgentOptions): Promise<number> {
     try {
       server = await startViewerServer({ port: setup.config.viewer.port, hub, webRoot: WEB_ROOT });
     } catch (error: unknown) {
-      console.error(`${errorText(error)}; set viewer.port in config/agent.json to a free port (no game was launched)`);
+      console.error(`${errorText(error)}; set viewer.port in the agent config to a free port (no game was launched)`);
       return EXIT_USAGE;
     }
     console.log(`viewer: ${server.url}`);
@@ -115,7 +116,7 @@ async function prepareSetup(options: AgentOptions): Promise<AgentSetup> {
     const key = process.env[config.apiKeyEnv];
     if (key === undefined || key === "") {
       throw new SetupError(
-        `the environment variable ${config.apiKeyEnv} is not set; put your OpenRouter API key in it (the key is never written to disk)`,
+        `the environment variable ${config.apiKeyEnv} is not set; put your ${backendLabel(config.backend)} API key in it (the key is never written to disk)`,
       );
     }
     apiKey = key;
@@ -150,7 +151,7 @@ async function runOnce(
   const model = createModel(setup, seed);
   const config: AgentConfig = setup.stubKind === undefined ? setup.config : { ...setup.config, model: model.id };
   console.log(
-    `run ${String(runIndex)} of ${String(setup.runs)}: profile ${config.profile}${config.freshProfile ? " (fresh)" : ""}, ` +
+    `run ${String(runIndex)} of ${String(setup.runs)}: backend ${config.backend}, profile ${config.profile}${config.freshProfile ? " (fresh)" : ""}, ` +
       `model ${config.model}${seed === undefined ? "" : `, seed ${String(seed)}`}`,
   );
   console.log(`artifacts: ${artifacts.dir}`);
@@ -172,7 +173,6 @@ async function runOnce(
     model: config.model,
     reasoningEffort: config.reasoningEffort,
     summarizeAtTokens: config.summarizeAtTokens,
-    maxCostUsdPerRun: config.maxCostUsdPerRun,
   });
 
   let game: GameLaunch;
@@ -273,21 +273,35 @@ function finishViewer(sink: RunViewer, summary: RunSummary): void {
     requests: summary.requests,
     summaries: summary.summaries,
     tokens: { ...summary.tokens },
-    costUsd: summary.costUsd,
     wallMs: summary.wallMs,
   };
   sink.emit(finished);
 }
 
-function createModel(setup: AgentSetup, seed: number | undefined): ChatModel {
-  if (setup.stubKind === undefined) {
-    return new OpenRouterClient({
-      apiKey: setup.apiKey,
-      requestTimeoutMs: setup.config.requestTimeoutMs,
-      httpRetries: setup.config.httpRetries,
-    });
+function backendLabel(backend: AgentConfig["backend"]): string {
+  switch (backend) {
+    case "openrouter":
+      return "OpenRouter";
+    case "deepseek":
+      return "DeepSeek";
   }
-  return new StubModel(setup.stubKind, seed ?? 0);
+}
+
+function createModel(setup: AgentSetup, seed: number | undefined): ChatModel {
+  if (setup.stubKind !== undefined) {
+    return new StubModel(setup.stubKind, seed ?? 0);
+  }
+  const options = {
+    apiKey: setup.apiKey,
+    requestTimeoutMs: setup.config.requestTimeoutMs,
+    httpRetries: setup.config.httpRetries,
+  };
+  switch (setup.config.backend) {
+    case "openrouter":
+      return new OpenRouterClient(options);
+    case "deepseek":
+      return new DeepSeekClient(options);
+  }
 }
 
 function configRecord(

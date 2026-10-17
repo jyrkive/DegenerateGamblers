@@ -25,14 +25,6 @@ export function formatSeconds(ms: number): string {
   return `${String(Math.max(0, Math.floor(ms / 1000)))}s`;
 }
 
-// Dollars to two places. An amount above zero but under a cent shows as "<$0.01".
-export function formatUsd(value: number): string {
-  if (value > 0 && value < 0.01) {
-    return "<$0.01";
-  }
-  return `$${value.toFixed(2)}`;
-}
-
 // A count with thousands separators, in English digits whatever the browser locale.
 export function formatCount(value: number): string {
   return Math.round(value).toLocaleString("en-US");
