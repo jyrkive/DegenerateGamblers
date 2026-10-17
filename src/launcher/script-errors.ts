@@ -13,8 +13,8 @@ export function findScriptErrors(logText: string): string[] {
 }
 
 // The message for a launch that found script errors: the first lines, then how many more there are.
-export function scriptErrorMessage(errors: readonly string[], logPath: string): string {
+export function scriptErrorMessage(errors: readonly string[], logId: string): string {
   const shown = errors.slice(0, SHOWN_LINES).map((line) => `  ${line}`);
   const more = errors.length > SHOWN_LINES ? [`  ...and ${String(errors.length - SHOWN_LINES)} more`] : [];
-  return [`the game loaded bridge scripts with errors (log: ${logPath}):`, ...shown, ...more].join("\n");
+  return [`the game loaded bridge scripts with errors (game log: ${logId}):`, ...shown, ...more].join("\n");
 }

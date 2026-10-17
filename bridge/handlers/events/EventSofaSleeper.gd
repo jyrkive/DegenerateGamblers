@@ -10,6 +10,7 @@ const CHOICE_ACTIONS := {
 	"EVENT_SOFA_SLEEPER_CHOICE_TWO_NAME": "wallet",
 }
 const REMOVE_ACTION := "remove"
+const GRAB_ACTION := "grab"
 # If the removal's completion signal never arrives, the pending pick is released after this many idle frames.
 const DECK_IDLE_FALLBACK_FRAMES := 30
 
@@ -69,6 +70,19 @@ func decision(ctx: Dictionary) -> Dictionary:
 		actions.append({"id": LEAVE_ACTION, "label": "Leave"})
 	var prompt := "Choose a card. Chance to wake: %s%%." % str(event.get("chance_to_wake_display"))
 	return {"prompt": prompt, "actions": actions, "options": options}
+
+
+# The grab card is the one the player keeps: it is the offer. Wallet and remove give no card.
+func offers(ctx: Dictionary) -> Array:
+	var event = _event(ctx)
+	var views = ctx["views"]
+	var found: Array[Dictionary] = []
+	if event == null:
+		return found
+	for card in _choice_cards(event):
+		if is_instance_valid(card) and _action_for(card) == GRAB_ACTION and _is_offered(ctx, card):
+			found.append_array(views.card_offers([card]))
+	return found
 
 
 func perform(ctx: Dictionary, action_id: String) -> bool:

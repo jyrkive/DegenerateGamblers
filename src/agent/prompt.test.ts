@@ -1,8 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { makeObservation } from "./test-support.js";
 import {
+  alwaysMemoriesSection,
+  autoLoadedSection,
   buildMoveSchema,
   buildSystemPrompt,
+  memoryIndexSection,
+  memoryReAskMessage,
+  memoryResultSection,
   moveMessage,
   observationSection,
   reAskMessage,
@@ -10,6 +15,20 @@ import {
   resultSection,
   summaryMessage,
 } from "./prompt.js";
+import type { Memory, MemoryOpOutcome } from "../memory/types.js";
+
+function memory(path: string, title: string, text: string, conditions: Memory["conditions"] = []): Memory {
+  return {
+    path,
+    title,
+    text,
+    conditions,
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+    authorRunId: null,
+    authorModel: null,
+  };
+}
 
 describe("buildSystemPrompt", () => {
   it("joins the prompt files in order with a blank line", () => {
@@ -94,7 +113,7 @@ describe("move messages", () => {
 
 describe("buildMoveSchema", () => {
   it("offers exactly the given ids and nothing else", () => {
-    const { name, schema } = buildMoveSchema(["x", "y"]);
+    const { name, schema } = buildMoveSchema(["x", "y"], false);
     expect(name).toBe("move");
     expect(schema).toEqual({
       type: "object",
@@ -102,5 +121,68 @@ describe("buildMoveSchema", () => {
       required: ["actionId"],
       additionalProperties: false,
     });
+  });
+
+  it("adds a memory list with every property required and every op key present, when memory is on", () => {
+    const { schema } = buildMoveSchema(["x"], true);
+    const root = schema as { properties: Record<string, object>; required: string[]; additionalProperties: boolean };
+    expect(root.required).toEqual(["actionId", "memory"]);
+    expect(Object.keys(root.properties)).toEqual(["actionId", "memory"]);
+    expect(root.additionalProperties).toBe(false);
+    const { memory: memoryShape } = root.properties;
+    const ops = JSON.stringify(memoryShape);
+    for (const name of ["save", "edit", "delete", "load"]) {
+      expect(ops).toContain(`"enum":["${name}"]`);
+    }
+    // Each of the four op shapes lists all seven keys as required, strict mode.
+    const allKeys = '"required":["op","path","title","text","conditions","old","new"]';
+    expect(ops.split(allKeys)).toHaveLength(5);
+    expect(ops).toContain('"additionalProperties":false');
+  });
+});
+
+describe("memory sections", () => {
+  it("lists the index with each memory's conditions, or says there are none", () => {
+    expect(memoryIndexSection([])).toBe("## Memory index\n(no memories yet)");
+    const index = memoryIndexSection([
+      memory("floor/tavern", "Tavern", "t", [{ kind: "floor_offered", id: "tavern" }]),
+      memory("always", "Rules", "r", [{ kind: "always", id: null }]),
+    ]);
+    expect(index).toBe("## Memory index\nfloor/tavern: Tavern [floor_offered:tavern]\nalways: Rules [always]");
+  });
+
+  it("gives the always memories in full, or none", () => {
+    expect(alwaysMemoriesSection([])).toBe("## Always memories\n\n(none)");
+    expect(alwaysMemoriesSection([memory("always", "Rules", "Line one\nLine two")])).toBe(
+      "## Always memories\n\n### always: Rules\n\nLine one\nLine two",
+    );
+  });
+
+  it("lists the auto-loaded memories in full under one heading", () => {
+    expect(autoLoadedSection([memory("a", "A", "text a"), memory("a/b", "B", "text b")])).toBe(
+      "## Memories\n\n### a: A\n\ntext a\n\n### a/b: B\n\ntext b",
+    );
+  });
+
+  it("shows the outcomes of the ops in the Result, with a load's text, and nothing without ops", () => {
+    expect(memoryResultSection([])).toBeNull();
+    const outcomes: MemoryOpOutcome[] = [
+      { ok: true, op: "save", path: "a" },
+      { ok: true, op: "load", path: "b", title: "B", text: "one\ntwo" },
+      { ok: false, op: "edit", path: "c", error: "no memory" },
+    ];
+    expect(memoryResultSection(outcomes)).toBe(
+      "## Memory\n- saved a\n- loaded b: B\n  one\n  two\n- error in op 3: no memory",
+    );
+  });
+
+  it("asks for the corrected ops in the re-ask, naming only the failed ones", () => {
+    const outcomes: MemoryOpOutcome[] = [
+      { ok: true, op: "save", path: "a" },
+      { ok: false, op: "delete", path: "b", error: "has child memories" },
+    ];
+    expect(memoryReAskMessage(outcomes, "rejoice")).toBe(
+      'Some of your memory operations failed:\n- error in op 2: has child memories\nAnswer again with one JSON object: {"actionId": "rejoice", "memory": [...]} with the corrected operations.',
+    );
   });
 });

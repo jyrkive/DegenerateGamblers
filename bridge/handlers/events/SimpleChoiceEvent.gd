@@ -3,6 +3,7 @@ extends RefCounted
 const CARD_ARRAY := "card_array"
 const EVENT_PREFIX := "event:"
 const LEAVE_ACTION := "leave"
+const LOYALTY_CARD_ID := "149"
 const LEAVE_METHODS := {
 	"SkipEventButton": "_on_SkipEventButton_button_pressed",
 	"LeaveButton": "_on_LeaveButton_button_pressed",
@@ -109,6 +110,28 @@ func decision(ctx: Dictionary) -> Dictionary:
 	if not shown.is_empty():
 		result["shownCards"] = shown
 	return result
+
+
+# Two hosted events name a card the player can take, though it is not one of the options: Have A Drink gives the
+# Loyalty Card (149), and Surrounded gives the random card it picked (random_card_id on the hosted event).
+func offers(ctx: Dictionary) -> Array:
+	var views = ctx["views"]
+	var event = _event(ctx)
+	var hosted = _hosted(event)
+	var found: Array[Dictionary] = []
+	if not is_instance_valid(hosted):
+		return found
+	var card_id := ""
+	match _event_name(hosted):
+		"EventHaveADrink":
+			card_id = LOYALTY_CARD_ID
+		"EventSurrounded":
+			var random_id: Variant = hosted.get("random_card_id")
+			card_id = str(random_id) if typeof(random_id) == TYPE_STRING else ""
+	if not card_id.is_empty():
+		var view: Dictionary = views.card_view_from_id(card_id, false, null)
+		found.append(views.offer("card", card_id, str(view["name"])))
+	return found
 
 
 func perform(ctx: Dictionary, action_id: String) -> bool:

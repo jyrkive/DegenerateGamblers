@@ -953,6 +953,12 @@ func _compute_frame() -> Dictionary:
 	var phase: String = handler.phase(ctx)
 	var decision: Dictionary = handler.decision(ctx)
 	decision["phase"] = phase
+	# Offers are optional per handler and omitted when empty (architecture.md section 3.1).
+	var offers: Array = []
+	if handler.has_method("offers"):
+		offers = handler.offers(ctx)
+	if not offers.is_empty():
+		decision["offers"] = offers
 	var event_node: Variant = _event_node(handler, ctx)
 	var ended := _is_ended(event_node)
 	var fingerprint: String = handler.fingerprint(ctx)
@@ -992,6 +998,8 @@ func _signature(phase: String, decision: Dictionary, fingerprint: String, deck_s
 		parts.append(str(action["id"]))
 	for index in (decision.get("options", []) as Array).size():
 		parts.append(_option_key(decision["options"][index], index))
+	for offer in decision.get("offers", []):
+		parts.append("offer=%s:%s" % [str(offer["kind"]), str(offer["id"])])
 	parts.append(fingerprint)
 	if deck_size >= 0:
 		parts.append("deck=%d" % deck_size)

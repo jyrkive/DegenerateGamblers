@@ -13,6 +13,18 @@ export const viewerConfigSchema = z
   })
   .strict();
 
+// The memory store (architecture.md section 5.7). With enabled false there is no index, no auto-load, and the memory ops
+// in an answer are ignored. maxTextChars is the limit of one memory's text.
+export const memoryConfigSchema = z
+  .object({
+    enabled: z.boolean(),
+    database: z.string().min(1),
+    maxTextChars: z.number().int().positive(),
+  })
+  .strict();
+
+export type MemoryConfig = z.infer<typeof memoryConfigSchema>;
+
 // Every field is required and unknown keys are an error. Defaults live in config/agent.json, not in code.
 export const agentConfigSchema = z
   .object({
@@ -46,6 +58,7 @@ export const agentConfigSchema = z
     animationSpeed: z.number().positive().nullable(),
     windowed: z.boolean(),
     viewer: viewerConfigSchema,
+    memory: memoryConfigSchema,
   })
   .strict();
 

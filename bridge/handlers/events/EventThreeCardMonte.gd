@@ -55,6 +55,13 @@ func decision(ctx: Dictionary) -> Dictionary:
 	}
 
 
+# The face-up cards before the shuffle are the offers. Once the shuffle starts, the cards are no longer shown.
+func offers(ctx: Dictionary) -> Array:
+	if _stage(ctx) != STAGE_START:
+		return []
+	return ctx["views"].card_offers(_slot_cards(ctx))
+
+
 func perform(ctx: Dictionary, action_id: String) -> bool:
 	var event = _event(ctx)
 	if event == null:

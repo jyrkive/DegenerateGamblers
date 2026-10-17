@@ -1,0 +1,109 @@
+import { MEMORY_OP_NAMES, type MemoryOpName, type MemoryOpParse, type RawCondition } from "./types.js";
+
+// The fields an op or a condition may carry. Each is unknown until it is checked; unused ones are simply absent.
+interface RawFields {
+  op?: unknown;
+  path?: unknown;
+  title?: unknown;
+  text?: unknown;
+  conditions?: unknown;
+  old?: unknown;
+  new?: unknown;
+  kind?: unknown;
+  id?: unknown;
+}
+
+// Parses the `memory` list of an answer (architecture.md section 5.7). Each entry is checked on its own: a malformed op
+// becomes an error entry, and the rest of the answer still counts. Unknown keys are ignored. Condition ids may be
+// written as integers (charm ids are numbers in the observation); they are kept as strings.
+export function parseMemoryOps(raw: unknown): MemoryOpParse[] {
+  if (raw === undefined || raw === null) {
+    return [];
+  }
+  if (!Array.isArray(raw)) {
+    return [{ ok: false, op: "", path: "", error: '"memory" must be a list of ops' }];
+  }
+  return raw.map((entry: unknown) => parseOp(entry));
+}
+
+function parseOp(entry: unknown): MemoryOpParse {
+  if (!isRecord(entry)) {
+    return { ok: false, op: "", path: "", error: "a memory op must be an object" };
+  }
+  const name = typeof entry.op === "string" ? entry.op : "";
+  const path = typeof entry.path === "string" ? entry.path : "";
+  const fail = (error: string): MemoryOpParse => ({ ok: false, op: name, path, error });
+  if (!isOpName(name)) {
+    return fail(`unknown op "${name}"; use save, edit, delete or load`);
+  }
+  if (path === "") {
+    return fail(`${name} needs a path`);
+  }
+  switch (name) {
+    case "save":
+      return parseSave(entry, path, fail);
+    case "edit":
+      return parseEdit(entry, path, fail);
+    case "delete":
+    case "load":
+      return { ok: true, op: { op: name, path } };
+  }
+}
+
+function parseSave(entry: RawFields, path: string, fail: (error: string) => MemoryOpParse): MemoryOpParse {
+  const title = entry.title;
+  const text = entry.text;
+  if (typeof title !== "string") {
+    return fail("save needs a title string");
+  }
+  if (typeof text !== "string") {
+    return fail("save needs a text string");
+  }
+  const conditions = parseConditions(entry.conditions);
+  if (conditions === null) {
+    return fail("save needs a conditions list of {kind, id}; use [] for a memory loaded by hand");
+  }
+  return { ok: true, op: { op: "save", path, title, text, conditions } };
+}
+
+function parseEdit(entry: RawFields, path: string, fail: (error: string) => MemoryOpParse): MemoryOpParse {
+  const old = entry.old;
+  const replacement = entry.new;
+  if (typeof old !== "string" || typeof replacement !== "string") {
+    return fail('edit needs "old" and "new" strings');
+  }
+  return { ok: true, op: { op: "edit", path, old, new: replacement } };
+}
+
+// The conditions list, or null when the shape is wrong. A null id means the condition takes no id (always).
+function parseConditions(raw: unknown): RawCondition[] | null {
+  if (!Array.isArray(raw)) {
+    return null;
+  }
+  const conditions: RawCondition[] = [];
+  for (const item of raw) {
+    if (!isRecord(item) || typeof item.kind !== "string") {
+      return null;
+    }
+    const kind = item.kind;
+    const id = item.id;
+    if (id === null || id === undefined) {
+      conditions.push({ kind, id: null });
+    } else if (typeof id === "string") {
+      conditions.push({ kind, id });
+    } else if (typeof id === "number" && Number.isInteger(id)) {
+      conditions.push({ kind, id: String(id) });
+    } else {
+      return null;
+    }
+  }
+  return conditions;
+}
+
+function isOpName(name: string): name is MemoryOpName {
+  return (MEMORY_OP_NAMES as readonly string[]).includes(name);
+}
+
+function isRecord(value: unknown): value is RawFields {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}

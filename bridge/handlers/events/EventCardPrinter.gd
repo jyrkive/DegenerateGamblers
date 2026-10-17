@@ -2,6 +2,8 @@ extends RefCounted
 
 const EVENT_NAME := "EventCardPrinter"
 const CLICK_METHOD := "_on_Card_clicked"
+const MISPRINTED_CARD_ID := "259"
+const THROWING_CARD_ID := "262"
 # Choice cards by their game name (EventCardPrinter.gd choice_dictionary). Actions are keyed by name.
 const CHOICE_ACTIONS := {
 	"EVENT_CARD_PRINTER_CHOICE_ONE_NAME": "print",
@@ -32,6 +34,19 @@ func decision(ctx: Dictionary) -> Dictionary:
 		var action_id := _action_for(card)
 		actions.append({"id": action_id, "label": "Choose " + card.get_card_name()})
 	return {"prompt": "Choose one option.", "actions": actions, "options": options}
+
+
+# The printer's two fixed cards, while the choices can still be picked: the Misprinted Card (print) and the Throwing
+# Card (damage). The random cards that print offers are not named.
+func offers(ctx: Dictionary) -> Array:
+	var views = ctx["views"]
+	var found: Array[Dictionary] = []
+	if _offered_cards(ctx).is_empty():
+		return found
+	for card_id in [MISPRINTED_CARD_ID, THROWING_CARD_ID]:
+		var view: Dictionary = views.card_view_from_id(card_id, false, null)
+		found.append(views.offer("card", card_id, str(view["name"])))
+	return found
 
 
 func perform(ctx: Dictionary, action_id: String) -> bool:

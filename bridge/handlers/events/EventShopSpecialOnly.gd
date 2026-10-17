@@ -54,6 +54,13 @@ func decision(ctx: Dictionary) -> Dictionary:
 	return {"prompt": "Buy a card or leave.", "actions": actions, "options": options}
 
 
+func offers(ctx: Dictionary) -> Array:
+	var event = _event(ctx)
+	if event == null:
+		return []
+	return ctx["views"].card_offers(event.get(CARD_ARRAY))
+
+
 func perform(ctx: Dictionary, action_id: String) -> bool:
 	var event = _event(ctx)
 	if event == null:

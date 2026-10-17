@@ -66,6 +66,14 @@ func decision(ctx: Dictionary) -> Dictionary:
 	}
 
 
+# A match adds a copy of the asked card, so the player's hand cards are the offers.
+func offers(ctx: Dictionary) -> Array:
+	var event = _event(ctx)
+	if event == null:
+		return []
+	return ctx["views"].card_offers(event.get("player_cards"))
+
+
 func perform(ctx: Dictionary, action_id: String) -> bool:
 	var event = _event(ctx)
 	if event == null:

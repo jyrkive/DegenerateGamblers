@@ -25,7 +25,8 @@
   "httpRetries": 5,
   "promptFiles": [
     "prompts/system.md",
-    "prompts/game-primer.md"
+    "prompts/game-primer.md",
+    "prompts/memory.md"
   ],
   "profile": "agent",
   "freshProfile": false,
@@ -37,5 +38,10 @@
     "port": 47800,
     "fps": 60,
     "saveDecisionFrames": true
+  },
+  "memory": {
+    "enabled": true,
+    "database": "data/memory.sqlite",
+    "maxTextChars": 2000
   }
 }

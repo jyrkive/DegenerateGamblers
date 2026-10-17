@@ -272,6 +272,32 @@ func room_id_of(room: Variant) -> String:
 	return ""
 
 
+# An offer (architecture.md section 3.1, Offers): what an action on the screen would add to the run or enter.
+func offer(kind: String, id: String, name: String) -> Dictionary:
+	return {"kind": kind, "id": id, "name": name}
+
+
+# A card offer for each card that is on screen and face up. Hidden, shrouded and face-down cards are never offered.
+# cards is an Array of Card nodes, or any Variant that is not an Array (no offers).
+func card_offers(cards: Variant) -> Array[Dictionary]:
+	var offers: Array[Dictionary] = []
+	if typeof(cards) != TYPE_ARRAY:
+		return offers
+	for card in cards:
+		if not is_instance_valid(card) or not (card is Node) or not ("card_id" in card):
+			continue
+		var node := card as Node
+		if not node.is_inside_tree() or node.is_queued_for_deletion() or not is_shown(card) or _is_masked(card):
+			continue
+		offers.append(offer("card", str(card.card_id), card.get_card_name()))
+	return offers
+
+
+func relic_name(relic_id: String) -> String:
+	var entry: Dictionary = RelicList.relic_dictionary.get(relic_id, {})
+	return tr(str(entry.get(DataAccess.NAME, relic_id)))
+
+
 func localised_label(label: Object) -> String:
 	if not is_instance_valid(label) or not ("text" in label):
 		return ""

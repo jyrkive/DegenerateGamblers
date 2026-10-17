@@ -39,6 +39,18 @@ func decision(ctx: Dictionary) -> Dictionary:
 	return {"prompt": "Flip a tarot card." if not all_flipped else "Choose a tarot card.", "actions": actions, "options": options}
 
 
+func offers(ctx: Dictionary) -> Array:
+	var event = _event(ctx)
+	if event == null:
+		return []
+	var flipped: Array = []
+	var cards := _cards(ctx)
+	for index in cards.size():
+		if _is_flipped(event, index):
+			flipped.append(cards[index])
+	return ctx["views"].card_offers(flipped)
+
+
 func perform(ctx: Dictionary, action_id: String) -> bool:
 	var event = _event(ctx)
 	if event == null:

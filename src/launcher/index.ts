@@ -12,4 +12,5 @@ export { findFreePort } from "./ports.js";
 export { PROFILE_DIR_PREFIX, removeFreshProfile } from "./profile.js";
 export { describeGameExit, type GameExit } from "./game-exit.js";
 export { findScriptErrors, scriptErrorMessage } from "./script-errors.js";
+export { captureGameOutput, type GameLogOpener, type GameLogStream, type GameLogWriter, type GameOutput } from "./game-log.js";
 export { launchGame, type GameLaunch } from "./launch.js";

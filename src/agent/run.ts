@@ -2,11 +2,15 @@ import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { AgentOptions } from "../cli/args.js";
 import { BridgeConnectionError, BridgeError, BridgeProtocolError } from "../bridge-client/index.js";
-import { DEFAULT_LAUNCH_CONFIG, launchGame, type GameLaunch } from "../launcher/index.js";
+import { launchGame, type GameLaunch } from "../launcher/index.js";
+import { AGENT_RUNS_DIR, LOGS_DB_PATH } from "../logs/paths.js";
+import { LogStore } from "../logs/store.js";
 import { DeepSeekClient } from "../deepseek/client.js";
 import { OpenRouterClient } from "../openrouter/client.js";
 import { StubModel, type StubKind } from "../chat/stub.js";
 import type { ChatModel } from "../chat/types.js";
+import { isAlwaysMemory } from "../memory/conditions.js";
+import { MemoryStore } from "../memory/store.js";
 import { RunViewer } from "../viewer/run-viewer.js";
 import { ViewerHub, forwardGameEvent } from "../viewer/hub.js";
 import { startViewerServer, type ViewerServer } from "../viewer/server.js";
@@ -16,11 +20,10 @@ import { loadAgentConfig, type AgentConfig } from "./config.js";
 import { loadEnvFileIfPresent } from "./env.js";
 import type { RunOutcome } from "./outcome.js";
 import { runAgentRun, type RunSummary } from "./loop.js";
-import { buildSystemPrompt } from "./prompt.js";
+import { alwaysMemoriesSection, buildSystemPrompt, memoryIndexSection } from "./prompt.js";
 
 const REPO_ROOT = fileURLToPath(new URL("../../", import.meta.url));
 const DEFAULT_CONFIG_PATH = join(REPO_ROOT, "config", "agent.json");
-const AGENT_RUNS_DIR = join(DEFAULT_LAUNCH_CONFIG.outputDir, "agent-runs");
 const WEB_ROOT = join(REPO_ROOT, "dist", "viewer-web");
 const EXIT_USAGE = 2;
 const EXIT_INTERRUPTED = 130;
@@ -53,6 +56,7 @@ export async function runAgent(options: AgentOptions): Promise<number> {
     return EXIT_USAGE;
   }
 
+  const logs = LogStore.open(LOGS_DB_PATH, setup.apiKey === "" ? [] : [setup.apiKey]);
   const hub = new ViewerHub("live");
   let server: ViewerServer | null = null;
   if (setup.config.viewer.enabled) {
@@ -65,6 +69,7 @@ export async function runAgent(options: AgentOptions): Promise<number> {
     console.log(`viewer: ${server.url}`);
   }
 
+  const memory = openMemory(setup.config);
   const controller = new AbortController();
   const current: { game: GameLaunch | undefined } = { game: undefined };
   const onInterrupt = (): void => {
@@ -83,7 +88,7 @@ export async function runAgent(options: AgentOptions): Promise<number> {
   try {
     let exitCode = 0;
     for (let runIndex = 1; runIndex <= setup.runs; runIndex += 1) {
-      const outcome = await runOnce(setup, runIndex, controller.signal, hub, (game) => {
+      const outcome = await runOnce(setup, logs, memory, runIndex, controller.signal, hub, (game) => {
         current.game = game;
       });
       exitCode = Math.max(exitCode, exitCodeOf(outcome));
@@ -98,7 +103,25 @@ export async function runAgent(options: AgentOptions): Promise<number> {
   } finally {
     process.off("SIGINT", onInterrupt);
     await server?.close();
+    memory?.close();
+    logs.close();
   }
+}
+
+// The memory store of the run, or null when memory is off. It opens once per process and serves every run.
+function openMemory(config: AgentConfig): MemoryStore | null {
+  if (!config.memory.enabled) {
+    return null;
+  }
+  return MemoryStore.open(resolve(REPO_ROOT, config.memory.database), { maxTextChars: config.memory.maxTextChars });
+}
+
+// The memory part of the system prompt, after the prompt files: the index of every memory, then the full text of the
+// always memories. It is built once per run, so the prefix stays the same for the whole run.
+export function memoryPromptText(store: MemoryStore): string {
+  const memories = store.list();
+  const always = memories.filter((memory) => isAlwaysMemory(memory.conditions));
+  return [memoryIndexSection(memories), alwaysMemoriesSection(always)].join("\n\n");
 }
 
 async function prepareSetup(options: AgentOptions): Promise<AgentSetup> {
@@ -125,9 +148,11 @@ async function prepareSetup(options: AgentOptions): Promise<AgentSetup> {
     }
     apiKey = key;
   }
+  // {maxTextChars} in a prompt file is the memory text limit, so the agent is told the real number.
+  const fillPlaceholders = (text: string): string => text.replaceAll("{maxTextChars}", String(config.memory.maxTextChars));
   return {
     config,
-    systemPrompt: buildSystemPrompt(prompts.texts),
+    systemPrompt: buildSystemPrompt(prompts.texts.map(fillPlaceholders)),
     summaryPrompt: summaryPrompt.texts[0] ?? "",
     finalTurnPrompt: finalTurn?.texts[0] ?? null,
     promptHashes: [...prompts.hashes, ...summaryPrompt.hashes, ...(finalTurn?.hashes ?? [])],
@@ -140,26 +165,31 @@ async function prepareSetup(options: AgentOptions): Promise<AgentSetup> {
 
 async function runOnce(
   setup: AgentSetup,
+  logs: LogStore,
+  memory: MemoryStore | null,
   runIndex: number,
   signal: AbortSignal,
   hub: ViewerHub,
   onGame: (active: GameLaunch | undefined) => void,
 ): Promise<RunOutcome> {
   const startedAt = new Date();
-  const artifacts = await RunArtifacts.create({
-    outputRoot: AGENT_RUNS_DIR,
-    now: startedAt,
-    runIndex,
-    secrets: setup.apiKey === "" ? [] : [setup.apiKey],
-  });
   const seed = setup.seed === undefined ? undefined : setup.seed + runIndex - 1;
   const model = createModel(setup, seed);
   const config: AgentConfig = setup.stubKind === undefined ? setup.config : { ...setup.config, model: model.id };
+  const artifacts = RunArtifacts.create({
+    store: logs,
+    outputRoot: AGENT_RUNS_DIR,
+    now: startedAt,
+    runIndex,
+    model: config.model,
+  });
   console.log(
     `run ${String(runIndex)} of ${String(setup.runs)}: backend ${config.backend}, profile ${config.profile}${config.freshProfile ? " (fresh)" : ""}, ` +
       `model ${config.model}${seed === undefined ? "" : `, seed ${String(seed)}`}`,
   );
   console.log(`artifacts: ${artifacts.dir}`);
+  const memoryCount = memory === null ? null : memory.count();
+  const systemPrompt = memory === null ? setup.systemPrompt : buildSystemPrompt([setup.systemPrompt, memoryPromptText(memory)]);
 
   // The decision frames take the latest game frame from the hub. Frames reach the viewer only when it is enabled.
   const sink = new RunViewer({
@@ -189,10 +219,10 @@ async function runOnce(
       headless: false,
       timeScale: config.timeScale,
       dev: false,
-    });
+    }, (openedAt) => logs.openGameLog(artifacts.id, openedAt));
   } catch (error: unknown) {
     const message = errorText(error);
-    await artifacts.writeConfig(configRecord(runIndex, startedAt, config, seed, setup.promptHashes, null));
+    await artifacts.writeConfig(configRecord(runIndex, startedAt, config, seed, setup.promptHashes, memoryCount, null));
     const summary = bridgeFailure(message, startedAt);
     await artifacts.writeSummary(summaryRecord(runIndex, startedAt, config, seed, summary));
     finishViewer(sink, summary);
@@ -206,9 +236,9 @@ async function runOnce(
     forwardGameEvent(hub, event);
   });
   try {
-    console.log(`game process ${String(game.child.pid)} started, log: ${game.logPath}`);
+    console.log(`game process ${String(game.child.pid)} started, log: ${game.logId}`);
     await artifacts.writeConfig(
-      configRecord(runIndex, startedAt, config, seed, setup.promptHashes, {
+      configRecord(runIndex, startedAt, config, seed, setup.promptHashes, memoryCount, {
         hello: game.hello,
         gitCommit: await readGitCommit(REPO_ROOT),
       }),
@@ -226,7 +256,7 @@ async function runOnce(
         bridge: game.client,
         model,
         config,
-        systemPrompt: setup.systemPrompt,
+        systemPrompt,
         summaryPrompt: setup.summaryPrompt,
         finalTurnPrompt: setup.finalTurnPrompt,
         artifacts,
@@ -235,6 +265,7 @@ async function runOnce(
           console.log(line);
         },
         viewer: sink,
+        memory: memory === null ? null : { store: memory, runId: artifacts.id },
       });
     } catch (error: unknown) {
       if (!isBridgeFailure(error)) {
@@ -316,6 +347,7 @@ function configRecord(
   config: AgentConfig,
   seed: number | undefined,
   promptFiles: PromptFileHash[],
+  memoryCount: number | null,
   bridge: { hello: unknown; gitCommit: string | null } | null,
 ): Record<string, unknown> {
   return {
@@ -323,6 +355,8 @@ function configRecord(
     startedAt: startedAt.toISOString(),
     seed: seed ?? null,
     config,
+    // The memories in the store when the run started; null when memory is off.
+    memoryCount,
     promptFiles,
     bridgeHello: bridge?.hello ?? null,
     gitCommit: bridge?.gitCommit ?? null,

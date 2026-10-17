@@ -3,6 +3,7 @@ import {
   phaseLabel,
   type DecisionCard,
   type FeedCard,
+  type MemoryRow,
   type NoticeCard,
   type ProvisionalSummaryCard,
   type ResultView,
@@ -62,7 +63,13 @@ function decisionElement(card: DecisionCard, onSelect: (seq: number) => void): H
   if (card.result !== null) {
     node.append(...resultNodes(card.result));
   }
+  node.append(...memoryNodes(card.memory));
   return node;
+}
+
+// The memory block of a move: one row per recalled memory and per op. A failed op is a red row.
+function memoryNodes(rows: readonly MemoryRow[]): HTMLElement[] {
+  return rows.map((row) => el("div", row.bad ? "memory-row bad" : "memory-row", row.text));
 }
 
 // The result of the act. Accepted is the default and has no marker. A refusal is a red row with its kind and text once.

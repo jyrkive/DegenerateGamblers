@@ -3,6 +3,7 @@ extends RefCounted
 const LAND_PROPERTY := "land_card_choice"
 const CLICK_METHOD := "_on_Card_clicked"
 const LAND_PREFIX := "land:"
+const FLOOR_PREFIX := "FLOOR_NAME_"
 
 
 func matches(ctx: Dictionary) -> bool:
@@ -27,6 +28,19 @@ func decision(ctx: Dictionary) -> Dictionary:
 		options.append(views.card_view(card, false))
 		actions.append({"id": LAND_PREFIX + str(index), "label": "Go to " + str(card.get_card_name())})
 	return {"prompt": "Choose where to go next.", "actions": actions, "options": options}
+
+
+# Each choosable land card is a floor: its card_name is FLOOR_NAME_<KEY>, and the floor id is the key in lower case
+# (Upward and Downward included). The name is the card's display name.
+func offers(ctx: Dictionary) -> Array:
+	var views = ctx["views"]
+	var found: Array[Dictionary] = []
+	for card in _cards(ctx):
+		var floor_id := str(card.get("card_name")).trim_prefix(FLOOR_PREFIX).to_lower()
+		if floor_id.is_empty():
+			continue
+		found.append(views.offer("floor", floor_id, str(card.get_card_name())))
+	return found
 
 
 func perform(ctx: Dictionary, action_id: String) -> bool:

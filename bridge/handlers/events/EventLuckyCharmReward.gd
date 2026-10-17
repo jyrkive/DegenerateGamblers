@@ -40,6 +40,26 @@ func decision(ctx: Dictionary) -> Dictionary:
 	return {"prompt": "Choose a lucky charm.", "actions": actions, "options": options}
 
 
+# The offered charms, and the chip the swap would give (the unique chip the event shows beside the swap button). The
+# swap is offered until it has been used; its affordability is not checked.
+func offers(ctx: Dictionary) -> Array:
+	var event = _event(ctx)
+	var macro = ctx["macro"]
+	var views = ctx["views"]
+	var found: Array[Dictionary] = []
+	if event == null:
+		return found
+	for charm in _charms(ctx):
+		var view: Dictionary = views.charm_view(charm)
+		found.append(views.offer("charm", str(view["id"]), str(view["name"])))
+	if macro != null and not bool(macro.unique_chip_swapped) and views.is_shown(event.get("swap_button")):
+		var chip = views.valid_object(event, "unique_chip")
+		var chip_id := "" if chip == null else str(chip.get("this_relic_id"))
+		if not chip_id.is_empty():
+			found.append(views.offer("chip", chip_id, views.relic_name(chip_id)))
+	return found
+
+
 func perform(ctx: Dictionary, action_id: String) -> bool:
 	var event = _event(ctx)
 	if event == null:

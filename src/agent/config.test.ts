@@ -121,6 +121,28 @@ describe("loadAgentConfig viewer", () => {
     await writeFile(path, JSON.stringify({ ...original, viewer: { enabled: true, port: 47800, fps: 5, saveDecisionFrames: true, quality: 80 } }));
     await expect(loadAgentConfig(path)).rejects.toThrow(/quality/);
   });
+
+  it("loads the memory block from config/agent.json", async () => {
+    const config = await loadAgentConfig(join(REPO_ROOT, "config", "agent.json"));
+    expect(config.memory).toEqual({ enabled: true, database: "data/memory.sqlite", maxTextChars: 2000 });
+  });
+
+  it("rejects a memory block with a bad text limit, an empty database path or unknown keys, and one that is missing", async () => {
+    const original = JSON.parse(await readFile(join(REPO_ROOT, "config", "agent.json"), "utf8")) as Record<string, unknown>;
+    const path = join(dir, "agent.json");
+    const memory = { enabled: true, database: "data/memory.sqlite", maxTextChars: 2000 };
+    for (const bad of [
+      { ...memory, maxTextChars: 0 },
+      { ...memory, maxTextChars: 1.5 },
+      { ...memory, database: "" },
+      { ...memory, quota: 1 },
+    ]) {
+      await writeFile(path, JSON.stringify({ ...original, memory: bad }));
+      await expect(loadAgentConfig(path)).rejects.toThrow(/memory/);
+    }
+    await writeFile(path, JSON.stringify({ ...original, memory: undefined }));
+    await expect(loadAgentConfig(path)).rejects.toThrow(/memory/);
+  });
 });
 
 describe("loadManualViewerConfig", () => {

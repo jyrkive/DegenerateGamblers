@@ -1,7 +1,8 @@
-import { appendFile, mkdir } from "node:fs/promises";
-import { join } from "node:path";
 import { BridgeError, type BridgeClient } from "../bridge-client/index.js";
-import { DEFAULT_LAUNCH_CONFIG, describeGameExit, launchGame, type GameLaunch } from "../launcher/index.js";
+import { describeGameExit, launchGame, type GameLaunch } from "../launcher/index.js";
+import { labelledRunId } from "../logs/ids.js";
+import { LOGS_DB_PATH } from "../logs/paths.js";
+import { LogStore } from "../logs/store.js";
 import { observationSchema, type ActResult, type Observation } from "../protocol/index.js";
 import {
   DEFAULT_EVENT_TEST_ANIMATION_SPEED,
@@ -62,7 +63,9 @@ class SmokeRun {
   constructor(
     readonly client: BridgeClient,
     readonly options: SmokeOptions,
-    readonly recordPath: string,
+    // The run's id in the log database; its records are appended there.
+    readonly runId: string,
+    readonly logs: LogStore,
     // Draws for the random and explore policies; undefined for the first policy.
     readonly random: (() => number) | undefined,
   ) {}
@@ -101,8 +104,9 @@ class SmokeRun {
     }
   }
 
-  async record(entry: unknown): Promise<void> {
-    await appendFile(this.recordPath, `${JSON.stringify(entry)}\n`);
+  record(entry: unknown): Promise<void> {
+    this.logs.appendRecord(this.runId, entry);
+    return Promise.resolve();
   }
 }
 
@@ -132,17 +136,35 @@ export async function runEventTest(options: EventTestOptions): Promise<number> {
 // Launches the game, runs the play function on the connection and prints the stop summary. The dev flag is set
 // only for event tests, so smoke runs never enable the dev methods.
 async function withRun(
-  label: string,
+  label: "smoke" | "event-test",
   options: SmokeOptions,
   dev: boolean,
   play: (run: SmokeRun) => Promise<StopResult>,
 ): Promise<number> {
-  const recordPath = await createRecordPath(label);
+  const startedAt = new Date();
+  const runId = labelledRunId(label, startedAt);
+  const logs = LogStore.open(LOGS_DB_PATH, []);
+  try {
+    logs.createRun({ id: runId, kind: label, startedAt, model: null, framesDir: null });
+    return await playRun(runId, logs, label, options, dev, play);
+  } finally {
+    logs.close();
+  }
+}
+
+async function playRun(
+  runId: string,
+  logs: LogStore,
+  label: "smoke" | "event-test",
+  options: SmokeOptions,
+  dev: boolean,
+  play: (run: SmokeRun) => Promise<StopResult>,
+): Promise<number> {
   console.log(
     `${label}: profile ${options.profile}${options.fresh ? " (fresh)" : ""}, time scale ${String(options.timeScale)}, ` +
       `animation speed ${String(options.animationSpeed)}, max decisions ${String(options.maxDecisions)}`,
   );
-  console.log(`record: ${recordPath}`);
+  console.log(`record: run ${runId} in ${LOGS_DB_PATH}`);
   const seed = options.policy === "first" ? undefined : (options.seed ?? randomSeed());
   console.log(`policy: ${options.policy}${seed === undefined ? "" : `, seed ${String(seed)}`}`);
 
@@ -153,12 +175,12 @@ async function withRun(
     windowed: !options.headless,
     timeScale: options.timeScale,
     dev,
-  });
+  }, (openedAt) => logs.openGameLog(runId, openedAt));
   let started: SmokeRun | undefined;
   try {
-    console.log(`game process ${String(game.child.pid)} started, log: ${game.logPath}`);
+    console.log(`game process ${String(game.child.pid)} started, log: ${game.logId}`);
     await game.client.configure({ timeScale: options.timeScale, animationSpeed: options.animationSpeed });
-    const run = new SmokeRun(game.client, options, recordPath, seed === undefined ? undefined : mulberry32(seed));
+    const run = new SmokeRun(game.client, options, runId, logs, seed === undefined ? undefined : mulberry32(seed));
     started = run;
     await run.record({ kind: "hello", hello: game.hello });
     const outcome = await play(run).catch((error: unknown): StopResult => {
@@ -372,7 +394,7 @@ async function timeoutStop(run: SmokeRun, actionId: string, details: unknown): P
 async function dumpDebug(run: SmokeRun, reason: string): Promise<void> {
   const debug = await run.client.observe(true);
   await run.record({ kind: "debug", reason, observation: debug });
-  console.log(`debug dump (${reason}) recorded in ${run.recordPath}`);
+  console.log(`debug dump (${reason}) recorded for run ${run.runId}`);
 }
 
 async function finish(run: SmokeRun, outcome: StopResult): Promise<void> {
@@ -422,13 +444,6 @@ function byCountThenName(a: [string, number], b: [string, number]): number {
 
 function randomSeed(): number {
   return Math.floor(Math.random() * 2 ** 32);
-}
-
-async function createRecordPath(label: string): Promise<string> {
-  const dir = join(DEFAULT_LAUNCH_CONFIG.outputDir, "runs");
-  await mkdir(dir, { recursive: true });
-  const stamp = new Date().toISOString().replace(/:/g, "-");
-  return join(dir, `${label}-${stamp}.jsonl`);
 }
 
 function errorTextOf(details: unknown): string | undefined {

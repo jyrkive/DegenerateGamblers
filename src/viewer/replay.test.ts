@@ -1,20 +1,23 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
+import { compressText } from "../db/compress.js";
+import { LogStore } from "../logs/store.js";
 import { parseEventLine, readRunEvents } from "./replay.js";
 
-let dir = "";
-
-beforeEach(async () => {
-  dir = await mkdtemp(join(tmpdir(), "dndg-viewer-replay-"));
-});
-
-afterEach(async () => {
-  await rm(dir, { recursive: true, force: true });
-});
-
+const RUN_ID = "agent-1";
 const good = JSON.stringify({ type: "notice", seq: 1, text: "hello", t: 1 });
+
+// Stores a body as-is, the way a damaged or hand-edited row would hold it.
+function insertRawEvent(store: LogStore, n: number, text: string): void {
+  store.db
+    .prepare("INSERT INTO events (run_id, n, t, type, seq, body) VALUES (?, ?, ?, ?, ?, ?)")
+    .run(RUN_ID, n, 0, "notice", null, compressText(text));
+}
+
+function openStoreWithRun(): LogStore {
+  const store = LogStore.open(":memory:", []);
+  store.createRun({ id: RUN_ID, kind: "agent", startedAt: new Date("2026-10-16T08:30:03Z"), model: null, framesDir: null });
+  return store;
+}
 
 describe("parseEventLine", () => {
   it("accepts a known event with a numeric time", () => {
@@ -32,20 +35,28 @@ describe("parseEventLine", () => {
 });
 
 describe("readRunEvents", () => {
-  it("reads the events in order and counts the lines it skips", async () => {
-    const second = JSON.stringify({ type: "summary", index: 1, text: "s", t: 2 });
-    await writeFile(join(dir, "events.jsonl"), [good, "", "not json", second, '{"type":"notice","t"'].join("\n"));
-    const log = await readRunEvents(dir);
-    expect(log.events.map((event) => event.type)).toEqual(["notice", "summary"]);
+  it("reads the events in order and counts the rows it skips", () => {
+    const store = openStoreWithRun();
+    store.appendEvent(RUN_ID, { type: "notice", seq: 1, text: "hello", t: 1 });
+    insertRawEvent(store, 2, "not json");
+    insertRawEvent(store, 3, '{"type":"notice","t"');
+    store.appendEvent(RUN_ID, { type: "notice", seq: 2, text: "again", t: 2 });
+
+    const log = readRunEvents(store, RUN_ID);
+    expect(log.events.map((event) => event.type)).toEqual(["notice", "notice"]);
     expect(log.skipped).toBe(2);
+    store.close();
   });
 
-  it("reads an empty log as no events", async () => {
-    await writeFile(join(dir, "events.jsonl"), "");
-    expect(await readRunEvents(dir)).toEqual({ events: [], skipped: 0 });
+  it("reads a run without events as no events", () => {
+    const store = openStoreWithRun();
+    expect(readRunEvents(store, RUN_ID)).toEqual({ events: [], skipped: 0 });
+    store.close();
   });
 
-  it("fails when the run has no events.jsonl", async () => {
-    await expect(readRunEvents(dir)).rejects.toThrow(/events\.jsonl/);
+  it("reads an unknown run as no events", () => {
+    const store = openStoreWithRun();
+    expect(readRunEvents(store, "missing")).toEqual({ events: [], skipped: 0 });
+    store.close();
   });
 });

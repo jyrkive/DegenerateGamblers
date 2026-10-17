@@ -39,8 +39,16 @@ export interface DecisionCard extends CardBase {
   invalid: string | null;
   result: ResultView | null;
   warnings: string[];
+  // The memory activity of the move: recalled memories and the results of its ops, in order.
+  memory: MemoryRow[];
   // The file name under frames/ of the game frame saved with the decision, or null.
   frame: string | null;
+}
+
+// One small row of a card's memory block. A failed op is bad, and the page shows it in red.
+export interface MemoryRow {
+  text: string;
+  bad: boolean;
 }
 
 export interface SummaryCard extends CardBase {
@@ -156,6 +164,8 @@ export function applyEvent(state: FeedState, event: ViewerEvent): FeedState {
       return summarized(state, event);
     case "notice":
       return noticed(state, event);
+    case "memory":
+      return remembered(state, event);
     case "run_finished":
       return runFinished(state, event);
   }
@@ -270,6 +280,7 @@ function observed(
           invalid: null,
           result: null,
           warnings: [],
+          memory: [],
           frame,
         }
       : { ...existing, phase: observation.phase, observation, frame };
@@ -437,6 +448,39 @@ function noticed(state: FeedState, event: Extract<ViewerEvent, { type: "notice" 
   }
   const notice: NoticeCard = { kind: "notice", key: `n${String(state.noticeCount)}`, t: event.t, text: event.text };
   return { ...withCard(state, notice), noticeCount: state.noticeCount + 1 };
+}
+
+// The memory rows of a move: one per recalled memory, then one per op. A rule failure is a bad row.
+function remembered(state: FeedState, event: Extract<ViewerEvent, { type: "memory" }>): FeedState {
+  const rows: MemoryRow[] = [
+    ...event.loaded.map((memory) => ({ text: `Recalled ${memory.path}: ${memory.title}`, bad: false })),
+    ...event.ops.map((op): MemoryRow => {
+      if (!op.ok) {
+        return { text: `Failed ${op.op} ${op.path}: ${op.error ?? "error"}`, bad: true };
+      }
+      return { text: `${memoryVerb(op.op)} ${op.path}`, bad: false };
+    }),
+  ];
+  const card = findDecision(state, event.seq);
+  if (card === null || rows.length === 0) {
+    return { ...state, touched: [] };
+  }
+  return withCard({ ...state, touched: [] }, { ...card, memory: [...card.memory, ...rows] });
+}
+
+function memoryVerb(op: string): string {
+  switch (op) {
+    case "save":
+      return "Saved";
+    case "edit":
+      return "Edited";
+    case "delete":
+      return "Deleted";
+    case "load":
+      return "Loaded";
+    default:
+      return "Op";
+  }
 }
 
 function findDecision(state: FeedState, seq: number): DecisionCard | null {

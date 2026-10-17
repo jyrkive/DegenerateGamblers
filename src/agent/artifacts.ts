@@ -1,10 +1,11 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { decisionFrameName } from "../viewer/events.js";
-
-const REDACTED = "[redacted]";
+import type { LogStore } from "../logs/store.js";
+import { decisionFrameName, type ViewerEvent } from "../viewer/events.js";
+import type { RunEventStore } from "../viewer/run-viewer.js";
+import type { RunRecorder, TurnRecord } from "./loop.js";
 
 export interface PromptFileHash {
   path: string;
@@ -12,16 +13,17 @@ export interface PromptFileHash {
 }
 
 export interface CreateArtifactsOptions {
-  // Directory that holds one folder per run (output/agent-runs).
+  store: LogStore;
+  // Directory that holds one folder per run (output/agent-runs). Only the game frames are written there.
   outputRoot: string;
   now: Date;
   // 1-based index of the run within this invocation.
   runIndex: number;
-  // Values that must never reach a file (the API key). Every occurrence is replaced in every written line.
-  secrets: readonly string[];
+  model: string;
 }
 
-// The run folder name: UTC timestamp as yyyymmddThhmmssZ, then the run index.
+// The run folder name, which is also the run's id in the log database: UTC timestamp as yyyymmddThhmmssZ, then the
+// run index.
 export function runDirName(now: Date, runIndex: number): string {
   const stamp = now
     .toISOString()
@@ -30,47 +32,67 @@ export function runDirName(now: Date, runIndex: number): string {
   return `${stamp}-${String(runIndex)}`;
 }
 
-// Writes one run's files under output/agent-runs/<run folder>. Each file is scrubbed of secrets before it is written.
-export class RunArtifacts {
+// One agent run's writer. Its config, turns, events and summary go to the log database under the run's id; the store
+// scrubs secrets. The game frames saved with the decisions are the only files, under <run folder>/frames.
+export class RunArtifacts implements RunRecorder, RunEventStore {
+  readonly id: string;
   readonly dir: string;
-  private readonly secrets: readonly string[];
+  private readonly store: LogStore;
   private configWritten = false;
 
-  private constructor(dir: string, secrets: readonly string[]) {
+  private constructor(store: LogStore, id: string, dir: string) {
+    this.store = store;
+    this.id = id;
     this.dir = dir;
-    this.secrets = secrets.filter((secret) => secret !== "");
   }
 
-  static async create(options: CreateArtifactsOptions): Promise<RunArtifacts> {
-    const dir = join(options.outputRoot, runDirName(options.now, options.runIndex));
-    await mkdir(dir, { recursive: true });
-    return new RunArtifacts(dir, options.secrets);
+  static create(options: CreateArtifactsOptions): RunArtifacts {
+    const id = runDirName(options.now, options.runIndex);
+    const dir = join(options.outputRoot, id);
+    options.store.createRun({
+      id,
+      kind: "agent",
+      startedAt: options.now,
+      model: options.model,
+      framesDir: join(dir, "frames"),
+    });
+    return new RunArtifacts(options.store, id, dir);
   }
 
-  async writeConfig(data: unknown): Promise<void> {
-    if (this.configWritten) {
-      throw new Error("config.json was already written for this run");
-    }
-    this.configWritten = true;
-    await writeFile(join(this.dir, "config.json"), this.scrub(pretty(data)));
+  writeConfig(data: unknown): Promise<void> {
+    return settle(() => {
+      if (this.configWritten) {
+        throw new Error("config.json was already written for this run");
+      }
+      this.configWritten = true;
+      this.store.writeConfig(this.id, data);
+    });
   }
 
-  async appendTurn(record: unknown): Promise<void> {
-    await appendFile(join(this.dir, "turns.jsonl"), this.scrub(JSON.stringify(record)) + "\n");
+  appendTurn(record: TurnRecord): Promise<void> {
+    return settle(() => {
+      this.store.appendTurn(this.id, record);
+    });
   }
 
-  async writeSummary(data: unknown): Promise<void> {
-    await writeFile(join(this.dir, "summary.json"), this.scrub(pretty(data)));
+  writeSummary(data: unknown): Promise<void> {
+    return settle(() => {
+      this.store.writeSummary(this.id, data);
+    });
   }
 
-  // The debug dump of an abnormal stop. It is kept in the artifacts and never shown to the agent.
-  async writeDebug(data: unknown): Promise<void> {
-    await writeFile(join(this.dir, "debug.json"), this.scrub(pretty(data)));
+  // The debug dump of an abnormal stop. It is kept with the run and never shown to the agent.
+  writeDebug(data: unknown): Promise<void> {
+    return settle(() => {
+      this.store.writeDebug(this.id, data);
+    });
   }
 
-  // One line of events.jsonl: a viewer event, in the order the run emitted it.
-  async appendEvent(event: unknown): Promise<void> {
-    await appendFile(join(this.dir, "events.jsonl"), this.scrub(JSON.stringify(event)) + "\n");
+  // One viewer event, in the order the run emitted it.
+  appendEvent(event: ViewerEvent): Promise<void> {
+    return settle(() => {
+      this.store.appendEvent(this.id, event);
+    });
   }
 
   // The game frame saved with a decision, as frames/<seq>.png.
@@ -79,13 +101,15 @@ export class RunArtifacts {
     await mkdir(framesDir, { recursive: true });
     await writeFile(join(framesDir, decisionFrameName(seq)), png);
   }
+}
 
-  scrub(text: string): string {
-    let result = text;
-    for (const secret of this.secrets) {
-      result = result.split(secret).join(REDACTED);
-    }
-    return result;
+// Runs a synchronous write and reports its failure as a rejection, the way the callers await the writes.
+function settle(write: () => void): Promise<void> {
+  try {
+    write();
+    return Promise.resolve();
+  } catch (error: unknown) {
+    return Promise.reject(error instanceof Error ? error : new Error(String(error)));
   }
 }
 
@@ -115,8 +139,4 @@ export function readGitCommit(cwd: string): Promise<string | null> {
       resolve(commit === "" ? null : commit);
     });
   });
-}
-
-function pretty(data: unknown): string {
-  return JSON.stringify(data, null, 2) + "\n";
 }

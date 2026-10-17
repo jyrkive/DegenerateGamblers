@@ -1,15 +1,20 @@
 import { z } from "zod";
+import { parseMemoryOps } from "../memory/ops.js";
+import type { MemoryOpParse } from "../memory/types.js";
 
-export type AnswerParse = { ok: true; actionId: string } | { ok: false; error: string };
+export type AnswerParse = { ok: true; actionId: string; memory: MemoryOpParse[] } | { ok: false; error: string };
 
+// "memory" is optional and checked op by op in parseMemoryOps, so it is taken as is here.
 const answerSchema = z
   .object({
     actionId: z.string(),
+    memory: z.unknown().optional(),
   })
   .strict();
 
 // Parses the model's text answer. The first balanced JSON object in the text wins, so code fences and prose around
-// it are skipped. The action id must be one of the offered ids. The error is one sentence; the re-ask adds the ids.
+// it are skipped. The action id must be one of the offered ids. The memory ops are parsed too, but a malformed op never
+// fails the answer: it comes back as an error entry. The error is one sentence; the re-ask adds the ids.
 export function parseAnswer(content: string | null, legalIds: readonly string[]): AnswerParse {
   if (content === null || content.trim() === "") {
     return { ok: false, error: "the answer was empty." };
@@ -20,13 +25,13 @@ export function parseAnswer(content: string | null, legalIds: readonly string[])
   }
   const parsed = answerSchema.safeParse(json);
   if (!parsed.success) {
-    return { ok: false, error: 'the answer must be {"actionId": string} with no other keys.' };
+    return { ok: false, error: 'the answer must be {"actionId": string, "memory"?: [ops]} with no other keys.' };
   }
   const { actionId } = parsed.data;
   if (!legalIds.includes(actionId)) {
     return { ok: false, error: `actionId "${actionId}" is not offered.` };
   }
-  return { ok: true, actionId };
+  return { ok: true, actionId, memory: parseMemoryOps(parsed.data.memory) };
 }
 
 // Returns the first balanced {...} span that parses as a JSON object, or undefined. Strings and escapes are tracked

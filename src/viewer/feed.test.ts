@@ -84,6 +84,7 @@ describe("applyEvent", () => {
       invalid: null,
       result: { accepted: true, refusal: null, entries: [{ kind: "dialogue", text: "You drew a 5." }] },
       warnings: [],
+      memory: [],
     });
     expect(state.status).toBe("acting");
     expect(state.pending).toBeNull();
@@ -192,6 +193,44 @@ describe("applyEvent", () => {
     expect(card?.reasoning).toBe("second try");
     expect(card?.invalid).toBe("no action id");
     expect(card?.warnings).toEqual(["re-asked the model"]);
+  });
+
+  it("puts the memory rows of a move on its card, with a failed op as a bad row", () => {
+    const state = run(emptyFeed(), [
+      started(),
+      observation(1, 2),
+      {
+        type: "memory",
+        seq: 1,
+        loaded: [{ path: "floor/tavern", title: "Tavern" }],
+        ops: [
+          { op: "save", path: "floor/tavern/note", ok: true },
+          { op: "edit", path: "floor/x", ok: false, error: 'no memory at "floor/x"' },
+        ],
+        t: 3,
+      },
+    ]);
+    const [card] = decisionCards(state.cards);
+    expect(card?.memory).toEqual([
+      { text: "Recalled floor/tavern: Tavern", bad: false },
+      { text: "Saved floor/tavern/note", bad: false },
+      { text: 'Failed edit floor/x: no memory at "floor/x"', bad: true },
+    ]);
+    expect(state.touched).toEqual(["d1"]);
+  });
+
+  it("adds memory rows to the card of a later memory event, and ignores an event with nothing to show", () => {
+    const state = run(emptyFeed(), [
+      started(),
+      observation(1, 2),
+      { type: "memory", seq: 1, loaded: [], ops: [{ op: "load", path: "a", ok: true }], t: 3 },
+      { type: "memory", seq: 1, loaded: [], ops: [{ op: "delete", path: "a", ok: true }], t: 4 },
+      { type: "memory", seq: 1, loaded: [], ops: [], t: 5 },
+      { type: "memory", seq: 9, loaded: [], ops: [{ op: "save", path: "b", ok: true }], t: 6 },
+    ]);
+    const [card] = decisionCards(state.cards);
+    expect(card?.memory.map((row) => row.text)).toEqual(["Loaded a", "Deleted a"]);
+    expect(state.cards).toHaveLength(1);
   });
 
   it("puts a notice without a decision in its own card, and summaries in theirs", () => {

@@ -19,6 +19,7 @@ function side(score: number | null): SideState {
     drawCount: 0,
     nextDraw: null,
     luckyCharms: [],
+    relics: [],
     lastTurnResult: "",
   };
 }

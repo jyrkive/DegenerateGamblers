@@ -152,7 +152,7 @@ interface LegalAction { id: string; label: string }
 |---|---|
 | title | `continue` when a saved run exists (`TitleScreen.show_continue`); otherwise `new_game`. With a save, `new_game` is never offered: the game would abandon the run and record a loss without confirmation. |
 | deck_selection | `deck:<deckId>`, `difficulty:<0-4>`, `confirm_deck`, `random_deck`, `back`. High Stakes custom starting-deck draft (`CustomStartingDeck.gd`, same phase): `draft:<i>` (index into the three offered cards; ten picks), then `confirm_draft` once the splayed deck is confirmable. |
-| encounter | `hit`, `stand`, `play_hand:<i>` (index into `encounter.player.hand`; free for foil cards, otherwise costs 1 Advantage; conditional cards need their condition), `activate_play:<i>` / `activate_opponent_play:<i>` (into `player.playPile` / `opponentSide.playPile`; a clicked effect costs 1 Advantage, always the human's; needs the effective card's `can_be_clicked`), `activate_charm:<i>` (into `player.luckyCharms`; only charms with a conditional click, e.g. Genie Lamp; no cost; needs a non-empty draw pile; opponent charms are not offered), `activate_relic:<i>` (into `run.relics`; only 001 Bargaining Chip, which costs 10 chips, and 002 Chipotle Pepper, which costs its damage in HP; Chipotle is offered at any HP, including lethal). Every encounter action needs the encounter to wait for input with no picker or preview open. The encounter is not ready while a relic effect is still in progress. |
+| encounter | `hit`, `stand`, `play_hand:<i>` (index into `encounter.player.hand`; free for foil cards, otherwise costs 1 Advantage; conditional cards need their condition), `activate_play:<i>` / `activate_opponent_play:<i>` (into `player.playPile` / `opponentSide.playPile`; a clicked effect costs 1 Advantage, always the human's; needs the effective card's `can_be_clicked`), `activate_charm:<i>` (into `player.luckyCharms`; only charms with a conditional click, e.g. Genie Lamp; no cost; needs a non-empty draw pile; opponent charms are not offered), `activate_relic:<i>` (into `player.relics`, the live relic controller list, §3.1 Offers; only 001 Bargaining Chip, which costs 10 chips, and 002 Chipotle Pepper, which costs its damage in HP; Chipotle is offered at any HP, including lethal). Every encounter action needs the encounter to wait for input with no picker or preview open. The encounter is not ready while a relic effect is still in progress. |
 | encounter_choice | `choose:<i>` (index into `decision` choices), `back` if dismissable |
 | event_choice | `choose:<i>`, `back` if dismissable. The same `ChoiceController` card picker as `encounter_choice`, but opened outside an encounter as a direct child of MacroController (e.g. the Black Spot / White Elephant pickup effects). One bridge handler serves both phases. Options are read from the controller's on-tree display cards, never from `controller.choices` (off-tree). |
 | reward | `reward:<i>`: a shrouded (mystery) card is first revealed for its chip cost (`Reveal the mystery card (costs N chips)`, offered only when chips cover it), then taken with a second `reward:<i>`; masked cards are never named before the reveal. `skip_reward` |
@@ -202,6 +202,24 @@ interface OptionSource {
 - In `event_choice`, card sources are `{ owner: "player", zone: "deck" }`.
 - No index within the zone is exposed, because pile order is hidden in the in-game viewers.
 
+**Offers (milestone 9, batch B; spec §5.7).** `decision.offers?: Offer[]` with `Offer = { kind: "card" | "chip" | "charm" | "floor" | "foe"; id: string; name: string }` lists what an action on this screen would add to the run or enter, so memory conditions (§5.7) can key on stable ids. Rulings:
+
+- Only what a human sees on screen. Hidden rooms, shrouded or face-down cards, and random results (Roulette, Taxes, Rat Maze, Card Printer's three random cards, Surrounded's new charm, the Go Fish miss draw) are never listed. Affordability and locks are ignored. Absent or empty means nothing is offered.
+- `card` ids are `CardView.id`. `chip` ids are relic ids (`"001"`...). `charm` ids are the lucky charm's integer id as a string. `foe` is the room id of a room option of type `opponent` or `boss` (the same id as `encounter.opponent.roomId`). `floor` is the floor id that `run.floor` will take, mapped from the land card's `card_name`:
+
+  | `card_name` | floor id |
+  |---|---|
+  | FLOOR_NAME_LOUNGE, VIP_AREA, HEAD_OFFICE, LABORATORY, APATHY, BASEMENT, UNDERGROUND_CASINO, DUNGEON, SURVEILLANCE, ANXIETY, LANDLORDS_OFFICE | the lower-case key without the prefix: `lounge`, `vip_area`, `head_office`, `laboratory`, `apathy`, `basement`, `underground_casino`, `dungeon`, `surveillance`, `anxiety`, `landlords_office` |
+  | FLOOR_NAME_UPWARD ("Hope") | `upward` |
+  | FLOOR_NAME_DOWNWARD ("Despair") | `downward` |
+
+  Only the land cards the game wires as choosable are listed. Their option ids in `decision.options` stay `"073"` (the card default); `offers` is where the floor is named.
+- By handler: `land_card_choice` offers floors, `room_choice` foes, `reward` the revealed cards, the shops (Standard, SpecialOnly, Unchosen, Rerollable) their shown cards, `EventRelicReward` its three chips, `EventLuckyCharmReward` its charms plus the swap's chip (`unique_chip.this_relic_id`, label "Swap your unique chip..."), the Fortune Tellers their face-up cards, `EventGoFish` the cards in the player's hand (a match gives a copy of the asked card), `EventSofaSleeper` the top grabbable card, `EventTradeOffer` the Collector's cards, `EventThreeCardMonte` the face-up cards before the shuffle, `EventMemory` the currently face-up cards, `EventLootBox` the reward card once opened, `EventPachinko` its prize card, `EventCardPrinter` its fixed cards (`259` Misprinted Card, `262` Throwing Card), `EventHaveADrink` `149` (Loyalty Card) and `EventSurrounded` the `random_card_id` its first choice names. `event_choice` pickers offer cards only when the handler can tell the pick adds to the deck (Black Spot, White Elephant, Crown & Anchor wins); a picker that removes, or whose direction is unknown, offers nothing. `encounter_choice` pickers offer nothing: they act on the hand and piles, not the deck.
+- Loot Box and Trade Offer text options also carry the `cards` of what they give (§5.5 G), so the agent can read the ids there too.
+- **Known gaps (batch B):** `MacroChoice` (Black Spot, White Elephant, Crown & Anchor) offers nothing, because ChoiceController's signals don't say whether a pick adds or removes. Not reached live: Fortune Teller Two and Three (their cards only exist after One in the same run, so a direct `dev_goto_room` stalls), the Pachinko prize, boss `foe` offers, the Lucky Charm swap's chip offer, and Old Block's copied chips (no dev route gives that chip). The game's exit code is 1 in every harness run, because the launcher ends the game with `taskkill /F`; it is not a crash indicator (`beforeDispose: false`).
+
+**Chips during an encounter.** `SideState.relics: RelicView[]` is the side's live relic controller list (`relic_array[i].this_relic_id`), in controller order: the player's list holds the difficulty chip and the starting chip, and with Chip off the Old Block (`012`) the two chips it picked in place of `012` (`run.relics` keeps showing `012`, because the game never updates `macro.player_relics`). The opponent's controller is never initialised, so its list is empty. `activate_relic:<i>` indexes this list (not `run.relics`) during an encounter. The read is guarded with `is_instance_valid`, and Old Block rebuilds the list at the start of each encounter, so nodes are re-read every frame.
+
 **State types:**
 
 ```ts
@@ -234,6 +252,7 @@ interface SideState {
   drawCount: number;
   nextDraw: CardView | null;            // only when foresight reveals draw_pile[0] (DeckDisplay.foresight_active)
   luckyCharms: { id: number; name: string; x: number | null; text: string; clickable: boolean }[];
+  relics: { id: string; name: string; text: string; clickable: boolean }[]; // live relic controller list; empty for the opponent
   lastTurnResult: string;               // "", "hit", "stay", "no_input_possible"
 }
 interface EncounterState {
@@ -422,7 +441,7 @@ User decisions (2026-10-16): the model is Xiaomi MiMo V2.6 Flash (`xiaomi/mimo-v
   - **Outcome.** It stays `won` or `lost` whatever happens in the final turn. A failure there (exhausted retries, HTTP error, Ctrl+C) is logged as a notice and ends the run with the summary message noting it. Ctrl+C still exits 130.
   - **Viewer.** The viewer shows it as an ordinary decision card (reasoning, then the chosen label), followed by `run_finished`. The card's observation event carries the altered observation, so it shows the final prompt. The card doesn't count in the viewer's decisions tile. The bridge's RunEnd handler is unchanged.
   - **As built.** A budget stop reached by the final turn's own cost reads as a final-turn failure. The outcome still stays `won`/`lost`.
-- **Artifacts** (for the user's judging), in `output/agent-runs/<UTC timestamp>-<run index>/`:
+- **Artifacts** (for the user's judging). Since milestone 9 (§5.8) the records below live in the log database `output/logs.sqlite`, under the run id `<UTC timestamp>-<run index>`; only the decision frames stay files, in `output/agent-runs/<run id>/frames/`. `runs export <run id>` writes them back out as the files named here. The names below are the record types:
   - `config.json`: the effective config (without the key), the prompt file hashes, the bridge `hello`, and the git commit (`git rev-parse HEAD`, or null).
   - `turns.jsonl`: one line per model request, with `kind: "move"` or `"summary"`. It holds `seq`, phase, `attempt`, the serving `provider` and the generation `id` from the response (null if absent), the history length in messages, the messages appended for this request (the full observation is inside them), the model's raw `content` (for a summary, the summary text), its `reasoning` text when returned, `finish_reason`, `usage` (prompt, cached, completion and reasoning tokens, `cost`), latency in ms, the chosen `actionId` (or the parse error), and the `act` result (`log` entries or the error).
   - `summary.json`: the outcome, the final run state (floor, HP, chips, encounters won if available), decisions, re-asks, rejections, summaries, tokens (including cached), cost and wall time. It is also printed at the end.
@@ -460,7 +479,7 @@ User request (2026-10-16): an HTML page that shows the agent's reasoning and the
 
   The loop emits these through an optional `ViewerSink` dependency (`emit(event)`). The default sink does nothing, so the loop tests don't change. Each event is also appended to `events.jsonl` in the run dir, so the replay mode reads the same stream.
 - **Decision frames.** When an observation with a decision arrives, the latest frame (if one came within the last 2 s) is written to `frames/<seq>.png` in the run dir. Its file name goes into the `observation` event. A run of 300 decisions is a few tens of MB.
-- **Replay.** `npm run cli -- view <run dir>` serves the same page for a finished run from its `events.jsonl` and `frames/`, with no game and no model. The page shows the whole feed. Clicking a decision in the feed shows that decision's frame and its observation panels; with no selection the newest is shown.
+- **Replay.** `npm run cli -- view <run id or run folder>` serves the same page for a finished run from its `events` (log database, §5.8) and `frames/`, with no game and no model. The page shows the whole feed. Clicking a decision in the feed shows that decision's frame and its observation panels; with no selection the newest is shown.
 - **Page** (TypeScript under `src/viewer/web/`, compiled by a separate `tsconfig.web.json` with the DOM lib to `dist/viewer-web/`; plain DOM, no framework, no CDN, no web fonts, so it works offline). It's a dark theme, a 16:9-friendly layout for a 1920×1080 browser window, and it degrades to a single column below 1100 px.
   - **Header:** the title "<model name> (<reasoning effort>) plays Dungeons & Degenerate Gamblers". Stat tiles: agent status (`STARTING`, `THINKING`, `ACTING`, `SUMMARIZING`, `FINISHED: <outcome>`), run time, decisions, thinking time (summed latency), tokens (total and cached %) and context used (the last prompt tokens as a % of `summarizeAtTokens`). There is no cost tile (user request, 2026-10-17: DeepSeek reports no cost, so cost is no longer shown anywhere in the viewer; it remains in the run artifacts).
   - **Left column (about 1/3), the reasoning feed:** one card per decision, oldest at the top. A card shows the time, `#seq`, a phase chip, the reasoning text (pre-wrapped), the chosen action as `→ <label>` (highlighted), then the `dialogue` and `note` log entries (dialogue in italics). User decision (2026-10-16), to cut clutter: acceptance is the default and is not marked, so only a refusal shows (a red row with its kind and text), and the raw answer JSON is never shown. A reply without reasoning has no reasoning block. Phase transitions are hidden; `act_result` carries the structured entries next to the rendered lines. Re-asks, empty answers and notices appear as small warning rows inside the card. Summaries are full-width cards with a distinct accent, collapsed to the first lines and expandable. The feed autoscrolls while the user is at the bottom and stops when they scroll up; a "jump to latest" button appears. While a request is pending, the bottom bar shows "<model> is thinking… <elapsed>s".
@@ -603,6 +622,46 @@ User decision (2026-10-17): DeepSeek is a second backend and the default for `ag
 - **Viewer.** Cost was removed from the viewer entirely (the tile, the totals and the event fields), because DeepSeek reports none. Cost remains in `turns.jsonl` and `summary.json`.
 - **Testing.** `src/deepseek/client.test.ts` mirrors the OpenRouter client tests, plus the DeepSeek-specific body mapping (effort, `json_object`, `stream_options`, no reasoning in the messages) and usage (`prompt_cache_hit_tokens`, null cost). `src/chat/transport.test.ts` covers the moved retry-after parsing. `src/agent/config.test.ts` loads both committed config files. The live check is a short real DeepSeek run; the OpenRouter path is checked with the stub model.
 
+### 5.7 Memory (milestone 9)
+
+User request (2026-10-17): the agent saves text memories that later runs recall. Memories form a hierarchy. The agent sets the conditions that load a memory; a memory with none is loaded by hand. User decisions: the children's titles are always listed, and loading a parent never loads its children; the agent may write on any turn, and the final turn asks for lessons; saving over an existing path overwrites it, deletes are hard, and no history is kept. The rest is a harness ruling.
+
+- **Store.** `src/memory/store.ts`, SQLite file `data/memory.sqlite` (git-ignored, separate from the log database so wiping logs never touches memories). Table `memories(path TEXT PRIMARY KEY, title, text, conditions JSON, created_at, updated_at, author_run_id, author_model)`.
+  - A path is 1 to 6 `/`-separated segments, each `[a-z0-9][a-z0-9_-]*`, at most 120 characters. The parent is the path prefix.
+  - Saving a child needs its parent to exist. Deleting a memory with children is refused.
+  - `title` is at most 100 characters, `text` at most `memory.maxTextChars`.
+- **Conditions.** A memory has a list of `{ kind, id }`, combined with OR. An empty list means hand-loaded only. `activeConditions(observation)` (`src/memory/conditions.ts`) is pure and yields keys such as `card_owned:305`.
+
+  | kind | true when |
+  |---|---|
+  | `always` | always (no id) |
+  | `floor_offered`, `foe_offered`, `card_offered`, `chip_offered`, `charm_offered` | `decision.offers` (§3.1) has an entry of that kind and id |
+  | `foe_playing` | `encounter.opponent.roomId` |
+  | `card_owned` | `run.deck[].id` |
+  | `card_in_foe_deck` | the visible `encounter.opponent.deck[].id` (encounters only, by the visibility rule) |
+  | `chip_owned` | `run.relics[].id` plus `encounter.player.relics[].id` (the second set covers Chip off the Old Block's copies) |
+  | `charm_owned` | `run.luckyCharms[].id` |
+  | `charm_foe_owned` | `encounter.opponentSide.luckyCharms[].id` |
+
+  Ids are the ones the agent sees in observations. Saving checks the id format per kind (three digits for cards and chips, an integer for charms, a snake_case key for foes and floors); there is no catalogue to check against.
+- **Answer format.** `{"actionId": "...", "memory": [ops]}`; `memory` is optional (nullable in the strict schema). Ops: `save` (`path`, `title`, `text`, `conditions`; creates or overwrites), `edit` (`path`, `old`, `new`; `old` must occur exactly once in the text, and the title and conditions stay), `delete` (`path`), `load` (`path`). Ops run after parsing and before `act`. They are independent of the action: a bad op never invalidates the move, and a refused act does not undo ops.
+- **What the agent sees.**
+  - **System prompt:** a `## Memory index` (every path with its title and conditions, one line each), then the full text of every `always` memory. It is built once at run start so the prefix stays cacheable.
+  - **Auto-load:** before each move message, memories with an active condition that are not yet loaded in the current history go into a `## Memories` section ahead of `## Observation`. Each shows its path, title and text, not the condition that fired (user decision). The loaded set is cleared at a summary reset, so memories that are still active load again. A memory saved this run counts as loaded. The post-summary message carries a fresh index if it changed.
+  - **Result:** the next `## Result` gets a `## Memory` block with one line per op (`saved foes/bard`, `error in op 2: ...`). A `load` puts the memory's full text there.
+- **Final turn.** `prompts/final-turn.md` asks the agent to record lessons as memory ops. If any op fails, the agent is asked once more with the errors (this counts toward `maxInvalidRetries`). The action stays `rejoice`/`grieve` and the outcome never changes.
+- **Config.** `memory: { enabled, database, maxTextChars }` (`true`, `"data/memory.sqlite"`, `2000`) in both agent configs. With `enabled: false` there is no index and no auto-load, and `memory` in an answer is ignored with a notice.
+- **Records.** The viewer gets a `memory` event `{ seq, loaded: [{path, title}], ops: [{op, path, ok, error?}] }`, stored in `events`. The feed shows small rows naming the memory only, with no reason it loaded. `TurnRecord` gains `memoryOps` and `memoryLoaded`.
+
+### 5.8 Log database (milestone 9)
+
+User request (2026-10-17): the JSONL logs are too large, so they move into SQLite. A full run was 14 MB of `turns.jsonl` plus 8 MB of `events.jsonl`, with the observation stored in both. Engine: `node:sqlite` (`DatabaseSync`), built into Node 22.23, so there is no new dependency. The one `ExperimentalWarning` it raises is filtered in the CLI.
+
+- **File.** `output/logs.sqlite` (`LOGS_DB_PATH`), WAL mode, schema versioned with `PRAGMA user_version`. Payloads are JSON compressed with `zlib.zstdCompressSync`.
+- **Tables.** `runs` (id, kind `agent|smoke|event-test`, started/ended, model, outcome, `config`, `summary`, `debug`, `frames_dir`); `turns` (run, n, plain columns for kind, seq, phase, action, tokens, cost and latency, plus the full `TurnRecord` as `record`); `events` (run, n, t, type, seq, `body`); `records` (smoke and event-test lines); `game_logs` and `game_log_chunks` (the game's stdout and stderr, in order). A run's id is its former folder name, or `smoke-<iso>` / `event-test-<iso>`.
+- **Writers.** `LogStore` (`src/logs/store.ts`) implements `RunRecorder`, `RunEventStore` and the config and summary writes, replacing the file writing in `RunArtifacts`. Every payload goes through `scrub()`, so the API key never reaches the database. Decision frames stay PNG files in `output/agent-runs/<id>/frames/`. The launcher pipes the game's stdout and stderr into `game_log_chunks`, always drained, and records the exit code. `findScriptErrors` reads the text from the database.
+- **Readers.** `view` takes a run id or a run folder (the basename is used) and replays from `events`. `runs list` and `runs export <id> [--out dir]` (writes the old JSONL files back for inspection) are new. `import-logs` is idempotent: it loads `output/agent-runs/*/`, `output/runs/*.jsonl` and `output/logs/game-*.log`, skips run ids already present, deletes nothing, and prints row counts.
+
 ## 6. Milestones
 
 1. **Scaffold and observation.** Repo tooling, protocol types and schemas, BridgeClient, launcher, and Bridge.gd with `hello`, `observe` (phase detection plus run state) and `configure`. Done when the CLI launches the game and shows `phase:"title"`.
@@ -613,6 +672,7 @@ User decision (2026-10-17): DeepSeek is a second backend and the default for `ag
 6. **Streaming replies** (§5.3): reasoning shown in the viewer as it arrives.
 7. **Fixes from the first full run** (§5.5): correct run HP, no stale shop or deck data, shops ready only when stocked, the game log, and the paused, faster frame stream. Done in three batches: A–D, E, F.
 8. **DeepSeek backend** (§5.6): the shared `src/chat/` layer, a DeepSeek client, DeepSeek as the default backend, and the viewer without a cost tile.
+9. **Memory and log database** (§5.7, §5.8). Done in three batches: A the log database, B the bridge ids the conditions need (`offers`, `encounter.player.relics`, §3.1), C the memory system.
 
 ## 7. Milestone 2b deviations and decisions
 

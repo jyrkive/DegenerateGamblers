@@ -1,5 +1,6 @@
 import type { RunOutcome, TurnKind } from "../agent/outcome.js";
 import type { Observation } from "../protocol/observation.js";
+import type { MemoryOpLog, MemoryRef } from "../memory/types.js";
 
 // The events the agent loop and the run emit for the viewer. They are shared by the server and the page, so this file
 // imports types only. Every event is also appended to events.jsonl in the run folder.
@@ -110,6 +111,15 @@ export interface NoticeEvent {
   text: string;
 }
 
+// The memory activity of one move (architecture.md section 5.7): the memories auto-loaded before it, and the ops its
+// answer ran. Recall and ops are emitted separately, so either list may be empty.
+export interface MemoryEvent {
+  type: "memory";
+  seq: number;
+  loaded: MemoryRef[];
+  ops: MemoryOpLog[];
+}
+
 export interface RunFinishedEvent {
   type: "run_finished";
   outcome: RunOutcome;
@@ -134,6 +144,7 @@ export type ViewerEventBody =
   | ActResultEvent
   | SummaryEvent
   | NoticeEvent
+  | MemoryEvent
   | RunFinishedEvent;
 
 // An event as it is stored and served: `t` is unix milliseconds.

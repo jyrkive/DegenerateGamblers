@@ -1,18 +1,20 @@
+// Must stay the first import. The modules that load node:sqlite are imported on demand below, after this filter is in
+// place: ES modules instantiate their whole static graph before any module body runs, so a static import of them
+// would announce node:sqlite before the filter exists.
+import "./quiet-warnings.js";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { BridgeError, type BridgeClient } from "../bridge-client/index.js";
 import { loadManualViewerConfig, type ManualViewerConfig } from "../agent/config.js";
 import { launchGame, type GameLaunch, type LaunchOptions } from "../launcher/index.js";
+import { LOGS_DB_PATH } from "../logs/paths.js";
 import type { Observation } from "../protocol/observation.js";
-import { runAgent } from "../agent/run.js";
 import { noopViewerSink } from "../viewer/events.js";
 import { ViewerHub, forwardGameEvent } from "../viewer/hub.js";
 import { hubSink, ManualSession } from "../viewer/manual.js";
 import { startViewerServer, type ViewerServer } from "../viewer/server.js";
-import { runView } from "../viewer/view.js";
 import { parseCliArgs, parsePositiveNumber, type LaunchViewerOptions } from "./args.js";
-import { runEventTest, runSmoke } from "./smoke.js";
 
 const REPO_ROOT = fileURLToPath(new URL("../../", import.meta.url));
 const AGENT_CONFIG_PATH = join(REPO_ROOT, "config", "agent.json");
@@ -28,7 +30,12 @@ const USAGE = `usage:
                             [--policy explore|first|random] [--seed <n>]
   npm run cli -- agent [--config <path>] [--runs <n>] [--profile <name>] [--max-decisions <n>]
                        [--stub-model first|random] [--seed <n>]
-  npm run cli -- view <run folder> [--port <n>]
+  npm run cli -- view <run id> [--port <n>]
+  npm run cli -- runs list
+  npm run cli -- runs export <run id> [--out <dir>]
+  npm run cli -- import-logs
+  npm run cli -- memory list
+  npm run cli -- memory clear
 
 REPL commands:
   observe                              print the current observation
@@ -55,19 +62,33 @@ async function main(): Promise<void> {
     return;
   }
   if (command.kind === "smoke") {
+    const { runSmoke } = await import("./smoke.js");
     process.exitCode = await runSmoke(command.options);
     return;
   }
   if (command.kind === "event-test") {
+    const { runEventTest } = await import("./smoke.js");
     process.exitCode = await runEventTest(command.options);
     return;
   }
   if (command.kind === "agent") {
+    const { runAgent } = await import("../agent/run.js");
     process.exitCode = await runAgent(command.options);
     return;
   }
   if (command.kind === "view") {
+    const { runView } = await import("../viewer/view.js");
     process.exitCode = await runView(command.options);
+    return;
+  }
+  if (command.kind === "runs-list" || command.kind === "runs-export" || command.kind === "import-logs") {
+    const { runLogsCommand } = await import("./logs-commands.js");
+    process.exitCode = await runLogsCommand(command);
+    return;
+  }
+  if (command.kind === "memory-list" || command.kind === "memory-clear") {
+    const { runMemoryCommand } = await import("./memory-commands.js");
+    process.exitCode = await runMemoryCommand(command);
     return;
   }
   process.exitCode = await runLaunch(command.options, command.viewer);
@@ -100,15 +121,18 @@ async function runLaunch(options: LaunchOptions, viewer: LaunchViewerOptions): P
   }
   const session = new ManualSession(server === null ? noopViewerSink : hubSink(hub));
 
+  const store = await import("../logs/store.js");
+  const logs = store.LogStore.open(LOGS_DB_PATH, []);
   console.log("launching game...");
   let game: GameLaunch;
   try {
-    game = await launchGame(options);
+    game = await launchGame(options, (openedAt) => logs.openGameLog(null, openedAt));
   } catch (error: unknown) {
     await server?.close();
+    logs.close();
     throw error;
   }
-  console.log(`game process ${String(game.child.pid)} started, log: ${game.logPath}`);
+  console.log(`game process ${String(game.child.pid)} started, log: ${game.logId}`);
   console.log(pretty(game.hello));
 
   const unsubscribeFrames =
@@ -129,6 +153,7 @@ async function runLaunch(options: LaunchOptions, viewer: LaunchViewerOptions): P
     unsubscribeFrames();
     await game.dispose();
     await server?.close();
+    logs.close();
     console.log("game closed");
   });
   return 0;

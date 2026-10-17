@@ -1,4 +1,7 @@
 import type { LogEntry, Observation } from "../protocol/index.js";
+import { CONDITION_KINDS } from "../memory/types.js";
+import type { Memory, MemoryOpOutcome } from "../memory/types.js";
+import { conditionKey } from "../memory/conditions.js";
 import type { EndedOutcome } from "./outcome.js";
 
 export const SCHEMA_NAME = "move";
@@ -15,10 +18,35 @@ export function observationSection(observation: Observation): string {
   return ["## Observation", "```json", JSON.stringify(observation, null, 2), "```", "", ANSWER_INSTRUCTION].join("\n");
 }
 
-// The user message that asks for a move: the result of the previous move (if any), then the observation.
-export function moveMessage(observation: Observation, previousResult: string | null): string {
-  const section = observationSection(observation);
-  return previousResult === null ? section : `${previousResult}\n\n${section}`;
+// The user message that asks for a move: the result of the previous move (if any), the memories auto-loaded for this
+// move (if any), then the observation.
+export function moveMessage(observation: Observation, previousResult: string | null, memories: string | null = null): string {
+  const parts = [previousResult, memories, observationSection(observation)];
+  return parts.filter((part): part is string => part !== null).join("\n\n");
+}
+
+// The memory index: one line per memory, sorted by path so the tree reads top-down.
+export function memoryIndexSection(memories: readonly Memory[]): string {
+  const lines =
+    memories.length === 0
+      ? ["(no memories yet)"]
+      : memories.map((memory) => `${memory.path}: ${memory.title} [${memory.conditions.map(conditionKey).join(", ")}]`);
+  return ["## Memory index", ...lines].join("\n");
+}
+
+// The full text of the memories that are always shown, placed in the system prompt after the index.
+export function alwaysMemoriesSection(memories: readonly Memory[]): string {
+  if (memories.length === 0) {
+    return "## Always memories\n\n(none)";
+  }
+  const blocks = memories.map((memory) => `### ${memory.path}: ${memory.title}\n\n${memory.text}`);
+  return ["## Always memories", ...blocks].join("\n\n");
+}
+
+// The memories auto-loaded before a move, each with its path, title and text. The condition that fired is not shown.
+export function autoLoadedSection(memories: readonly Memory[]): string {
+  const blocks = memories.map((memory) => `### ${memory.path}: ${memory.title}\n\n${memory.text}`);
+  return ["## Memories", ...blocks].join("\n\n");
 }
 
 export type MoveOutcome =
@@ -35,6 +63,30 @@ export function resultSection(outcome: MoveOutcome, log: readonly string[]): str
   const logLines =
     log.length === 0 ? ["- (no messages)"] : log.map((line) => `- ${line.split("\n").join("\n  ")}`);
   return ["## Result", headline, ...logLines].join("\n");
+}
+
+// The memory block of a result: one line per op, numbered as the agent wrote them. A load shows the memory's text.
+// Null when the answer had no ops.
+export function memoryResultSection(outcomes: readonly MemoryOpOutcome[]): string | null {
+  if (outcomes.length === 0) {
+    return null;
+  }
+  const lines = outcomes.flatMap((outcome, index): string[] => {
+    if (!outcome.ok) {
+      return [`- error in op ${String(index + 1)}: ${outcome.error}`];
+    }
+    switch (outcome.op) {
+      case "save":
+        return [`- saved ${outcome.path}`];
+      case "edit":
+        return [`- edited ${outcome.path}`];
+      case "delete":
+        return [`- deleted ${outcome.path}`];
+      case "load":
+        return [`- loaded ${outcome.path}: ${outcome.title ?? ""}`, ...(outcome.text ?? "").split("\n").map((line) => `  ${line}`)];
+    }
+  });
+  return ["## Memory", ...lines].join("\n");
 }
 
 export function renderLogEntry(entry: LogEntry): string {
@@ -55,9 +107,27 @@ export function reAskMessage(error: string, legalIds: readonly string[]): string
   return `Your answer was invalid: ${error} Valid ids: ${legalIds.join(", ")}. Answer again with one JSON object.`;
 }
 
-// The single user message that opens the history after a summary: the summary, then the pending move message.
-export function summaryMessage(summary: string, pending: string): string {
-  return `## Summary of the run so far\n\n${summary}\n\n${pending}`;
+// The user message that asks the final turn once more when some of its memory ops failed. The action is the one the
+// final turn offers; the errors are the failed ops' lines from the memory block.
+export function memoryReAskMessage(outcomes: readonly MemoryOpOutcome[], actionId: string): string {
+  const lines = outcomes.flatMap((outcome, index): string[] => {
+    if (outcome.ok) {
+      return [];
+    }
+    return [`- error in op ${String(index + 1)}: ${outcome.error}`];
+  });
+  return [
+    "Some of your memory operations failed:",
+    ...lines,
+    `Answer again with one JSON object: {"actionId": "${actionId}", "memory": [...]} with the corrected operations.`,
+  ].join("\n");
+}
+
+// The single user message that opens the history after a summary: the summary, the memory index when it changed during
+// the run, then the pending move message.
+export function summaryMessage(summary: string, pending: string, index: string | null = null): string {
+  const parts = [`## Summary of the run so far\n\n${summary}`, index, pending];
+  return parts.filter((part): part is string => part !== null).join("\n\n");
 }
 
 // The one action the final turn offers: the central card of the game's end screen.
@@ -75,16 +145,58 @@ export interface MoveSchema {
   schema: object;
 }
 
-// The per-decision response schema: the actionId is one of the offered ids and nothing else is allowed.
-export function buildMoveSchema(actionIds: readonly string[]): MoveSchema {
+// One memory op's shape in strict mode: every property is required, and the ones an op does not use are null.
+function memoryOpShape(op: string, used: Record<string, object>): object {
+  const properties: Record<string, object> = {
+    op: { type: "string", enum: [op] },
+    path: { type: "string" },
+    title: { type: "null" },
+    text: { type: "null" },
+    conditions: { type: "null" },
+    old: { type: "null" },
+    new: { type: "null" },
+    ...used,
+  };
+  return { type: "object", properties, required: Object.keys(properties), additionalProperties: false };
+}
+
+const CONDITION_SHAPE = {
+  type: "object",
+  properties: {
+    kind: { type: "string", enum: [...CONDITION_KINDS] },
+    id: { type: ["string", "null"] },
+  },
+  required: ["kind", "id"],
+  additionalProperties: false,
+};
+
+const MEMORY_OP_SHAPES: readonly object[] = [
+  memoryOpShape("save", {
+    title: { type: "string" },
+    text: { type: "string" },
+    conditions: { type: "array", items: CONDITION_SHAPE },
+  }),
+  memoryOpShape("edit", { old: { type: "string" }, new: { type: "string" } }),
+  memoryOpShape("delete", {}),
+  memoryOpShape("load", {}),
+];
+
+// The per-decision response schema: the actionId is one of the offered ids. With memory on, the answer also carries a
+// memory list (null for none) of the op shapes; with memory off, the answer is the actionId alone. Nothing else is allowed.
+export function buildMoveSchema(actionIds: readonly string[], withMemory: boolean): MoveSchema {
+  const memory = withMemory
+    ? { memory: { anyOf: [{ type: "null" }, { type: "array", items: { anyOf: [...MEMORY_OP_SHAPES] } }] } }
+    : {};
+  const properties: Record<string, object> = {
+    actionId: { type: "string", enum: [...actionIds] },
+    ...memory,
+  };
   return {
     name: SCHEMA_NAME,
     schema: {
       type: "object",
-      properties: {
-        actionId: { type: "string", enum: [...actionIds] },
-      },
-      required: ["actionId"],
+      properties,
+      required: Object.keys(properties),
       additionalProperties: false,
     },
   };

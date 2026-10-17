@@ -40,6 +40,18 @@ func decision(ctx: Dictionary) -> Dictionary:
 	return {"prompt": "Choose a relic.", "actions": actions, "options": options}
 
 
+func offers(ctx: Dictionary) -> Array:
+	var event = _event(ctx)
+	var views = ctx["views"]
+	var found: Array[Dictionary] = []
+	if event == null:
+		return found
+	for index in _offered_relics(ctx):
+		var relic_id := str(event.get(RELIC_ID_PROPERTIES[index]))
+		found.append(views.offer("chip", relic_id, _relic_name(relic_id)))
+	return found
+
+
 func perform(ctx: Dictionary, action_id: String) -> bool:
 	var event = _event(ctx)
 	if event == null:

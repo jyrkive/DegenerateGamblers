@@ -253,21 +253,64 @@ describe("parseCliArgs agent", () => {
 });
 
 describe("parseCliArgs view", () => {
-  it("takes the run folder and an optional port", () => {
-    expect(parseCliArgs(["view", "output/agent-runs/run-1"])).toEqual({
+  it("takes the run id and an optional port", () => {
+    expect(parseCliArgs(["view", "20261016T083003Z-1"])).toEqual({
       kind: "view",
-      options: { runDir: "output/agent-runs/run-1", port: undefined },
+      options: { run: "20261016T083003Z-1", port: undefined },
     });
-    expect(parseCliArgs(["view", "output/agent-runs/run-1", "--port", "47801"])).toEqual({
+    expect(parseCliArgs(["view", "smoke-2026-10-16T08-30-03.123Z", "--port", "47801"])).toEqual({
       kind: "view",
-      options: { runDir: "output/agent-runs/run-1", port: 47801 },
+      options: { run: "smoke-2026-10-16T08-30-03.123Z", port: 47801 },
     });
   });
 
-  it("rejects a missing folder, an extra argument, an unknown option and a bad port", () => {
-    expect(() => parseCliArgs(["view"])).toThrow(/folder of a run/);
+  it("rejects a missing run, an extra argument, an unknown option and a bad port", () => {
+    expect(() => parseCliArgs(["view"])).toThrow(/needs a run id/);
     expect(() => parseCliArgs(["view", "a", "b"])).toThrow(/unexpected argument/);
     expect(() => parseCliArgs(["view", "a", "--fast"])).toThrow(/unknown option/);
     expect(() => parseCliArgs(["view", "a", "--port", "70000"])).toThrow(/65535/);
+  });
+});
+
+describe("parseCliArgs runs and import-logs", () => {
+  it("parses runs list and import-logs", () => {
+    expect(parseCliArgs(["runs", "list"])).toEqual({ kind: "runs-list" });
+    expect(parseCliArgs(["import-logs"])).toEqual({ kind: "import-logs" });
+  });
+
+  it("parses runs export with and without an output folder", () => {
+    expect(parseCliArgs(["runs", "export", "run-1"])).toEqual({
+      kind: "runs-export",
+      runId: "run-1",
+      outDir: undefined,
+    });
+    expect(parseCliArgs(["runs", "export", "run-1", "--out", "E:/exports/run-1"])).toEqual({
+      kind: "runs-export",
+      runId: "run-1",
+      outDir: "E:/exports/run-1",
+    });
+  });
+
+  it("rejects a runs command without a known action, a missing run id and extra arguments", () => {
+    expect(() => parseCliArgs(["runs"])).toThrow(/runs needs an action/);
+    expect(() => parseCliArgs(["runs", "delete", "run-1"])).toThrow(/runs needs an action/);
+    expect(() => parseCliArgs(["runs", "export"])).toThrow(/needs a run id/);
+    expect(() => parseCliArgs(["runs", "export", "a", "b"])).toThrow(/unexpected argument/);
+    expect(() => parseCliArgs(["runs", "export", "a", "--out"])).toThrow(/needs a value/);
+    expect(() => parseCliArgs(["runs", "list", "extra"])).toThrow(/takes no arguments/);
+    expect(() => parseCliArgs(["import-logs", "extra"])).toThrow(/takes no arguments/);
+  });
+});
+
+describe("parseCliArgs memory", () => {
+  it("parses memory list and memory clear", () => {
+    expect(parseCliArgs(["memory", "list"])).toEqual({ kind: "memory-list" });
+    expect(parseCliArgs(["memory", "clear"])).toEqual({ kind: "memory-clear" });
+  });
+
+  it("rejects a memory command without a known action, and extra arguments", () => {
+    expect(() => parseCliArgs(["memory"])).toThrow(/memory needs an action/);
+    expect(() => parseCliArgs(["memory", "delete"])).toThrow(/memory needs an action/);
+    expect(() => parseCliArgs(["memory", "list", "extra"])).toThrow(/takes no arguments/);
   });
 });

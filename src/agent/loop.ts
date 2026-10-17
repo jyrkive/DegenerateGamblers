@@ -8,13 +8,20 @@ import {
   type ViewerEventBody,
   type ViewerSink,
 } from "../viewer/events.js";
+import { activeConditions, conditionsHold, isAlwaysMemory } from "../memory/conditions.js";
+import type { MemoryStore } from "../memory/store.js";
+import type { Memory, MemoryOpLog, MemoryOpOutcome, MemoryOpParse, MemoryRef } from "../memory/types.js";
 import { parseAnswer } from "./answer.js";
 import type { AgentConfig } from "./config.js";
 import type { EndedOutcome, RunOutcome, TurnKind } from "./outcome.js";
 import {
+  autoLoadedSection,
   buildMoveSchema,
   finalAction,
   finalPromptText,
+  memoryIndexSection,
+  memoryReAskMessage,
+  memoryResultSection,
   moveMessage,
   reAskMessage,
   renderLogEntry,
@@ -74,6 +81,10 @@ export interface TurnRecord {
   parseError: string | null;
   modelError: string | null;
   act: ActRecord;
+  // The memory ops this request's answer ran, in order; empty when none ran.
+  memoryOps: MemoryOpLog[];
+  // The memories auto-loaded before the move, by path. Set on the move's first request only.
+  memoryLoaded: string[];
 }
 
 // Where the loop writes its artifacts. RunArtifacts satisfies it.
@@ -111,6 +122,12 @@ export interface RunSummary {
   finalRun: FinalRun | null;
 }
 
+// The memory side of a run: the store the ops write to, and the run id they are recorded under.
+export interface AgentMemory {
+  store: MemoryStore;
+  runId: string | null;
+}
+
 export interface AgentLoopDeps {
   bridge: AgentBridge;
   model: ChatModel;
@@ -125,6 +142,8 @@ export interface AgentLoopDeps {
   log: (line: string) => void;
   // Receives the events the viewer shows. Optional: without it nothing is emitted.
   viewer?: ViewerSink;
+  // Null when memory is off: no index, no auto-load, and the ops in an answer are ignored.
+  memory: AgentMemory | null;
 }
 
 export function runAgentRun(deps: AgentLoopDeps): Promise<RunSummary> {
@@ -164,6 +183,7 @@ interface RequestBase {
   historyLength: number;
   structuredOutput: boolean;
   appended: ChatMessage[];
+  memoryLoaded: string[];
 }
 
 // A request that got a reply.
@@ -172,11 +192,18 @@ interface Reply {
   result: ChatResult;
 }
 
-// The answer to one decision: the reply that gave it and the action it chose.
+// The answer to one decision: the reply that gave it, the action it chose, and what its memory ops did.
 interface Answered {
   reply: Reply;
   actionId: string;
   label: string;
+  memory: MemoryOpOutcome[];
+}
+
+// What a re-ask carries into a new answer: the message that asked, and the invalid answers counted so far.
+interface Carried {
+  appended: ChatMessage;
+  invalidAnswers: number;
 }
 
 const NOT_ATTEMPTED: ActRecord = { result: "not_attempted" };
@@ -206,12 +233,19 @@ class AgentRun {
   private costUsd = 0;
   private costWarned = false;
   private lastObservation: Observation | null = null;
+  // The memory paths loaded in the current history: auto-loaded, saved, or loaded by an op. Cleared at a summary reset.
+  private readonly memoryLoaded = new Set<string>();
+  // The memory index the system prompt shows. A summary message repeats the index only when it has changed since.
+  private readonly indexAtStart: string | null;
+  // The memory block of the last answer's ops; it opens the next move with the act's result.
+  private pendingMemory: string | null = null;
 
   constructor(deps: AgentLoopDeps) {
     this.deps = deps;
     this.viewer = deps.viewer ?? noopViewerSink;
     this.systemMessage = { role: "system", content: deps.systemPrompt };
     this.history = [this.systemMessage];
+    this.indexAtStart = deps.memory === null ? null : memoryIndexSection(deps.memory.store.list());
   }
 
   async run(): Promise<RunSummary> {
@@ -280,21 +314,25 @@ class AgentRun {
     if (!asked.ok) {
       return asked;
     }
-    const { reply, actionId, label } = asked.value;
+    const { reply, actionId, label, memory } = asked.value;
+    // The ops ran before the act, so their result shows even when the act times out or is refused.
+    this.pendingMemory = memoryResultSection(memory);
     const actOutcome = await this.act(actionId);
     switch (actOutcome.kind) {
       case "ok":
-        return this.acceptedMove(reply, actionId, label, actOutcome);
+        return this.acceptedMove(reply, actionId, label, actOutcome, memory);
       case "refused":
-        return this.refusedMove(reply, actionId, actOutcome);
+        return this.refusedMove(reply, actionId, actOutcome, memory);
       case "timeout": {
         const message = describe(actOutcome.error);
-        await this.deps.artifacts.appendTurn(answeredTurn(reply, actionId, null, { result: "timeout", error: message }));
+        await this.deps.artifacts.appendTurn(
+          answeredTurn(reply, actionId, null, { result: "timeout", error: message }, memory),
+        );
         return this.recoverStall(actOutcome.error, `act ${actionId}`);
       }
       case "failed": {
         const message = describe(actOutcome.error);
-        await this.deps.artifacts.appendTurn(answeredTurn(reply, actionId, null, { result: "error", error: message }));
+        await this.deps.artifacts.appendTurn(answeredTurn(reply, actionId, null, { result: "error", error: message }, memory));
         return { ok: false, stop: { outcome: "bridge_error", message } };
       }
     }
@@ -303,16 +341,30 @@ class AgentRun {
   // Asks the model for one decision's answer and returns the chosen action. The move and the final turn both come
   // through here: the request is re-asked on an invalid answer and resent on an empty one. The caller records the
   // answer's turn and acts on it (or does not).
-  private async answer(observation: Observation, decision: Decision, kind: TurnKind): Promise<Step<Answered>> {
+  private async answer(
+    observation: Observation,
+    decision: Decision,
+    kind: TurnKind,
+    carried: Carried | null = null,
+  ): Promise<Step<Answered>> {
     const { config } = this.deps;
     const legalIds = decision.actions.map((action) => action.id);
-    this.emit({ type: "observation", seq: observation.seq, observation });
-    const opened = await this.openMove(observation);
-    if (!opened.ok) {
-      return opened;
+    let appended: ChatMessage;
+    let invalidAnswers: number;
+    let loaded: string[] = [];
+    if (carried === null) {
+      this.emit({ type: "observation", seq: observation.seq, observation });
+      const opened = await this.openMove(observation);
+      if (!opened.ok) {
+        return opened;
+      }
+      appended = opened.value.message;
+      loaded = opened.value.loaded;
+      invalidAnswers = 0;
+    } else {
+      appended = carried.appended;
+      invalidAnswers = carried.invalidAnswers;
     }
-    let appended = opened.value;
-    let invalidAnswers = 0;
 
     for (let attempt = 1; ; attempt += 1) {
       if (this.isAborted()) {
@@ -327,7 +379,7 @@ class AgentRun {
         maxOutputTokens: config.maxOutputTokens,
         temperature: config.temperature,
         providerRouting: config.providerRouting,
-        responseSchema: sendsSchema ? buildMoveSchema(legalIds) : null,
+        responseSchema: sendsSchema ? buildMoveSchema(legalIds, this.deps.memory !== null) : null,
         stream: config.stream,
       };
       const base: RequestBase = {
@@ -339,6 +391,7 @@ class AgentRun {
         historyLength: messages.length,
         structuredOutput: sendsSchema,
         appended: [appended],
+        memoryLoaded: attempt === 1 ? loaded : [],
       };
 
       const called = await this.callModel(request, base);
@@ -413,7 +466,8 @@ class AgentRun {
       const actionId = parsed.actionId;
       const label = decision.actions.find((action) => action.id === actionId)?.label ?? actionId;
       this.emit({ type: "answer", seq: observation.seq, actionId, label, invalid: null });
-      return { ok: true, value: { reply, actionId, label } };
+      const memory = this.applyMemory(parsed.memory, observation.seq);
+      return { ok: true, value: { reply, actionId, label, memory } };
     }
   }
 
@@ -437,16 +491,36 @@ class AgentRun {
   // The final turn: the usual move message, with the observation's decision replaced by the final prompt and its one
   // action. The chosen id is recorded but never sent to the bridge, so the game is not acted on.
   private async finalTurn(observation: Observation, outcome: EndedOutcome, template: string): Promise<Step<void>> {
+    const action = finalAction(outcome);
     const decision: Decision = {
       phase: observation.phase,
       prompt: finalPromptText(template, outcome),
-      actions: [finalAction(outcome)],
+      actions: [action],
     };
-    const asked = await this.answer({ ...observation, decision }, decision, "final");
+    const finalObservation: Observation = { ...observation, decision };
+    const asked = await this.answer(finalObservation, decision, "final");
     if (!asked.ok) {
       return asked;
     }
-    await this.deps.artifacts.appendTurn(answeredTurn(asked.value.reply, asked.value.actionId, null, NOT_ATTEMPTED));
+    await this.deps.artifacts.appendTurn(
+      answeredTurn(asked.value.reply, asked.value.actionId, null, NOT_ATTEMPTED, asked.value.memory),
+    );
+    // A failed memory op is sent back once. The re-ask counts toward maxInvalidRetries; the outcome never changes.
+    const failed = asked.value.memory.some((op) => !op.ok);
+    if (!failed || this.deps.config.maxInvalidRetries < 1 || this.overBudget()) {
+      return { ok: true, value: undefined };
+    }
+    const reask: ChatMessage = { role: "user", content: memoryReAskMessage(asked.value.memory, action.id) };
+    this.history.push(reask);
+    this.reAsks += 1;
+    this.notice("re-asking the final turn: a memory op failed", observation.seq);
+    const again = await this.answer(finalObservation, decision, "final", { appended: reask, invalidAnswers: 1 });
+    if (!again.ok) {
+      return again;
+    }
+    await this.deps.artifacts.appendTurn(
+      answeredTurn(again.value.reply, again.value.actionId, null, NOT_ATTEMPTED, again.value.memory),
+    );
     return { ok: true, value: undefined };
   }
 
@@ -457,21 +531,25 @@ class AgentRun {
     return mode === true || (mode === "auto" && this.schemaEnabled);
   }
 
-  // Opens the next move in the history with the pending result and the observation. When a summary is due, the
-  // history is replaced first, and the same message opens the new history.
-  private async openMove(observation: Observation): Promise<Step<ChatMessage>> {
-    const pending = moveMessage(observation, this.pendingResult);
-    this.pendingResult = null;
+  // Opens the next move in the history with the pending result, the memories auto-loaded for it and the observation.
+  // When a summary is due, the history is replaced first, and the same message opens the new history.
+  private async openMove(observation: Observation): Promise<Step<{ message: ChatMessage; loaded: string[] }>> {
+    const previous = this.takePendingResult();
     if (!this.summarizeDue) {
-      const opening: ChatMessage = { role: "user", content: pending };
+      const direct = this.recall(observation);
+      const opening: ChatMessage = { role: "user", content: moveMessage(observation, previous, direct.text) };
       this.history.push(opening);
-      return { ok: true, value: opening };
+      return { ok: true, value: { message: opening, loaded: direct.paths } };
     }
     const summary = await this.summarizeHistory(observation);
     if (!summary.ok) {
       return summary;
     }
-    const reset: ChatMessage = { role: "user", content: summaryMessage(summary.value, pending) };
+    // The summary replaces the history, so the memories loaded in it are out of view and may load again.
+    this.memoryLoaded.clear();
+    const recalled = this.recall(observation);
+    const pending = moveMessage(observation, previous, recalled.text);
+    const reset: ChatMessage = { role: "user", content: summaryMessage(summary.value, pending, this.changedIndex()) };
     this.history = [this.systemMessage, reset];
     this.summarizeDue = false;
     this.notice(
@@ -482,7 +560,79 @@ class AgentRun {
       this.schemaEnabled = true;
       this.notice("structured output re-enabled after summary", observation.seq);
     }
-    return { ok: true, value: reset };
+    return { ok: true, value: { message: reset, loaded: recalled.paths } };
+  }
+
+  // The result that opens the next move: the act's result section, then the memory block of the answer's ops.
+  private takePendingResult(): string | null {
+    const parts = [this.pendingResult, this.pendingMemory].filter((part): part is string => part !== null);
+    this.pendingResult = null;
+    this.pendingMemory = null;
+    return parts.length === 0 ? null : parts.join("\n\n");
+  }
+
+  // The memories due before a move: those whose conditions hold now, that are not loaded yet, and that are not always
+  // memories (the system prompt shows those). Emits the recall event and returns the section and the paths.
+  private recall(observation: Observation): { text: string | null; paths: string[] } {
+    const memory = this.deps.memory;
+    if (memory === null) {
+      return { text: null, paths: [] };
+    }
+    const active = activeConditions(observation);
+    const due = memory.store
+      .list()
+      .filter(
+        (entry) =>
+          !isAlwaysMemory(entry.conditions) &&
+          conditionsHold(entry.conditions, active) &&
+          !this.memoryLoaded.has(entry.path),
+      );
+    if (due.length === 0) {
+      return { text: null, paths: [] };
+    }
+    const paths = due.map((entry) => entry.path);
+    for (const path of paths) {
+      this.memoryLoaded.add(path);
+    }
+    this.emit({ type: "memory", seq: observation.seq, loaded: due.map(refOf), ops: [] });
+    return { text: autoLoadedSection(due), paths };
+  }
+
+  // Applies one answer's memory ops in order and returns what each did. The ops are independent of the move. With memory
+  // off they are ignored, with a note.
+  private applyMemory(ops: readonly MemoryOpParse[], seq: number): MemoryOpOutcome[] {
+    if (ops.length === 0) {
+      return [];
+    }
+    const memory = this.deps.memory;
+    if (memory === null) {
+      this.notice("memory ops ignored: memory is off", seq);
+      return [];
+    }
+    const author = { runId: memory.runId, model: this.deps.config.model };
+    const outcomes = ops.map((entry): MemoryOpOutcome => {
+      if (!entry.ok) {
+        return { ok: false, op: entry.op, path: entry.path, error: entry.error };
+      }
+      return memory.store.apply(entry.op, author);
+    });
+    for (const outcome of outcomes) {
+      if (outcome.ok && (outcome.op === "save" || outcome.op === "load")) {
+        this.memoryLoaded.add(outcome.path);
+      }
+    }
+    this.emit({ type: "memory", seq, loaded: [], ops: outcomes.map(memoryLogOf) });
+    return outcomes;
+  }
+
+  // The memory index when it differs from the one the system prompt shows; null when it is unchanged or memory is off.
+  private changedIndex(): string | null {
+    const memory = this.deps.memory;
+    if (memory === null) {
+      return null;
+    }
+    const current = memoryIndexSection(memory.store.list());
+    return current === this.indexAtStart ? null : current;
   }
 
   // Asks for a plain-text summary of the history. An empty summary is retried, then the run stops.
@@ -514,6 +664,7 @@ class AgentRun {
         historyLength: messages.length,
         structuredOutput: false,
         appended: [prompt],
+        memoryLoaded: [],
       };
       const called = await this.callModel(request, base);
       if (!called.ok) {
@@ -596,8 +747,11 @@ class AgentRun {
     actionId: string,
     label: string,
     outcome: Extract<ActAttempt, { kind: "ok" }>,
+    memory: MemoryOpOutcome[],
   ): Promise<Step<Observation>> {
-    await this.deps.artifacts.appendTurn(answeredTurn(reply, actionId, null, { result: "ok", log: outcome.log }));
+    await this.deps.artifacts.appendTurn(
+      answeredTurn(reply, actionId, null, { result: "ok", log: outcome.log }, memory),
+    );
     this.pendingResult = resultSection({ kind: "accepted", actionId, label }, outcome.log);
     this.emit({
       type: "act_result",
@@ -620,9 +774,10 @@ class AgentRun {
     reply: Reply,
     actionId: string,
     outcome: Extract<ActAttempt, { kind: "refused" }>,
+    memory: MemoryOpOutcome[],
   ): Promise<Step<Observation>> {
     await this.deps.artifacts.appendTurn(
-      answeredTurn(reply, actionId, null, { result: outcome.refusal, error: outcome.text }),
+      answeredTurn(reply, actionId, null, { result: outcome.refusal, error: outcome.text }, memory),
     );
     this.pendingResult = resultSection({ kind: "refused", refusal: outcome.refusal, text: outcome.text }, []);
     this.emit({
@@ -772,7 +927,13 @@ function parseErrorOf(parsed: { ok: true } | { ok: false; error: string }): stri
   return parsed.ok ? null : parsed.error;
 }
 
-function answeredTurn(reply: Reply, chosenActionId: string | null, parseError: string | null, act: ActRecord): TurnRecord {
+function answeredTurn(
+  reply: Reply,
+  chosenActionId: string | null,
+  parseError: string | null,
+  act: ActRecord,
+  memory: readonly MemoryOpOutcome[] = [],
+): TurnRecord {
   const { base, result } = reply;
   return {
     ...base,
@@ -787,7 +948,19 @@ function answeredTurn(reply: Reply, chosenActionId: string | null, parseError: s
     parseError,
     modelError: null,
     act,
+    memoryOps: memory.map(memoryLogOf),
   };
+}
+
+function memoryLogOf(outcome: MemoryOpOutcome): MemoryOpLog {
+  if (outcome.ok) {
+    return { op: outcome.op, path: outcome.path, ok: true };
+  }
+  return { op: outcome.op, path: outcome.path, ok: false, error: outcome.error };
+}
+
+function refOf(entry: Memory): MemoryRef {
+  return { path: entry.path, title: entry.title };
 }
 
 function failedTurn(base: RequestBase, modelError: string): TurnRecord {
@@ -804,6 +977,7 @@ function failedTurn(base: RequestBase, modelError: string): TurnRecord {
     parseError: null,
     modelError,
     act: NOT_ATTEMPTED,
+    memoryOps: [],
   };
 }
 

@@ -70,8 +70,8 @@ describe("findScriptErrors", () => {
 describe("scriptErrorMessage", () => {
   it("names the log and the first matching lines", () => {
     const errors = findScriptErrors(PARSE_ERROR_LOG);
-    const message = scriptErrorMessage(errors, "E:\\out\\logs\\game.log");
-    expect(message.split("\n")[0]).toBe("the game loaded bridge scripts with errors (log: E:\\out\\logs\\game.log):");
+    const message = scriptErrorMessage(errors, "game-2026-10-16T10-00-00.000Z");
+    expect(message.split("\n")[0]).toBe("the game loaded bridge scripts with errors (game log: game-2026-10-16T10-00-00.000Z):");
     expect(message).toContain(`  ${errors[0] ?? ""}`);
     expect(message).toContain(`  ${errors[1] ?? ""}`);
     expect(message).not.toContain("more");

@@ -34,11 +34,27 @@ func decision(ctx: Dictionary) -> Dictionary:
 		options.append({"name": "Loot box", "text": views.plain_text(views.card_description(box))})
 	var reward = event.get("reward_card")
 	if is_instance_valid(reward) and views.is_shown(reward) and bool(event.get("reward_card_available")):
-		options.append({"name": reward.get_card_name(), "text": views.plain_text(views.card_description(reward))})
+		var reward_option := {"name": reward.get_card_name(), "text": views.plain_text(views.card_description(reward))}
+		# The take option carries the reward card, when its identity is shown.
+		var reward_view: Dictionary = views.card_view(reward, false)
+		if not reward_view.has("hidden"):
+			reward_option["cards"] = [reward_view]
+		options.append(reward_option)
 	var actions: Array[Dictionary] = []
 	for action in _legal_actions(ctx):
 		actions.append(action)
 	return {"prompt": "Open a loot box, or take the rewards it has given you.", "actions": actions, "options": options}
+
+
+# The reward card is offered once the box is open (reward_card_available), like its option above.
+func offers(ctx: Dictionary) -> Array:
+	var event = _event(ctx)
+	if event == null or not bool(event.get("reward_card_available")):
+		return []
+	var reward = event.get("reward_card")
+	if not is_instance_valid(reward):
+		return []
+	return ctx["views"].card_offers([reward])
 
 
 func perform(ctx: Dictionary, action_id: String) -> bool:

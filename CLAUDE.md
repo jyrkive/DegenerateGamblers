@@ -30,7 +30,10 @@ npm run cli -- smoke [--policy first|random|explore] [--seed <n>] [--max-decisio
 npm run cli -- event-test --room <id> [--chips <n>] [--add-card <id>]... [--seed <n>]   # jump to one room (dev methods)
 npm run cli -- agent [--config <path>] [--runs <n>] [--stub-model first|random]       # the real agent run (DeepSeek by default)
 npm run cli -- agent --config config/agent.openrouter.json                            # the OpenRouter backend
-npm run cli -- view <run folder> [--port <n>]                                         # replay a run (no game)
+npm run cli -- view <run id> [--port <n>]                                              # replay a stored run (no game)
+npm run cli -- runs list                                                               # the runs in output/logs.sqlite
+npm run cli -- runs export <run id> [--out <dir>]                                      # a run as config/turns/events/records/summary files
+npm run cli -- import-logs                                                             # import the old per-run files into output/logs.sqlite
 .\scripts\launch.ps1 [-Config <path>]                                                 # agent run + viewer opened in Firefox
 ```
 
@@ -38,7 +41,7 @@ Room ids for `event-test` come from the bridge's `dev_list_rooms`. `--stub-model
 
 ## Architecture (big picture)
 
-- **Launch** (`src/launcher/`): the install dir is never touched. The launcher builds a launch dir (`E:\DegenerateGamblers\Launch`) of hardlinks to the game files, plus an `override.cfg`. That file sets an isolated save profile (`%APPDATA%\DnDG_harness_<profile>`) and autoloads `bridge/Bridge.gd` **by absolute path from this repo**, so bridge edits take effect on the next game launch with no build step. The game's stdout and stderr go to `output/logs/game-*.log`. The launcher fails the handshake on parse errors in that log, and records the game's exit code in the run record.
+- **Launch** (`src/launcher/`): the install dir is never touched. The launcher builds a launch dir (`E:\DegenerateGamblers\Launch`) of hardlinks to the game files, plus an `override.cfg`. That file sets an isolated save profile (`%APPDATA%\DnDG_harness_<profile>`) and autoloads `bridge/Bridge.gd` **by absolute path from this repo**, so bridge edits take effect on the next game launch with no build step. The game's stdout and stderr go to the log database (`output/logs.sqlite`, table `game_log_chunks`), and its exit code is recorded in `game_logs`. The launcher fails the handshake on script errors found in the game output.
 - **Protocol** (`src/protocol/`): zod schemas are the single source of truth for every message (`hello`, `observe`, `wait`, `act`, `configure`, `frames`, and the `dev_*` methods, which exist only under `--dev`). A bridge change that adds or renames a field needs the schema and the tests updated in step.
 - **Bridge** (`bridge/`):
   - `Bridge.gd`: TCP server, request queue, per-frame settle loop, `act`.
@@ -47,8 +50,8 @@ Room ids for `event-test` come from the bridge's `dev_list_rooms`. `--stub-model
   - `GameLog.gd`: per-frame diffs that become `{kind:"game"}` log entries.
   - Handlers: one per phase in `bridge/handlers/` and one per event in `bridge/handlers/events/`. Each implements `matches / is_ready / decision / perform / fingerprint / realtime / error_text` (spec §4). The first match wins.
   - A decision is **settled** when the handler is ready and the signature (phase + actions + options + handler fingerprint) has been stable for a few frames. After every action, the bridge waits for a fresh settle. The fingerprint must include anything an action can change without changing the action list.
-- **Agent** (`src/agent/`, `src/chat/`, `src/openrouter/`, `src/deepseek/`, `config/agent*.json`, `prompts/`): a chat loop on one model, configured in `config/agent.json` (DeepSeek default) or `config/agent.openrouter.json`. Each turn sends the action result, the game log and the observation, and gets back `{"actionId": ...}`. Artifacts go to `output/agent-runs/<UTC stamp>-<n>/`: `turns.jsonl` (reasoning, provider, usage), `events.jsonl`, `frames/`, `summary.json`.
-- **Viewer** (`src/viewer/`): a local HTTP + SSE server with a browser page in `src/viewer/web`. It shows the PNG frame stream from the bridge and the decision feed. The same page replays a run folder.
+- **Agent** (`src/agent/`, `src/chat/`, `src/openrouter/`, `src/deepseek/`, `config/agent*.json`, `prompts/`): a chat loop on one model, configured in `config/agent.json` (DeepSeek default) or `config/agent.openrouter.json`. Each turn sends the action result, the game log and the observation, and gets back `{"actionId": ...}`. Run records go to the log database `output/logs.sqlite` (`runs`, `turns`, `events`, `records`, `game_logs`; payloads zstd-compressed JSON, secrets scrubbed before storage). Only the game frames stay as files, under `output/agent-runs/<run id>/frames/`. `runs export` writes the old per-run file layout when needed. Memories live in `data/memory.sqlite` (git-ignored, a file of its own so wiping the logs never touches them), written by the answer's optional `memory` list; `npm run cli -- memory list|clear` inspects them.
+- **Viewer** (`src/viewer/`): a local HTTP + SSE server with a browser page in `src/viewer/web`. It shows the PNG frame stream from the bridge and the decision feed. The same page replays a stored run (`view <run id>`, read from the log database).
 
 ## GDScript pitfalls (none of these are caught by lint, typecheck or tests)
 

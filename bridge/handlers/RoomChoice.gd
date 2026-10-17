@@ -5,6 +5,7 @@ const CHOICES_GROUP := "choices"
 const CLICK_METHOD := "_on_Card_clicked"
 const ROOM_ID_ARGUMENT := 1
 const ROOM_PREFIX := "room:"
+const FOE_ROOM_TYPES := ["opponent", "boss"]
 
 
 func matches(ctx: Dictionary) -> bool:
@@ -36,6 +37,19 @@ func decision(ctx: Dictionary) -> Dictionary:
 		options.append(room)
 		actions.append({"id": ROOM_PREFIX + str(index), "label": "Go to " + str(room["name"])})
 	return {"prompt": "Choose the next room.", "actions": actions, "options": options}
+
+
+# Opponent and boss rooms are foes. Hidden rooms (High Stakes) are not named, so they are not offered.
+func offers(ctx: Dictionary) -> Array:
+	var views = ctx["views"]
+	var found: Array[Dictionary] = []
+	if HighStakesUtils.is_modifier_active(HighStakesParams.Modifier.HIDDEN_ROOM_CHOICE):
+		return found
+	for card in _choices(ctx):
+		var room: Dictionary = views.room_view(_room_id(ctx, card))
+		if FOE_ROOM_TYPES.has(str(room["type"])):
+			found.append(views.offer("foe", str(room["id"]), _visible_name(ctx, card, str(room["name"]))))
+	return found
 
 
 func perform(ctx: Dictionary, action_id: String) -> bool:

@@ -81,12 +81,13 @@ func fingerprint(ctx: Dictionary) -> String:
 	var controller = ctx["game_controller"]
 	if controller == null:
 		return ""
-	return "%s|%s|%s|ctl=%s|rel=%s" % [
+	return "%s|%s|%s|ctl=%s|rel=%s|relics=%s" % [
 		_side_key(_side(controller, "player")),
 		_side_key(_side(controller, "opponent")),
 		str(controller.get("player_last_turn_result")),
 		str(controller.get("current_state")),
 		_relic_progress_key(ctx),
+		_relic_ids_key(ctx),
 	]
 
 
@@ -368,8 +369,23 @@ func _player_relics(ctx: Dictionary) -> Array:
 	var relic_controller = ctx["views"].valid_object(player, "relic_controller")
 	if relic_controller == null:
 		return []
-	var relics: Variant = relic_controller.get("relic_array")
-	return relics if typeof(relics) == TYPE_ARRAY else []
+	var relic_list: Variant = relic_controller.get("relic_array")
+	var relics: Array = []
+	if typeof(relic_list) != TYPE_ARRAY:
+		return relics
+	for relic in relic_list:
+		if is_instance_valid(relic):
+			relics.append(relic)
+	return relics
+
+
+# The player's relic ids in controller order. Old Block rebuilds the list at encounter start, and a rebuilt list can
+# change without the action list changing, so the ids are part of the fingerprint.
+func _relic_ids_key(ctx: Dictionary) -> String:
+	var ids := PackedStringArray()
+	for relic in _player_relics(ctx):
+		ids.append(str(relic.get("this_relic_id")))
+	return "|".join(ids)
 
 
 func _relic_is_clickable(ctx: Dictionary, relic: Variant) -> bool:

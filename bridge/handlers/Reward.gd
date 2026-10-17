@@ -45,6 +45,18 @@ func decision(ctx: Dictionary) -> Dictionary:
 	return {"prompt": "Choose a reward.", "actions": actions, "options": options}
 
 
+# The reward cards on screen. Shrouded and face-down cards are not offered, because their identity is hidden.
+func offers(ctx: Dictionary) -> Array:
+	var ui = _choice_ui(ctx)
+	if ui == null:
+		return []
+	var views = ctx["views"]
+	var cards: Array = []
+	for property in CARD_PROPERTIES:
+		cards.append(ui.get(property))
+	return views.card_offers(cards)
+
+
 func perform(ctx: Dictionary, action_id: String) -> bool:
 	var ui = _choice_ui(ctx)
 	if ui == null:

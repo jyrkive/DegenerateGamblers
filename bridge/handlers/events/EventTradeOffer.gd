@@ -34,11 +34,27 @@ func decision(ctx: Dictionary) -> Dictionary:
 			continue
 		var player_name := _card_name(ctx, player)
 		var collector_name := _card_name(ctx, collector)
-		options.append({
+		var option := {
 			"name": "Column %s" % swap["index"],
 			"text": "You give %s and receive %s." % [player_name, collector_name],
-		})
+		}
+		# The option carries the card it gives the player (the Collector's), when that card is face up.
+		var received: Dictionary = views.card_view(collector, false)
+		if not received.has("hidden"):
+			option["cards"] = [received]
+		options.append(option)
 	return {"prompt": "Trade cards with the Collector, or leave.", "actions": _legal_actions(ctx), "options": options}
+
+
+# The Collector's cards on screen are the offers.
+func offers(ctx: Dictionary) -> Array:
+	var event = _event(ctx)
+	if event == null:
+		return []
+	var collector = event.get("opponent_trade_cards")
+	if not is_instance_valid(collector):
+		return []
+	return ctx["views"].card_offers(collector.get_children())
 
 
 func perform(ctx: Dictionary, action_id: String) -> bool:

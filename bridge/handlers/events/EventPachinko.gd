@@ -67,6 +67,18 @@ func decision(ctx: Dictionary) -> Dictionary:
 	}
 
 
+# The prize card is the offer once it is on screen (tulip two's prize, set when that tulip is chosen).
+func offers(ctx: Dictionary) -> Array:
+	var event = _event(ctx)
+	if event == null:
+		return []
+	var prize = event.get("prize_card")
+	var cards: Array = []
+	if is_instance_valid(prize):
+		cards.append(prize)
+	return ctx["views"].card_offers(cards)
+
+
 func perform(ctx: Dictionary, action_id: String) -> bool:
 	var event = _event(ctx)
 	if event == null:

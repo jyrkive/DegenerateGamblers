@@ -41,6 +41,7 @@ const side = {
   drawCount: 3,
   nextDraw: null,
   luckyCharms: [{ id: 1, name: "Lucky Penny", x: null, text: "", clickable: false }],
+  relics: [{ id: "001", name: "Bargaining Chip", text: "", clickable: true }],
   lastTurnResult: "",
 };
 
@@ -224,6 +225,22 @@ describe("protocol schemas", () => {
       options: [card, { hidden: true }],
     });
     expect(parsed.success).toBe(true);
+  });
+
+  it("accepts offers of cards, chips, charms, floors and foes, and rejects other kinds", () => {
+    const base = { phase: "room_choice", prompt: "p", actions: [] };
+    const offers = [
+      { kind: "card", id: "305", name: "Hearts" },
+      { kind: "chip", id: "001", name: "Bargaining Chip" },
+      { kind: "charm", id: "7", name: "Lucky Penny" },
+      { kind: "floor", id: "upward", name: "Hope" },
+      { kind: "foe", id: "bard", name: "Bard" },
+    ];
+    expect(decisionSchema.safeParse({ ...base, offers }).success).toBe(true);
+    expect(decisionSchema.safeParse(base).success).toBe(true);
+    expect(decisionSchema.safeParse({ ...base, offers: [] }).success).toBe(true);
+    expect(decisionSchema.safeParse({ ...base, offers: [{ kind: "room", id: "x", name: "x" }] }).success).toBe(false);
+    expect(decisionSchema.safeParse({ ...base, offers: [{ kind: "card", id: "305" }] }).success).toBe(false);
   });
 
   it("accepts the cards an option burns and the cards shown above the options", () => {

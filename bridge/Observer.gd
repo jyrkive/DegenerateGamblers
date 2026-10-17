@@ -267,6 +267,10 @@ func _side_state(game_controller: Node, side: Node, is_player: bool) -> Dictiona
 		next_draw = _views.card_view(draw_pile[0], true)
 	var result_key := "player_last_turn_result" if is_player else "opponent_last_turn_result"
 	var result_value: Variant = _prop(game_controller, result_key, null)
+	# The opponent's relic controller is never initialised, so only the player has relics.
+	var relics: Array[Dictionary] = []
+	if is_player:
+		relics = _side_relics(side)
 	return {
 		"hp": int(side.get("hitpoints")),
 		"maxHp": int(side.get("max_hitpoints")),
@@ -282,8 +286,25 @@ func _side_state(game_controller: Node, side: Node, is_player: bool) -> Dictiona
 		"drawCount": draw_pile.size(),
 		"nextDraw": next_draw,
 		"luckyCharms": _side_charms(side),
+		"relics": relics,
 		"lastTurnResult": "" if result_value == null else str(result_value),
 	}
+
+
+# The side's live relic controller list (relic_array), in controller order. Freed entries are skipped here and in
+# Encounter.gd's _player_relics, so an activate_relic index means the same entry in both.
+func _side_relics(side: Node) -> Array[Dictionary]:
+	var relics: Array[Dictionary] = []
+	var controller: Object = _views.valid_object(side, "relic_controller")
+	if controller == null:
+		return relics
+	var relic_list: Variant = controller.get("relic_array")
+	if typeof(relic_list) != TYPE_ARRAY:
+		return relics
+	for relic in relic_list:
+		if is_instance_valid(relic):
+			relics.append(_relic_view(str(relic.get("this_relic_id"))))
+	return relics
 
 
 func _side_charms(side: Node) -> Array[Dictionary]:

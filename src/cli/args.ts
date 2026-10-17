@@ -66,7 +66,12 @@ export type CliCommand =
   | { kind: "smoke"; options: SmokeOptions }
   | { kind: "event-test"; options: EventTestOptions }
   | { kind: "agent"; options: AgentOptions }
-  | { kind: "view"; options: ViewOptions };
+  | { kind: "view"; options: ViewOptions }
+  | { kind: "runs-list" }
+  | { kind: "runs-export"; runId: string; outDir: string | undefined }
+  | { kind: "import-logs" }
+  | { kind: "memory-list" }
+  | { kind: "memory-clear" };
 
 export function parseCliArgs(argv: readonly string[]): CliCommand {
   const [command, ...rest] = argv;
@@ -89,11 +94,23 @@ export function parseCliArgs(argv: readonly string[]): CliCommand {
   if (command === "view") {
     return { kind: "view", options: parseViewOptions(rest) };
   }
+  if (command === "runs") {
+    return parseRunsCommand(rest);
+  }
+  if (command === "import-logs") {
+    if (rest.length > 0) {
+      throw new Error(`import-logs takes no arguments, got "${rest[0] ?? ""}"`);
+    }
+    return { kind: "import-logs" };
+  }
+  if (command === "memory") {
+    return parseMemoryCommand(rest);
+  }
   throw new Error(`unknown command "${command}"`);
 }
 
 function parseViewOptions(args: readonly string[]): ViewOptions {
-  let runDir: string | undefined;
+  let run: string | undefined;
   let port: number | undefined;
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index] ?? "";
@@ -102,16 +119,63 @@ function parseViewOptions(args: readonly string[]): ViewOptions {
       index += 1;
     } else if (arg.startsWith("--")) {
       throw new Error(`unknown option "${arg}"`);
-    } else if (runDir === undefined) {
-      runDir = arg;
+    } else if (run === undefined) {
+      run = arg;
     } else {
       throw new Error(`unexpected argument "${arg}"`);
     }
   }
-  if (runDir === undefined) {
-    throw new Error("view needs the folder of a run, e.g. output/agent-runs/<run folder>");
+  if (run === undefined) {
+    throw new Error("view needs a run id, e.g. view <run id> (see runs list)");
   }
-  return { runDir, port };
+  return { run, port };
+}
+
+function parseRunsCommand(args: readonly string[]): CliCommand {
+  const [action, ...rest] = args;
+  if (action === "list") {
+    if (rest.length > 0) {
+      throw new Error(`runs list takes no arguments, got "${rest[0] ?? ""}"`);
+    }
+    return { kind: "runs-list" };
+  }
+  if (action === "export") {
+    return parseRunsExport(rest);
+  }
+  throw new Error("runs needs an action: runs list, or runs export <run id> [--out <dir>]");
+}
+
+function parseMemoryCommand(args: readonly string[]): CliCommand {
+  const [action, ...rest] = args;
+  if (action !== "list" && action !== "clear") {
+    throw new Error("memory needs an action: memory list, or memory clear");
+  }
+  if (rest.length > 0) {
+    throw new Error(`memory ${action} takes no arguments, got "${rest[0] ?? ""}"`);
+  }
+  return { kind: action === "list" ? "memory-list" : "memory-clear" };
+}
+
+function parseRunsExport(args: readonly string[]): CliCommand {
+  let runId: string | undefined;
+  let outDir: string | undefined;
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index] ?? "";
+    if (arg === "--out") {
+      outDir = readValue(args, index, arg);
+      index += 1;
+    } else if (arg.startsWith("--")) {
+      throw new Error(`unknown option "${arg}"`);
+    } else if (runId === undefined) {
+      runId = arg;
+    } else {
+      throw new Error(`unexpected argument "${arg}"`);
+    }
+  }
+  if (runId === undefined) {
+    throw new Error("runs export needs a run id, e.g. runs export <run id> (see runs list)");
+  }
+  return { kind: "runs-export", runId, outDir };
 }
 
 function parsePort(value: string, flag: string): number {

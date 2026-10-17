@@ -1,7 +1,8 @@
-import { access } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadAgentConfig } from "../agent/config.js";
+import { AGENT_RUNS_DIR, LOGS_DB_PATH } from "../logs/paths.js";
+import { LogStore } from "../logs/store.js";
 import { readRunEvents } from "./replay.js";
 import { ViewerHub } from "./hub.js";
 import { startViewerServer, type ViewerServer } from "./server.js";
@@ -11,33 +12,47 @@ const WEB_ROOT = join(REPO_ROOT, "dist", "viewer-web");
 const DEFAULT_CONFIG_PATH = join(REPO_ROOT, "config", "agent.json");
 
 export interface ViewOptions {
-  // The run folder (output/agent-runs/<run>) as given.
-  runDir: string;
+  // The run's id in the log database (its folder name for an agent run). A path to the folder is accepted too: its
+  // last part is the id.
+  run: string;
   // Undefined takes viewer.port from config/agent.json.
   port: number | undefined;
 }
 
-// Serves the viewer page for a finished run, from its events.jsonl and frames/. No game and no model are used. Runs
-// until Ctrl+C. Returns the exit code.
+// Serves the viewer page for a stored run, from its events and saved frames. No game and no model are used. Runs until
+// Ctrl+C. Returns the exit code.
 export async function runView(options: ViewOptions): Promise<number> {
-  const runDir = resolve(options.runDir);
+  const runId = options.run.replace(/[\\/]+$/, "").split(/[\\/]/).pop() ?? options.run;
+  const store = LogStore.open(LOGS_DB_PATH, []);
   try {
-    await access(join(runDir, "events.jsonl"));
-  } catch {
-    console.error(`${runDir} has no events.jsonl; give the folder of a run made by the agent command`);
+    return await serveRun(store, runId, options.port);
+  } finally {
+    store.close();
+  }
+}
+
+async function serveRun(store: LogStore, runId: string, portOption: number | undefined): Promise<number> {
+  const run = store.readRun(runId);
+  if (run === null) {
+    console.error(`no run ${runId} in ${LOGS_DB_PATH}; list the stored runs with: npm run cli -- runs list`);
     return 1;
   }
-  const log = await readRunEvents(runDir);
+  const log = readRunEvents(store, runId);
+  if (log.events.length === 0) {
+    console.error(`run ${runId} has no events to replay`);
+    return 1;
+  }
   let port: number;
   try {
-    port = options.port ?? (await loadAgentConfig(DEFAULT_CONFIG_PATH)).viewer.port;
+    port = portOption ?? (await loadAgentConfig(DEFAULT_CONFIG_PATH)).viewer.port;
   } catch (error: unknown) {
     console.error(errorText(error));
     return 1;
   }
 
+  // The frames are saved beside the run's folder, and the hub reads them from there.
   const hub = new ViewerHub("replay");
-  hub.beginRun(runDir);
+  hub.beginRun(run.framesDir === null ? join(AGENT_RUNS_DIR, runId) : dirname(run.framesDir));
   for (const event of log.events) {
     hub.publish(event);
   }
@@ -48,9 +63,9 @@ export async function runView(options: ViewOptions): Promise<number> {
     console.error(`${errorText(error)}; pass --port with a free port`);
     return 1;
   }
-  console.log(`viewer: ${server.url} (replay of ${runDir}, ${String(log.events.length)} events)`);
+  console.log(`viewer: ${server.url} (replay of run ${runId}, ${String(log.events.length)} events)`);
   if (log.skipped > 0) {
-    console.log(`warning: ${String(log.skipped)} line(s) of events.jsonl were not events and were skipped`);
+    console.log(`warning: ${String(log.skipped)} stored event row(s) were not events and were skipped`);
   }
   console.log("Ctrl+C to stop");
   await new Promise<void>((resolveStop) => {

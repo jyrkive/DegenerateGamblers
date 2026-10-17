@@ -3,7 +3,8 @@ import type { ChatMessage, ChatModel, ChatRequest } from "../chat/types.js";
 import type { ActResult, Observation } from "../protocol/index.js";
 import type { AgentConfig } from "./config.js";
 import { buildMoveSchema } from "./prompt.js";
-import { estimatePromptTokens, promptTokensOf, runAgentRun, STALL_WAIT_MS, type RunSummary } from "./loop.js";
+import { estimatePromptTokens, promptTokensOf, runAgentRun, STALL_WAIT_MS, type AgentMemory, type RunSummary } from "./loop.js";
+import { MemoryStore } from "../memory/store.js";
 import {
   FakeBridge,
   MemoryRecorder,
@@ -31,6 +32,8 @@ interface Script {
   signal?: AbortSignal;
   // The final-turn prompt text. Off unless a test sets it, so the tests that end on a terminal phase need no final reply.
   finalTurn?: string | null;
+  // The memory store and run id of the run. Off unless a test sets it.
+  memory?: AgentMemory;
 }
 
 interface Outcome {
@@ -57,6 +60,7 @@ async function run(script: Script, model?: ChatModel): Promise<Outcome> {
     summaryPrompt: SUMMARY_PROMPT,
     finalTurnPrompt: script.finalTurn ?? null,
     artifacts: recorder,
+    memory: script.memory ?? null,
     signal: script.signal ?? new AbortController().signal,
     log: (line: string) => {
       logs.push(line);
@@ -322,7 +326,7 @@ describe("runAgentRun: structured output", () => {
       acts: [actOk(terminal(2, "run_won"))],
     });
     expect(out.summary.outcome).toBe("won");
-    expect(requestAt(out.model, 0).responseSchema).toEqual(buildMoveSchema(["a", "b"]));
+    expect(requestAt(out.model, 0).responseSchema).toEqual(buildMoveSchema(["a", "b"], false));
   });
 
   it("auto: an empty answer to a schema request is resent without the schema, history unchanged", async () => {
@@ -400,7 +404,7 @@ describe("runAgentRun: structured output", () => {
       ["summary", false],
       ["move", true],
     ]);
-    expect(requestAt(out.model, 3).responseSchema).toEqual(buildMoveSchema(["a", "b"]));
+    expect(requestAt(out.model, 3).responseSchema).toEqual(buildMoveSchema(["a", "b"], false));
     expect(out.logs).toContain("structured output re-enabled after summary");
   });
 
@@ -790,7 +794,7 @@ describe("runAgentRun: final turn", () => {
   it("sends the schema with its one id when structured output is on", async () => {
     const out = await run({ ...endedRun("run_won", reply('{"actionId":"rejoice"}')), config: { structuredOutput: true } });
     expect(out.summary.outcome).toBe("won");
-    expect(requestAt(out.model, 1).responseSchema).toEqual(buildMoveSchema(["rejoice"]));
+    expect(requestAt(out.model, 1).responseSchema).toEqual(buildMoveSchema(["rejoice"], false));
   });
 
   it("records a final turn as kind final with its answer and no act, counts its tokens, and not its decision", async () => {
@@ -860,6 +864,143 @@ describe("runAgentRun: final turn", () => {
     });
     expect(out.summary.outcome).toBe("won");
     expect(out.model.requests).toHaveLength(0);
+  });
+});
+
+describe("runAgentRun: memory", () => {
+  const FLOOR_TEXT = "## Memories\n\n### floor: Floor\n\nText of floor";
+
+  // A store with one memory that is due when the tavern is offered.
+  function storeWithFloor(): MemoryStore {
+    const store = MemoryStore.open(":memory:", { maxTextChars: 2000 });
+    store.apply(
+      {
+        op: "save",
+        path: "floor",
+        title: "Floor",
+        text: "Text of floor",
+        conditions: [{ kind: "floor_offered", id: "tavern" }],
+      },
+      { runId: null, model: null },
+    );
+    return store;
+  }
+
+  function offering(seq: number): Observation {
+    return makeObservation(seq, ["a"], {
+      decision: {
+        phase: "encounter",
+        prompt: "Choose an action",
+        actions: [{ id: "a", label: "label a" }],
+        offers: [{ kind: "floor", id: "tavern", name: "Tavern" }],
+      },
+    });
+  }
+
+  function lastContent(model: ScriptedModel, index: number): string {
+    return String(messagesAt(model, index).at(-1)?.content);
+  }
+
+  it("auto-loads a memory whose condition holds, not again on the next move, and records it on the turn", async () => {
+    const out = await run({
+      memory: { store: storeWithFloor(), runId: "run-test" },
+      waits: [offering(1)],
+      replies: [reply(ANSWER_A), reply(ANSWER_A)],
+      acts: [actOk(offering(2)), actOk(terminal(3, "run_lost"))],
+    });
+    expect(out.summary.outcome).toBe("lost");
+    expect(lastContent(out.model, 0)).toContain(FLOOR_TEXT);
+    expect(lastContent(out.model, 1)).not.toContain("## Memories");
+    expect(out.recorder.turns[0]?.memoryLoaded).toEqual(["floor"]);
+    expect(out.recorder.turns[1]?.memoryLoaded).toEqual([]);
+    expect(out.viewer.events).toContainEqual(
+      expect.objectContaining({ type: "memory", seq: 1, loaded: [{ path: "floor", title: "Floor" }], ops: [] }),
+    );
+  });
+
+  it("a load op shows the memory's text in the next Result and stops its auto-load", async () => {
+    const out = await run({
+      memory: { store: storeWithFloor(), runId: "run-test" },
+      waits: [makeObservation(1, ["a"])],
+      replies: [reply('{"actionId":"a","memory":[{"op":"load","path":"floor"}]}'), reply(ANSWER_A)],
+      acts: [actOk(offering(2)), actOk(terminal(3, "run_lost"))],
+    });
+    expect(out.summary.outcome).toBe("lost");
+    expect(lastContent(out.model, 1)).toContain("## Memory\n- loaded floor: Floor\n  Text of floor");
+    expect(lastContent(out.model, 1)).not.toContain("## Memories");
+    expect(out.recorder.turns[0]?.memoryOps).toEqual([{ op: "load", path: "floor", ok: true }]);
+    expect(out.viewer.events).toContainEqual(
+      expect.objectContaining({ type: "memory", seq: 1, loaded: [], ops: [{ op: "load", path: "floor", ok: true }] }),
+    );
+  });
+
+  it("a failed op on the final turn is sent back once, and the re-ask is counted", async () => {
+    const out = await run({
+      memory: { store: storeWithFloor(), runId: "run-test" },
+      waits: [makeObservation(1, ["a"])],
+      replies: [
+        reply(ANSWER_A),
+        reply('{"actionId":"rejoice","memory":[{"op":"delete","path":"nope"}]}'),
+        reply('{"actionId":"rejoice"}'),
+      ],
+      acts: [actOk(terminal(2, "run_won"))],
+      finalTurn: "The run is over: you {outcome}. Look back.",
+    });
+    expect(out.summary.outcome).toBe("won");
+    expect(out.summary.reAsks).toBe(1);
+    expect(out.model.requests).toHaveLength(3);
+    expect(lastContent(out.model, 2)).toContain(
+      'Some of your memory operations failed:\n- error in op 1: no memory at "nope"',
+    );
+  });
+
+  it("reloads a memory after a summary replaces the history, without the index when it is unchanged", async () => {
+    const out = await run({
+      config: { summarizeAtTokens: 100 },
+      memory: { store: storeWithFloor(), runId: "run-test" },
+      waits: [offering(1)],
+      replies: [reply(ANSWER_A, 0, 150), reply("A SUMMARY", 0, 9000), reply(ANSWER_A, 0, 10)],
+      acts: [actOk(offering(2)), actOk(terminal(3, "run_won"))],
+    });
+    expect(out.summary.summaries).toBe(1);
+    const reset = lastContent(out.model, 2);
+    expect(reset).toContain(FLOOR_TEXT);
+    expect(reset).not.toContain("## Memory index");
+  });
+
+  it("repeats the memory index after a summary only when a save changed it", async () => {
+    const out = await run({
+      config: { summarizeAtTokens: 100 },
+      memory: { store: storeWithFloor(), runId: "run-test" },
+      waits: [offering(1)],
+      replies: [
+        reply(
+          '{"actionId":"a","memory":[{"op":"save","path":"other","title":"Other","text":"o","conditions":[]}]}',
+          0,
+          150,
+        ),
+        reply("A SUMMARY", 0, 9000),
+        reply(ANSWER_A, 0, 10),
+      ],
+      acts: [actOk(offering(2)), actOk(terminal(3, "run_won"))],
+    });
+    expect(out.summary.summaries).toBe(1);
+    expect(lastContent(out.model, 2)).toContain(
+      "## Memory index\nfloor: Floor [floor_offered:tavern]\nother: Other []",
+    );
+  });
+
+  it("ignores memory ops with a notice when memory is off", async () => {
+    const out = await run({
+      waits: [makeObservation(1, ["a"])],
+      replies: [reply('{"actionId":"a","memory":[{"op":"save","path":"x","title":"X","text":"t","conditions":[]}]}')],
+      acts: [actOk(terminal(2, "run_lost"))],
+    });
+    expect(out.summary.outcome).toBe("lost");
+    expect(out.recorder.turns[0]?.memoryOps).toEqual([]);
+    expect(out.viewer.events).toContainEqual(
+      expect.objectContaining({ type: "notice", text: "memory ops ignored: memory is off" }),
+    );
   });
 });
 

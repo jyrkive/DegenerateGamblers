@@ -36,6 +36,7 @@ export function testConfig(overrides: Partial<AgentConfig> = {}): AgentConfig {
     animationSpeed: null,
     windowed: true,
     viewer: { enabled: false, port: 47800, fps: 0, saveDecisionFrames: false },
+    memory: { enabled: false, database: ":memory:", maxTextChars: 2000 },
     ...overrides,
   };
 }

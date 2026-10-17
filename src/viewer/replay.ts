@@ -1,5 +1,4 @@
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
+import type { LogStore } from "../logs/store.js";
 import type { ViewerEvent } from "./events.js";
 
 const EVENT_TYPES: ReadonlySet<string> = new Set([
@@ -11,24 +10,21 @@ const EVENT_TYPES: ReadonlySet<string> = new Set([
   "act_result",
   "summary",
   "notice",
+  "memory",
   "run_finished",
 ]);
 
 export interface RunEventLog {
   events: ViewerEvent[];
-  // Lines that were not a known event: a partly written last line after a crash, or a file edited by hand.
+  // Stored rows that were not a known event: a damaged row, or one written by hand.
   skipped: number;
 }
 
-// Reads events.jsonl from a run folder, one event per line. Unknown or malformed lines are counted and skipped.
-export async function readRunEvents(runDir: string): Promise<RunEventLog> {
-  const text = await readFile(join(runDir, "events.jsonl"), "utf8");
+// Reads a run's events from the log database, in order. Rows that are not known events are counted and skipped.
+export function readRunEvents(store: LogStore, runId: string): RunEventLog {
   const events: ViewerEvent[] = [];
   let skipped = 0;
-  for (const line of text.split("\n")) {
-    if (line.trim() === "") {
-      continue;
-    }
+  for (const line of store.readEventLines(runId)) {
     const event = parseEventLine(line);
     if (event === null) {
       skipped += 1;

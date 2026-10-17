@@ -40,6 +40,21 @@ func decision(ctx: Dictionary) -> Dictionary:
 	}
 
 
+# The cards face up now and still in play (a matched pair leaves card_array).
+func offers(ctx: Dictionary) -> Array:
+	var event = _event(ctx)
+	if event == null:
+		return []
+	var in_play: Variant = event.get("card_array")
+	if typeof(in_play) != TYPE_ARRAY:
+		return []
+	var face_up: Array = []
+	for card in _slot_cards(ctx):
+		if is_instance_valid(card) and (in_play as Array).has(card) and not bool(card.get("card_shrouded")):
+			face_up.append(card)
+	return ctx["views"].card_offers(face_up)
+
+
 func perform(ctx: Dictionary, action_id: String) -> bool:
 	var event = _event(ctx)
 	if event == null:

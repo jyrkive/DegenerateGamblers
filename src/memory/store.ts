@@ -1,0 +1,255 @@
+import type { DatabaseSync } from "node:sqlite";
+import { openDatabase, withTransaction } from "../db/database.js";
+import { checkCondition } from "./conditions.js";
+import { MEMORY_MIGRATIONS } from "./schema.js";
+import type { Memory, MemoryCondition, MemoryOp, MemoryOpOutcome, RawCondition } from "./types.js";
+
+// Limits from architecture.md section 5.7. The text limit comes from config (memory.maxTextChars) and is passed to open.
+const MAX_PATH_LENGTH = 120;
+const MAX_PATH_DEPTH = 6;
+const MAX_TITLE_LENGTH = 100;
+const SEGMENT_PATTERN = /^[a-z0-9][a-z0-9_-]*$/;
+
+export interface MemoryStoreOptions {
+  maxTextChars: number;
+  // Timestamp source; tests pass a fixed clock.
+  now?: () => string;
+}
+
+// Who wrote a memory: the run and model that made the op. Both are null for a write made outside a run (the CLI).
+export interface MemoryAuthor {
+  runId: string | null;
+  model: string | null;
+}
+
+// The columns of a memory row, with the snake_case names aliased to the camelCase fields of MemoryRow.
+const MEMORY_COLUMNS = `path, title, text, conditions, created_at AS createdAt, updated_at AS updatedAt,
+  author_run_id AS authorRunId, author_model AS authorModel`;
+
+interface MemoryRow {
+  path: string;
+  title: string;
+  text: string;
+  conditions: string;
+  createdAt: string;
+  updatedAt: string;
+  authorRunId: string | null;
+  authorModel: string | null;
+}
+
+// The memory store (data/memory.sqlite). `apply` checks an op against the rules and reports the outcome; it never throws
+// for a rule failure, so a bad op only costs its own result line.
+export class MemoryStore {
+  private readonly db: DatabaseSync;
+  private readonly maxTextChars: number;
+  private readonly now: () => string;
+
+  private constructor(db: DatabaseSync, options: MemoryStoreOptions) {
+    this.db = db;
+    this.maxTextChars = options.maxTextChars;
+    this.now = options.now ?? ((): string => new Date().toISOString());
+  }
+
+  static open(path: string, options: MemoryStoreOptions): MemoryStore {
+    return new MemoryStore(openDatabase(path, MEMORY_MIGRATIONS), options);
+  }
+
+  close(): void {
+    this.db.close();
+  }
+
+  count(): number {
+    const row = this.db.prepare("SELECT COUNT(*) AS n FROM memories").get() as { n: number };
+    return row.n;
+  }
+
+  // Every memory, sorted by path. The path is the tree: a parent sorts before its children.
+  list(): Memory[] {
+    const rows = this.db.prepare(`SELECT ${MEMORY_COLUMNS} FROM memories ORDER BY path`).all() as unknown as MemoryRow[];
+    return rows.map(toMemory);
+  }
+
+  get(path: string): Memory | null {
+    const row = this.db.prepare(`SELECT ${MEMORY_COLUMNS} FROM memories WHERE path = ?`).get(path) as MemoryRow | undefined;
+    return row === undefined ? null : toMemory(row);
+  }
+
+  // Deletes every memory and returns how many went.
+  clear(): number {
+    return withTransaction(this.db, () => {
+      const result = this.db.prepare("DELETE FROM memories").run();
+      return Number(result.changes);
+    });
+  }
+
+  // Applies one checked op. The outcome says what happened; a rule failure comes back as { ok: false }.
+  apply(op: MemoryOp, author: MemoryAuthor): MemoryOpOutcome {
+    switch (op.op) {
+      case "save":
+        return this.save(op, author);
+      case "edit":
+        return this.edit(op, author);
+      case "delete":
+        return this.delete(op.path);
+      case "load":
+        return this.load(op.path);
+    }
+  }
+
+  private save(op: Extract<MemoryOp, { op: "save" }>, author: MemoryAuthor): MemoryOpOutcome {
+    const fail = (error: string): MemoryOpOutcome => ({ ok: false, op: "save", path: op.path, error });
+    const pathError = checkPath(op.path);
+    if (pathError !== null) {
+      return fail(pathError);
+    }
+    if (op.title.length === 0 || op.title.length > MAX_TITLE_LENGTH) {
+      return fail(`title must be 1 to ${String(MAX_TITLE_LENGTH)} characters; it is ${String(op.title.length)}`);
+    }
+    const textError = this.checkText(op.text);
+    if (textError !== null) {
+      return fail(textError);
+    }
+    const conditions = checkConditions(op.conditions);
+    if (!conditions.ok) {
+      return fail(conditions.error);
+    }
+    const parent = parentPath(op.path);
+    if (parent !== null && this.get(parent) === null) {
+      return fail(`parent "${parent}" does not exist; save it first`);
+    }
+    const timestamp = this.now();
+    const conditionsJson = JSON.stringify(conditions.conditions);
+    if (this.get(op.path) === null) {
+      this.db
+        .prepare(
+          `INSERT INTO memories (path, title, text, conditions, created_at, updated_at, author_run_id, author_model)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(op.path, op.title, op.text, conditionsJson, timestamp, timestamp, author.runId, author.model);
+    } else {
+      this.db
+        .prepare(
+          `UPDATE memories SET title = ?, text = ?, conditions = ?, updated_at = ?, author_run_id = ?, author_model = ?
+           WHERE path = ?`,
+        )
+        .run(op.title, op.text, conditionsJson, timestamp, author.runId, author.model, op.path);
+    }
+    return { ok: true, op: "save", path: op.path };
+  }
+
+  private edit(op: Extract<MemoryOp, { op: "edit" }>, author: MemoryAuthor): MemoryOpOutcome {
+    const fail = (error: string): MemoryOpOutcome => ({ ok: false, op: "edit", path: op.path, error });
+    const memory = this.get(op.path);
+    if (memory === null) {
+      return fail(`no memory at "${op.path}"`);
+    }
+    if (op.old.length === 0) {
+      return fail("old is empty");
+    }
+    const occurrences = memory.text.split(op.old).length - 1;
+    if (occurrences === 0) {
+      return fail("old not found in the text");
+    }
+    if (occurrences > 1) {
+      return fail(`old occurs ${String(occurrences)} times; give more context so it occurs once`);
+    }
+    // A replacer function keeps "$" in the new text literal.
+    const text = memory.text.replace(op.old, () => op.new);
+    const textError = this.checkText(text);
+    if (textError !== null) {
+      return fail(textError);
+    }
+    this.db
+      .prepare("UPDATE memories SET text = ?, updated_at = ?, author_run_id = ?, author_model = ? WHERE path = ?")
+      .run(text, this.now(), author.runId, author.model, op.path);
+    return { ok: true, op: "edit", path: op.path };
+  }
+
+  private delete(path: string): MemoryOpOutcome {
+    const fail = (error: string): MemoryOpOutcome => ({ ok: false, op: "delete", path, error });
+    if (this.get(path) === null) {
+      return fail(`no memory at "${path}"`);
+    }
+    const children = this.childrenOf(path);
+    if (children.length > 0) {
+      return fail(`"${path}" has child memories (${children.join(", ")}); delete them first`);
+    }
+    this.db.prepare("DELETE FROM memories WHERE path = ?").run(path);
+    return { ok: true, op: "delete", path };
+  }
+
+  private load(path: string): MemoryOpOutcome {
+    const memory = this.get(path);
+    if (memory === null) {
+      return { ok: false, op: "load", path, error: `no memory at "${path}"` };
+    }
+    return { ok: true, op: "load", path, title: memory.title, text: memory.text };
+  }
+
+  private childrenOf(path: string): string[] {
+    const prefix = `${path}/`;
+    const rows = this.db
+      .prepare("SELECT path FROM memories WHERE substr(path, 1, ?) = ? ORDER BY path")
+      .all(prefix.length, prefix) as { path: string }[];
+    return rows.map((row) => row.path);
+  }
+
+  private checkText(text: string): string | null {
+    if (text.length === 0) {
+      return "text is empty";
+    }
+    if (text.length > this.maxTextChars) {
+      return `text is ${String(text.length)} characters; the limit is ${String(this.maxTextChars)}`;
+    }
+    return null;
+  }
+}
+
+// The error for a memory path, or null when it is valid: 1 to 6 segments of [a-z0-9][a-z0-9_-]*, joined by "/", at most
+// 120 characters.
+export function checkPath(path: string): string | null {
+  if (path.length > MAX_PATH_LENGTH) {
+    return `path is ${String(path.length)} characters; the limit is ${String(MAX_PATH_LENGTH)}`;
+  }
+  const segments = path.split("/");
+  if (segments.length > MAX_PATH_DEPTH) {
+    return `path is ${String(segments.length)} segments deep; the limit is ${String(MAX_PATH_DEPTH)}`;
+  }
+  if (!segments.every((segment) => SEGMENT_PATTERN.test(segment))) {
+    return `bad path "${path}": segments are lowercase letters, digits, "_" or "-", starting with a letter or digit`;
+  }
+  return null;
+}
+
+// The parent of a path (its prefix before the last "/"), or null for a top-level path.
+export function parentPath(path: string): string | null {
+  const index = path.lastIndexOf("/");
+  return index === -1 ? null : path.slice(0, index);
+}
+
+type ConditionsCheck = { ok: true; conditions: MemoryCondition[] } | { ok: false; error: string };
+
+function checkConditions(raw: readonly RawCondition[]): ConditionsCheck {
+  const conditions: MemoryCondition[] = [];
+  for (const [index, condition] of raw.entries()) {
+    const checked = checkCondition(condition.kind, condition.id);
+    if (!checked.ok) {
+      return { ok: false, error: `condition ${String(index + 1)}: ${checked.error}` };
+    }
+    conditions.push(checked.condition);
+  }
+  return { ok: true, conditions };
+}
+
+function toMemory(row: MemoryRow): Memory {
+  return {
+    path: row.path,
+    title: row.title,
+    text: row.text,
+    conditions: JSON.parse(row.conditions) as MemoryCondition[],
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+    authorRunId: row.authorRunId,
+    authorModel: row.authorModel,
+  };
+}

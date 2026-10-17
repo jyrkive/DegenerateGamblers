@@ -85,12 +85,22 @@ export const shownCardsSchema = z.object({
 });
 export type ShownCards = z.infer<typeof shownCardsSchema>;
 
+// What an action on this screen would add to the run or enter (architecture.md section 3.1, Offers). Ids are the
+// ones the observation shows elsewhere: card ids, relic ids for chips, charm ids, room ids for foes, floor keys.
+export const offerSchema = z.object({
+  kind: z.enum(["card", "chip", "charm", "floor", "foe"]),
+  id: z.string(),
+  name: z.string(),
+});
+export type Offer = z.infer<typeof offerSchema>;
+
 export const decisionSchema = z.object({
   phase: phaseSchema,
   prompt: z.string(),
   actions: z.array(legalActionSchema),
   options: z.array(optionViewSchema).optional(),
   shownCards: z.array(shownCardsSchema).optional(),
+  offers: z.array(offerSchema).optional(),
 });
 export type Decision = z.infer<typeof decisionSchema>;
 
@@ -146,6 +156,8 @@ export const sideStateSchema = z.object({
   drawCount: z.number(),
   nextDraw: cardViewSchema.nullable(),
   luckyCharms: z.array(sideLuckyCharmViewSchema),
+  // The side's live relic controller list (player only; the opponent's is never initialised, so it is empty).
+  relics: z.array(relicViewSchema),
   lastTurnResult: z.string(),
 });
 export type SideState = z.infer<typeof sideStateSchema>;
