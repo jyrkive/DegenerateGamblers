@@ -95,7 +95,10 @@ describe("applyEvent", () => {
     const entries = [
       { kind: "dialogue" as const, text: "You drew a 5." },
       { kind: "game" as const, event: "card" as const, text: "You: Ace of Spades draw pile -> play pile" },
+      { kind: "game" as const, event: "damage" as const, text: "Queen of the Stone Age (yours) dealt 8 damage to the foe" },
       { kind: "game" as const, event: "hp" as const, text: "Foe HP 45 -> 37 (-8)" },
+      { kind: "game" as const, event: "charm" as const, text: "Your charm Lucky Coin activated" },
+      { kind: "game" as const, event: "lock" as const, text: "You: Queen of Chess locked" },
     ];
     const state = run(emptyFeed(), [
       started(),

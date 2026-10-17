@@ -279,7 +279,7 @@ func _handle_request(request: Dictionary) -> Dictionary:
 			return await _wait(id, params)
 		"act":
 			return await _act(id, params)
-		"dev_goto_room", "dev_set_chips", "dev_list_rooms", "dev_charm_texts", "dev_add_card":
+		"dev_goto_room", "dev_set_chips", "dev_list_rooms", "dev_charm_texts", "dev_add_card", "dev_script_error":
 			return await _dev(id, str(request["method"]), params)
 		_:
 			return _error(id, "unknown_method", "unknown method: " + str(request["method"]))
@@ -343,7 +343,8 @@ func _act(id: int, params: Dictionary) -> Dictionary:
 	var ended_node: Variant = before["event_node"]
 	if is_instance_valid(ended_node) and handler.has_method("ends_event") and handler.ends_event(str(action_id)):
 		_ended_events[ended_node.get_instance_id()] = true
-	var start_signature := _settled_signature
+	var start_signature := str(before["signature"])
+	_discard_settled()
 	var start_seq := _seq
 	if not await _await_change(start_signature):
 		var after := _compute_frame()
@@ -388,6 +389,8 @@ func _dev(id: int, method: String, params: Dictionary) -> Dictionary:
 			return await _dev_goto_room(id, params)
 		"dev_add_card":
 			return await _dev_add_card(id, params)
+		"dev_script_error":
+			return await _dev_script_error(id, params)
 		_:
 			return await _dev_set_chips(id, params)
 
@@ -440,10 +443,11 @@ func _dev_goto_room(id: int, params: Dictionary) -> Dictionary:
 	var choice_ui: Variant = before["ctx"]["macro"].get_node_or_null("RoomChoiceUI")
 	if not is_instance_valid(choice_ui):
 		return _error(id, "illegal_action", "room choice screen is not available", _observation(before))
-	var start_signature := _settled_signature
+	var start_signature := str(before["signature"])
 	var start_seq := _seq
 	choice_ui.clear_room_choice_nodes()
 	choice_ui.next_room_chosen.emit(str(room_id), true)
+	_discard_settled()
 	if not await _await_change(start_signature):
 		return _error(id, "action_rejected", "room pick had no effect: " + str(room_id))
 	return await _settle_after_action(id, start_seq, timeout_ms)
@@ -463,7 +467,21 @@ func _dev_set_chips(id: int, params: Dictionary) -> Dictionary:
 	if macro == null:
 		return _error(id, "illegal_action", "no run in progress", _observation(before))
 	macro._set_player_chips_with_feedback(int(raw))
+	_discard_settled()
 	return await _wait(id, params)
+
+
+# Testing only: raises one runtime script error inside a helper (an index past the end of an empty array). Godot logs
+# it as SCRIPT ERROR, the helper returns null, and the bridge answers as usual.
+func _dev_script_error(id: int, params: Dictionary) -> Dictionary:
+	push_error("Harness: dev_script_error push_error probe")
+	var fired: Variant = _index_past_end([])
+	print("Harness: dev_script_error helper returned %s" % str(fired))
+	return await _wait(id, params)
+
+
+func _index_past_end(empty: Array) -> Variant:
+	return empty[3]
 
 
 # Adds a card to the run deck through the game's own logical add, as the event card printer does. The card is built
@@ -487,6 +505,7 @@ func _dev_add_card(id: int, params: Dictionary) -> Dictionary:
 	card.set_card_id(card_id)
 	macro.logically_add_card_to_deck(card)
 	card.queue_free()
+	_discard_settled()
 	return await _wait(id, params)
 
 
@@ -1045,6 +1064,17 @@ func _update_settle(frame: Dictionary) -> void:
 # change between process frames, so its phase must never be paired with the decision of an earlier frame.
 func _is_settled(frame: Dictionary) -> bool:
 	return _settled and str(frame["signature"]) == _settled_signature
+
+
+# Every performed action discards the settled decision and its signature, so the result only carries a settle reached
+# after the action. The empty signature never matches a real frame, so the pre-action decision cannot count as settled.
+# A decision the action did not change settles again on its old signature after SETTLE_FRAMES frames.
+func _discard_settled() -> void:
+	_settled = false
+	_settled_signature = ""
+	_settled_decision = null
+	_candidate_signature = ""
+	_candidate_count = 0
 
 
 func _observation(frame: Dictionary) -> Dictionary:

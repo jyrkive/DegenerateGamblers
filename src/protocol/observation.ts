@@ -46,9 +46,11 @@ export const roomViewSchema = z.object({
 });
 export type RoomView = z.infer<typeof roomViewSchema>;
 
+// Layoffs options carry the cards that option burns, shown beside the option text.
 export const textOptionViewSchema = z.object({
   name: z.string(),
   text: z.string(),
+  cards: z.array(cardViewSchema).optional(),
 });
 export type TextOptionView = z.infer<typeof textOptionViewSchema>;
 
@@ -76,11 +78,19 @@ export const optionViewSchema = z.union([
 ]);
 export type OptionView = z.infer<typeof optionViewSchema>;
 
+// A block of cards shown above the options, with its own label (e.g. "Cards at risk").
+export const shownCardsSchema = z.object({
+  label: z.string(),
+  cards: z.array(cardViewSchema),
+});
+export type ShownCards = z.infer<typeof shownCardsSchema>;
+
 export const decisionSchema = z.object({
   phase: phaseSchema,
   prompt: z.string(),
   actions: z.array(legalActionSchema),
   options: z.array(optionViewSchema).optional(),
+  shownCards: z.array(shownCardsSchema).optional(),
 });
 export type Decision = z.infer<typeof decisionSchema>;
 
@@ -97,6 +107,8 @@ export const luckyCharmViewSchema = z.object({
   name: z.string(),
   x: z.number().nullable(),
   text: z.string(),
+  // The live value the text does not show, e.g. "Currently +8 extra damage". Absent when the charm has none.
+  state: z.string().optional(),
 });
 export type LuckyCharmView = z.infer<typeof luckyCharmViewSchema>;
 
@@ -180,9 +192,10 @@ export const realtimeViewSchema = z.object({
 });
 export type RealtimeView = z.infer<typeof realtimeViewSchema>;
 
-// What a game entry is about: a card move, a stand, a bust, a round result, a value change, or an effect the game blocked.
+// What a game entry is about: a card move, a stand, a bust, a round result, a value change, damage from a sword or a charm
+// activation, a lock change, or an effect the game blocked.
 export const gameLogEventSchema = z.enum([
-  "card", "stand", "bust", "round", "hp", "shield", "chips", "advantage", "score", "deck", "effect_blocked",
+  "card", "stand", "bust", "round", "hp", "shield", "chips", "advantage", "score", "deck", "damage", "charm", "lock", "effect_blocked",
 ]);
 export type GameLogEvent = z.infer<typeof gameLogEventSchema>;
 

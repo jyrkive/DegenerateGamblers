@@ -176,6 +176,16 @@ export class BridgeClient {
     return this.request("dev_list_rooms", devListRoomsResultSchema, {}, this.requestTimeoutMs);
   }
 
+  // Testing only: makes the game log one runtime script error. The bridge answers as usual.
+  devScriptError(timeoutMs?: number): Promise<Observation> {
+    return this.request(
+      "dev_script_error",
+      waitResultSchema,
+      {},
+      (timeoutMs ?? DEFAULT_BRIDGE_TIMEOUT_MS) + CLIENT_TIMEOUT_MARGIN_MS,
+    );
+  }
+
   devCharmTexts(): Promise<DevCharmTextsResult> {
     return this.request("dev_charm_texts", devCharmTextsResultSchema, {}, this.requestTimeoutMs);
   }

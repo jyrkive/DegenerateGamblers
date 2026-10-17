@@ -24,6 +24,7 @@ const CARD_CLICKED_SIGNAL := "card_clicked"
 const CLICKABLE_RELIC_IDS := ["001", "002"]
 
 var _views: Variant
+var _hidden_cards_logged := false
 
 
 func setup(views: Variant) -> void:
@@ -147,13 +148,31 @@ func deck_display_position(macro: Node) -> Variant:
 
 
 func deck_idle(macro: Node) -> bool:
-	var deck_tween: Tween = macro.get("deck_display_movement_tween")
-	if deck_tween != null and deck_tween.is_running():
+	# The tween can be freed when its movement ends; a method call on a freed object crashes the release build, so validate first.
+	var deck_tween: Variant = macro.get("deck_display_movement_tween")
+	if is_instance_valid(deck_tween) and deck_tween is Tween and (deck_tween as Tween).is_running():
 		return false
+	var hidden: Array = []
 	for child in macro.get_children():
 		if child is Card:
-			return false
+			# A hidden or freed card under the macro is not on screen, so it cannot be mid-animation.
+			if child.visible and not child.is_queued_for_deletion():
+				return false
+			hidden.append(child)
+	if not hidden.is_empty():
+		_log_hidden_cards(hidden)
 	return true
+
+
+# Dev runs only, once per session: shows which hidden Card children deck_idle ignored, with their card ids.
+func _log_hidden_cards(hidden: Array) -> void:
+	if _hidden_cards_logged or not ("--harness-dev" in OS.get_cmdline_user_args()):
+		return
+	_hidden_cards_logged = true
+	var ids := PackedStringArray()
+	for card in hidden:
+		ids.append(str(card.get("card_id")))
+	print("Harness: deck_idle ignored %d hidden Card child(ren) under the macro: %s" % [hidden.size(), ", ".join(ids)])
 
 
 func build_encounter_state(macro: Node, game_controller: Node) -> Variant:
@@ -309,12 +328,17 @@ func _charm_dict_view(charm: Dictionary, missing_hp: int, deck_ids: Array) -> Di
 	var charm_id := int(charm.get(DataAccess.ID, -1))
 	var entry: Dictionary = LuckyCharmList.LUCKY_CHARM_DICTIONARY.get(charm_id, {})
 	var x_value: Variant = charm.get(DataAccess.X_VAL, null)
-	return {
+	var view := {
 		"id": charm_id,
 		"name": tr(str(entry.get(DataAccess.NAME, str(charm_id)))),
 		"x": null if x_value == null else int(x_value),
 		"text": _views.charm_description(charm_id, x_value, missing_hp, _views.card_id_at(deck_ids, x_value)),
 	}
+	# A run-state charm has no charm node, so Dark Medal and Spilled Milk get no state line here.
+	var state: String = _views.charm_state(charm_id, null, missing_hp)
+	if state != "":
+		view["state"] = state
+	return view
 
 
 func _room_view(current_room: Variant) -> Variant:

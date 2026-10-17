@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { BridgeClient, BridgeConnectionError, type BridgeClient as BridgeClientType } from "../bridge-client/index.js";
 import type { HelloResult } from "../protocol/index.js";
 import { BRIDGE_SCRIPT_PATH, resolveLaunchConfig, type LaunchConfig, type LaunchOptions } from "./config.js";
+import { watchGameExit, type GameExit } from "./game-exit.js";
 import { buildGameArgs } from "./game-args.js";
 import { prepareLaunchDir } from "./launch-dir.js";
 import { renderOverrideCfg } from "./override-cfg.js";
@@ -14,12 +15,15 @@ import { findScriptErrors, scriptErrorMessage } from "./script-errors.js";
 
 const CONNECT_RETRY_INTERVAL_MS = 500;
 const KILL_TIMEOUT_MS = 10_000;
+const EXIT_GRACE_MS = 500;
 
 export interface GameLaunch {
   client: BridgeClientType;
   child: ChildProcess;
   hello: HelloResult;
   logPath: string;
+  // How the game process ended, or undefined while it runs.
+  exitStatus: () => GameExit | undefined;
   dispose: () => Promise<void>;
 }
 
@@ -37,8 +41,10 @@ export async function launchGame(options: LaunchOptions = {}): Promise<GameLaunc
   const port = await findFreePort();
   const logPath = createLogPath(config);
   const child = spawnGame(config, port, logPath);
+  const exitWatch = watchGameExit(child);
   const client = await connectOrKill(child, port, config, logPath);
   const abandon = async (): Promise<void> => {
+    exitWatch.markDispose();
     await client.close();
     await killProcessTree(child);
   };
@@ -62,13 +68,19 @@ export async function launchGame(options: LaunchOptions = {}): Promise<GameLaunc
   let disposing: Promise<void> | undefined;
   const dispose = (): Promise<void> => {
     disposing ??= (async (): Promise<void> => {
+      // A game that is dying shows its exit a moment after the bridge socket drops. The grace keeps that exit from
+      // being counted as the launcher's own kill.
+      if (exitWatch.status() === undefined) {
+        await sleep(EXIT_GRACE_MS);
+      }
+      exitWatch.markDispose();
       await client.close();
       await killProcessTree(child);
     })();
     return disposing;
   };
 
-  return { client, child, hello, logPath, dispose };
+  return { client, child, hello, logPath, exitStatus: exitWatch.status, dispose };
 }
 
 async function clearFreshProfile(profile: string): Promise<void> {

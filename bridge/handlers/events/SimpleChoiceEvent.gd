@@ -33,6 +33,28 @@ const TARGET_ARRAYS := {
 	"EVENT_COUNTERFEITER_INCREASE_DECREASE_CHOICE_TWO_NAME": "standard_card_ids_that_can_be_decreased",
 }
 
+# Layoffs shows, beside each option, the set that option burns (EventLayoffs.gd:137-161): Keep Left burns the right
+# set, Keep Right burns the left set and Mass Layoffs burns both. The option text is unchanged.
+const LAYOFFS_EVENT := "EventLayoffs"
+const LAYOFFS_DEAL_SIZE := 6
+const LAYOFFS_OPTION_SETS := {
+	"EVENT_LAYOFFS_CHOICE_ONE_NAME": ["right_set"],
+	"EVENT_LAYOFFS_CHOICE_TWO_NAME": ["left_set"],
+	"EVENT_LAYOFFS_CHOICE_THREE_NAME": ["left_set", "right_set"],
+}
+
+# Hosts that show one block of cards above the options. The array lives on the hosted event.
+const SHOWN_CARD_HOSTS := {
+	"EventTrolleyProblem": {"array": "cards_to_lose", "label": "Cards at risk"},
+	"EventTaxes": {"array": "cursed_cards", "label": "Cards on offer (one is taken at random)"},
+	"EventCounterfeiterCursed": {"array": "cursed_cards", "label": "Cards on offer (one is taken at random)"},
+}
+
+# The event and the option cards of the last choice. While the same cards are still in play the node has not moved on,
+# even if the game reads PLAYING again: a Layoffs burn changes the deck size, so the fingerprint alone would re-offer it.
+var _chosen_event_id := 0
+var _chosen_key := ""
+
 
 func matches(ctx: Dictionary) -> bool:
 	var event = _event(ctx)
@@ -43,8 +65,21 @@ func phase(_ctx: Dictionary) -> String:
 	return "event"
 
 
-func is_ready(_ctx: Dictionary) -> bool:
-	return InteractionState.current_state == InteractionState.States.PLAYING
+func is_ready(ctx: Dictionary) -> bool:
+	if InteractionState.current_state != InteractionState.States.PLAYING:
+		return false
+	var event = _event(ctx)
+	var hosted = _hosted(event)
+	if event == null or not is_instance_valid(hosted):
+		return true
+	if _is_chosen(ctx, event, hosted):
+		return false
+	var views = ctx["views"]
+	if _event_name(hosted) == LAYOFFS_EVENT:
+		return _layoffs_ready(ctx, hosted, views)
+	if SHOWN_CARD_HOSTS.has(_event_name(hosted)):
+		return _shown_ready(hosted, views)
+	return true
 
 
 func decision(ctx: Dictionary) -> Dictionary:
@@ -59,12 +94,21 @@ func decision(ctx: Dictionary) -> Dictionary:
 		if not is_instance_valid(card) or bool(card.card_locked):
 			continue
 		var option_name: String = card.get_card_name()
-		options.append({"name": option_name, "text": views.plain_text(views.card_description(card))})
+		var option: Dictionary = {"name": option_name, "text": views.plain_text(views.card_description(card))}
+		# The option sets are keyed by the card's translation key (card_name), not by the displayed name.
+		var option_key := str(card.card_name)
+		if _event_name(hosted) == LAYOFFS_EVENT and LAYOFFS_OPTION_SETS.has(option_key):
+			option["cards"] = _option_cards(hosted, option_key, views)
+		options.append(option)
 		if _is_legal(ctx, hosted, card):
 			actions.append({"id": EVENT_PREFIX + str(index + 1), "label": option_name})
 	if _leave_method(views, hosted) != "":
 		actions.append({"id": LEAVE_ACTION, "label": "Leave"})
-	return {"prompt": "Choose one.", "actions": actions, "options": options}
+	var result: Dictionary = {"prompt": "Choose one.", "actions": actions, "options": options}
+	var shown := _shown_cards(hosted, views)
+	if not shown.is_empty():
+		result["shownCards"] = shown
+	return result
 
 
 func perform(ctx: Dictionary, action_id: String) -> bool:
@@ -87,6 +131,8 @@ func perform(ctx: Dictionary, action_id: String) -> bool:
 	var card = cards[position]
 	if not is_instance_valid(card) or not _is_legal(ctx, hosted, card):
 		return false
+	_chosen_event_id = event.get_instance_id()
+	_chosen_key = _choice_key(ctx, event, hosted)
 	card.card_clicked.emit()
 	return true
 
@@ -97,13 +143,21 @@ func fingerprint(ctx: Dictionary) -> String:
 	var macro = ctx["macro"]
 	if event == null or macro == null:
 		return ""
-	return "%s:chips=%d,cards=%d,deck=%d,ist=%d" % [
+	var base := "%s:chips=%d,cards=%d,deck=%d,ist=%d" % [
 		_event_name(_hosted(event)),
 		int(macro.get_player_chips()),
 		(event.get(CARD_ARRAY) as Array).size(),
 		(macro.player_deck as Array).size(),
 		int(InteractionState.current_state),
 	]
+	var hosted = _hosted(event)
+	var sizes := _set_sizes(hosted)
+	if sizes != "":
+		base += "," + sizes
+	# A choice that was just made changes the fingerprint at once, so the act result does not reuse the settled decision.
+	if _is_chosen(ctx, event, hosted):
+		base += ",chosen"
+	return base
 
 
 func realtime(_ctx: Dictionary) -> Variant:
@@ -170,6 +224,89 @@ func _has_target(macro, target_ids) -> bool:
 		if (target_ids as Array).has(card_id):
 			return true
 	return false
+
+
+# Layoffs: the deal is min(6, non-tarot non-foil deck cards) and every dealt card must be still.
+func _layoffs_ready(ctx: Dictionary, hosted, views) -> bool:
+	var left: Array = hosted.get("left_set")
+	var right: Array = hosted.get("right_set")
+	if left.size() + right.size() != _layoffs_deal_size(ctx["macro"]):
+		return false
+	return _all_still(left, views) and _all_still(right, views)
+
+
+func _layoffs_deal_size(macro) -> int:
+	var deck: Array = macro.player_deck
+	var foil: Array = macro.player_foil_cards
+	var eligible := 0
+	for index in deck.size():
+		if CardGroups.TAROT.has(deck[index]):
+			continue
+		if index < foil.size() and bool(foil[index]):
+			continue
+		eligible += 1
+	return mini(LAYOFFS_DEAL_SIZE, eligible)
+
+
+func _shown_ready(hosted, views) -> bool:
+	var cards: Array = hosted.get(SHOWN_CARD_HOSTS[_event_name(hosted)]["array"])
+	return not cards.is_empty() and _all_still(cards, views)
+
+
+func _all_still(cards: Array, views) -> bool:
+	for card in cards:
+		if not is_instance_valid(card) or views.is_card_moving(card):
+			return false
+	return true
+
+
+func _option_cards(hosted, option_name: String, views) -> Array:
+	var cards: Array = []
+	for set_name in LAYOFFS_OPTION_SETS[option_name]:
+		cards.append_array(_visible_views(hosted.get(set_name), views))
+	return cards
+
+
+func _shown_cards(hosted, views) -> Array:
+	if not is_instance_valid(hosted) or not SHOWN_CARD_HOSTS.has(_event_name(hosted)):
+		return []
+	var spec: Dictionary = SHOWN_CARD_HOSTS[_event_name(hosted)]
+	var cards := _visible_views(hosted.get(spec["array"]), views)
+	if cards.is_empty():
+		return []
+	return [{"label": spec["label"], "cards": cards}]
+
+
+func _visible_views(cards, views) -> Array:
+	var result: Array = []
+	if not cards is Array:
+		return result
+	for card in cards:
+		if is_instance_valid(card) and not (card is Node and (card as Node).is_queued_for_deletion()):
+			result.append(views.card_view(card, true))
+	return result
+
+
+func _set_sizes(hosted) -> String:
+	if not is_instance_valid(hosted):
+		return ""
+	if _event_name(hosted) == LAYOFFS_EVENT:
+		return "left=%d,right=%d" % [(hosted.get("left_set") as Array).size(), (hosted.get("right_set") as Array).size()]
+	if SHOWN_CARD_HOSTS.has(_event_name(hosted)):
+		return "shown=%d" % (hosted.get(SHOWN_CARD_HOSTS[_event_name(hosted)]["array"]) as Array).size()
+	return ""
+
+
+func _is_chosen(ctx: Dictionary, event, hosted) -> bool:
+	return event.get_instance_id() == _chosen_event_id and _choice_key(ctx, event, hosted) == _chosen_key
+
+
+func _choice_key(ctx: Dictionary, event, hosted) -> String:
+	var ids := ""
+	for card in event.get(CARD_ARRAY) as Array:
+		if is_instance_valid(card):
+			ids += str(card.get_instance_id()) + ","
+	return "%s:chips=%d,cards=%s" % [_event_name(hosted), int(ctx["macro"].get_player_chips()), ids]
 
 
 func _leave_method(views, hosted) -> String:

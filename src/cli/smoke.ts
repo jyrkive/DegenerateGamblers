@@ -1,7 +1,7 @@
 import { appendFile, mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { BridgeError, type BridgeClient } from "../bridge-client/index.js";
-import { DEFAULT_LAUNCH_CONFIG, launchGame, type GameLaunch } from "../launcher/index.js";
+import { DEFAULT_LAUNCH_CONFIG, describeGameExit, launchGame, type GameLaunch } from "../launcher/index.js";
 import { observationSchema, type ActResult, type Observation } from "../protocol/index.js";
 import {
   DEFAULT_EVENT_TEST_ANIMATION_SPEED,
@@ -154,10 +154,12 @@ async function withRun(
     timeScale: options.timeScale,
     dev,
   });
+  let started: SmokeRun | undefined;
   try {
     console.log(`game process ${String(game.child.pid)} started, log: ${game.logPath}`);
     await game.client.configure({ timeScale: options.timeScale, animationSpeed: options.animationSpeed });
     const run = new SmokeRun(game.client, options, recordPath, seed === undefined ? undefined : mulberry32(seed));
+    started = run;
     await run.record({ kind: "hello", hello: game.hello });
     const outcome = await play(run).catch((error: unknown): StopResult => {
       const message = describeError(error);
@@ -168,6 +170,10 @@ async function withRun(
     return outcome.exitCode;
   } finally {
     await game.dispose();
+    // The exit is read after dispose, so a game that already died on its own shows as such in the record.
+    const exit = game.exitStatus();
+    console.log(`game exit: ${describeGameExit(exit)}`);
+    await started?.record({ kind: "game_exit", exit: exit ?? null });
     console.log("game closed");
   }
 }

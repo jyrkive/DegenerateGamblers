@@ -224,6 +224,25 @@ describe("protocol schemas", () => {
     expect(parsed.success).toBe(true);
   });
 
+  it("accepts the cards an option burns and the cards shown above the options", () => {
+    const parsed = decisionSchema.safeParse({
+      phase: "event",
+      prompt: "Choose one.",
+      actions: [{ id: "event:1", label: "Keep Left" }],
+      options: [{ name: "Keep Left", text: "Burns the right set.", cards: [card] }],
+      shownCards: [{ label: "Cards at risk", cards: [card, card] }],
+    });
+    expect(parsed.success).toBe(true);
+    expect(decisionSchema.safeParse({ phase: "event", prompt: "p", actions: [], options: [{ name: "Keep Left", text: "t", cards: [] }] }).success).toBe(true);
+  });
+
+  it("rejects option cards and shown cards that are not card views", () => {
+    const base = { phase: "event", prompt: "p", actions: [] };
+    expect(decisionSchema.safeParse({ ...base, options: [{ name: "Keep Left", text: "t", cards: [{ name: "x" }] }] }).success).toBe(false);
+    expect(decisionSchema.safeParse({ ...base, shownCards: [{ label: "Cards at risk", cards: [{ hidden: true }] }] }).success).toBe(false);
+    expect(decisionSchema.safeParse({ ...base, shownCards: [{ cards: [card] }] }).success).toBe(false);
+  });
+
   it("allows a null score and null draw pile on a moon-shrouded side", () => {
     expect(sideStateSchema.safeParse(side).success).toBe(true);
     expect(sideStateSchema.safeParse({ ...side, score: 14 }).success).toBe(true);
@@ -273,6 +292,26 @@ describe("protocol schemas", () => {
     expect(runStateSchema.safeParse({ ...run, relics: [{ id: "002", name: "Chipotle Pepper", text: "" }] }).success).toBe(false);
   });
 
+  it("accepts an optional state line on a lucky charm, and rejects a state that is not a string", () => {
+    const run = {
+      seed: "1",
+      floor: "Floor 1",
+      encounterCount: 0,
+      hp: 10,
+      maxHp: 10,
+      chips: 0,
+      deck: [card],
+      relics: [],
+      luckyCharms: [{ id: 57, name: "Walking Under Ladder", x: null, text: "", state: "Currently +1 extra damage" }],
+      room: null,
+    };
+    expect(runStateSchema.safeParse(run).success).toBe(true);
+    const withoutState = { ...run, luckyCharms: [{ id: 57, name: "Walking Under Ladder", x: null, text: "" }] };
+    expect(runStateSchema.safeParse(withoutState).success).toBe(true);
+    const badState = { ...run, luckyCharms: [{ id: 57, name: "Walking Under Ladder", x: null, text: "", state: 3 }] };
+    expect(runStateSchema.safeParse(badState).success).toBe(false);
+  });
+
   it("accepts hidden reward options in a reward decision", () => {
     const parsed = decisionSchema.safeParse({
       phase: "reward",
@@ -284,13 +323,13 @@ describe("protocol schemas", () => {
   });
 
   it("accepts a game log entry with one of the game events", () => {
-    for (const event of ["card", "stand", "bust", "round", "hp", "shield", "chips", "advantage", "score", "deck", "effect_blocked"]) {
+    for (const event of ["card", "stand", "bust", "round", "hp", "shield", "chips", "advantage", "score", "deck", "damage", "charm", "lock", "effect_blocked"]) {
       expect(logEntrySchema.safeParse({ kind: "game", event, text: "text" }).success).toBe(true);
     }
   });
 
   it("rejects a game log entry with an unknown event or no text", () => {
-    expect(logEntrySchema.safeParse({ kind: "game", event: "damage", text: "text" }).success).toBe(false);
+    expect(logEntrySchema.safeParse({ kind: "game", event: "burn", text: "text" }).success).toBe(false);
     expect(logEntrySchema.safeParse({ kind: "game", event: "hp" }).success).toBe(false);
   });
 });

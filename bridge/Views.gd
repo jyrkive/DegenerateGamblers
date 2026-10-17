@@ -41,9 +41,16 @@ func card_view_from_id(card_id: String, foil: bool, x_value: Variant) -> Diction
 		"value": null if value == null else int(value),
 		"x": null if x_value == null else int(x_value),
 		"foil": foil,
-		"text": "",
+		"text": _dictionary_text(entry),
 		"flags": [],
 	}
+
+
+# The text the game writes on the card a card id names, from its dictionary entry, translated as card_view_from_data does.
+func _dictionary_text(entry: Dictionary) -> String:
+	var raw_format: Variant = entry.get("description_format", {})
+	var format_values: Dictionary = raw_format if typeof(raw_format) == TYPE_DICTIONARY else {}
+	return plain_text(CardList.get_keyworded_description(_translate(str(entry.get("description", "")), format_values)))
 
 
 # A card view from a card data dictionary (Utilities.get_card_data_dictionary_from_card) without
@@ -149,13 +156,17 @@ func charm_view(charm, owner: Object = null) -> Dictionary:
 	if is_instance_valid(owner):
 		missing_hp = int(owner.get("max_hitpoints")) - int(owner.get("hitpoints"))
 		card_id = card_id_at(owner.get("deck_storage"), x_value)
-	return {
+	var view := {
 		"id": int(charm.id),
 		"name": charm_name,
 		"x": null if x_value == null else int(x_value),
 		"text": charm_description(int(charm.id), x_value, missing_hp, card_id),
 		"clickable": charm_is_clickable(charm),
 	}
+	var state := charm_state(int(charm.id), charm.get("effect_resource"), missing_hp)
+	if state != "":
+		view["state"] = state
+	return view
 
 
 # The text the game shows for a lucky charm: the dictionary description with its format values filled in, as
@@ -173,8 +184,7 @@ func charm_description(charm_id: int, x_value: Variant, missing_hp: int, card_id
 		format_values["x_value"] = str(int(x_value))
 	var x_number: int = -1 if x_value == null else int(x_value)
 	if charm_id == LuckyCharmList.Charm.WALKING_UNDER_LADDER:
-		var damage_for_missing: int = int(float(missing_hp) / (float(LuckyCharmParameters.WALKING_UNDER_LADDER_MISSING_HEALTH_DECREMENT) * 1.0))
-		format_values["total_extra_damage"] = LuckyCharmParameters.WALKING_UNDER_LADDER_STARTING_DAMAGE_INCREASE + damage_for_missing
+		format_values["total_extra_damage"] = walking_under_ladder_extra(missing_hp)
 	elif charm_id == LuckyCharmList.Charm.WHITE_ELEPHANT:
 		var chosen_card: String = tr("CHOSEN_CARD")
 		if x_number > 0 and not card_id.is_empty():
@@ -182,6 +192,38 @@ func charm_description(charm_id: int, x_value: Variant, missing_hp: int, card_id
 		format_values["card_name"] = chosen_card
 	var text: String = description.format(format_values)
 	return plain_text(CardList.get_keyworded_description(text, false, {}))
+
+
+# The live value a charm's text does not show, as the state line the bridge reports, or "" when there is none.
+# Dark Medal and Spilled Milk keep their counter on the encounter's charm node (effect_resource). A run-state charm
+# has no node, so it gets no line for them. Utilities.get_damage_with_adders is not called, because it plays animations.
+func charm_state(charm_id: int, effect_resource: Variant, missing_hp: int) -> String:
+	if charm_id == LuckyCharmList.Charm.DARK_MEDAL:
+		var dark_extra: Variant = _extra_damage_of(effect_resource)
+		return "" if dark_extra == null else "Currently +%d extra damage" % int(dark_extra)
+	if charm_id == LuckyCharmList.Charm.SPILLED_MILK:
+		var milk_extra: Variant = _extra_damage_of(effect_resource)
+		return "" if milk_extra == null or int(milk_extra) <= 0 else "Currently +%d extra damage" % int(milk_extra)
+	if charm_id == LuckyCharmList.Charm.WALKING_UNDER_LADDER:
+		return "Currently +%d extra damage" % walking_under_ladder_extra(missing_hp)
+	if charm_id == LuckyCharmList.Charm.ALLIGATOR_TEETH:
+		return "+%d damage while the foe has shield" % LuckyCharmParameters.ALLIGATOR_TEETH_DAMAGE_INCREMENT
+	return ""
+
+
+func _extra_damage_of(effect_resource: Variant) -> Variant:
+	if typeof(effect_resource) != TYPE_OBJECT or not is_instance_valid(effect_resource):
+		return null
+	return effect_resource.get("extra_damage")
+
+
+# Walking Under Ladder's extra damage as Utilities.get_damage_with_adders counts it: one for the starting increase, plus
+# one for each step of missing HP beyond the first (the game adds a step while max - 21 * (steps + 1) is above HP).
+func walking_under_ladder_extra(missing_hp: int) -> int:
+	var steps := 0
+	while LuckyCharmParameters.WALKING_UNDER_LADDER_MISSING_HEALTH_DECREMENT * (steps + 1) < missing_hp:
+		steps += 1
+	return LuckyCharmParameters.WALKING_UNDER_LADDER_STARTING_DAMAGE_INCREASE + steps
 
 
 # The id of the card at index x of a deck (card nodes, or ids as the run state holds them). Index 0 and anything out of
@@ -279,7 +321,7 @@ func is_usable_button(button: Variant) -> bool:
 func is_card_moving(card: Variant) -> bool:
 	var movement: Variant = _prop(card, "movement_handler", null)
 	var tween: Variant = _prop(movement, "position_tween", null)
-	return tween is Tween and (tween as Tween).is_running()
+	return is_instance_valid(tween) and tween is Tween and (tween as Tween).is_running()
 
 
 func valid_object(obj: Object, prop_name: String) -> Object:

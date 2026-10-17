@@ -23,6 +23,23 @@ const PILE_DRAW := "draw pile"
 const PILE_PLAY := "play pile"
 const PILE_DISCARD := "discard pile"
 const ROUND_PARTS := [["spades", "spades"], ["diamonds", "diamonds"], ["hearts", "hearts"], ["everything", "everything"], ["additional_damage", "additional"]]
+const ID_CARD_NODE := "IDCard"
+const SWORD_NODE := "FlyingDamageSword"
+const SWORD_LABEL_NODE := "DamageLabel"
+const SWORD_REFLECT_NODE := "ReflectSprite"
+const LUCKY_CHARM_CONTROLLER_NODE := "LuckyCharmController"
+const SPIRAL_BACK_NODE := "SpiralBack"
+const DISCARD_STATE := "DiscardPhase"
+const CHARM_IDLE := "default"
+# How close a damage origin must be to a card's centre, a charm's position or the stake cost's position to be that source.
+const ORIGIN_TOLERANCE := 6.0
+# A shown sword that moves this far in one frame is a candidate new instance. A fast sweep also moves this far in one
+# frame, so a candidate counts only when it sits at an origin (see _track_sword).
+const SWORD_RESHOW_DISTANCE := 120.0
+# A card move's text waits until the card has stopped at its destination with its face shown: at least MOVE_MIN_FRAMES
+# frames after the move, and at most MOVE_MAX_FRAMES, after which it reads the view it has.
+const MOVE_MIN_FRAMES := 2
+const MOVE_MAX_FRAMES := 30
 
 var _views: Variant
 var _observer: Variant
@@ -36,12 +53,20 @@ var _deck: Array = []
 var _deck_known := false
 var _side_values: Dictionary = {}
 var _cards: Dictionary = {}
+# The card moves whose text is still open, until their card settles at its destination.
+var _moves: Array[Dictionary] = []
 var _encounter_known := false
 var _bubbles: Dictionary = {}
-# The open value entries of the current act, by key. A value that changes again within the act updates its entry.
+# The open score entries of the current act, by key. A score that changes again within the act updates its entry.
 var _open: Dictionary = {}
 # True while the bridge performs the player's own stand action; the game's signal for that stand is then skipped.
 var _player_stand_open := false
+# Per sword, by instance id: whether it was shown last frame, the text it showed and its last position.
+var _swords: Dictionary = {}
+# Per lucky charm, by instance id: its back spiral's animation and frame in the last frame.
+var _charms: Dictionary = {}
+# The game's state as the last frame saw it, so the entry into the discard phase is seen once.
+var _game_state: String = ""
 
 
 func setup(views: Variant, observer: Variant) -> void:
@@ -62,10 +87,16 @@ func track(ctx: Dictionary) -> Array[Dictionary]:
 		_forget_run()
 		return entries
 	_connect_controller(controller)
+	var state := str(controller.get("current_state")) if is_instance_valid(controller) else ""
+	var entered_discard := state == DISCARD_STATE and _game_state != DISCARD_STATE
+	_game_state = state
 	var encounter := _in_encounter(controller)
 	_track_run(scene, controller, encounter, entries)
 	_track_deck(macro, encounter, entries)
 	if encounter:
+		if entered_discard:
+			_log_stays(controller, entries)
+		_track_attributions(controller, entries)
 		_track_encounter(controller, entries)
 	else:
 		_forget_encounter()
@@ -76,6 +107,7 @@ func track(ctx: Dictionary) -> Array[Dictionary]:
 # Ends an act's log: the value entries that ended where they started are dropped, the rest lose their internal fields,
 # and the open values are forgotten, so the next act starts its own entries.
 func finish_act(act_log: Array[Dictionary]) -> Array[Dictionary]:
+	_settle_moves(true)
 	var entries: Array[Dictionary] = []
 	for entry in act_log:
 		if bool(entry.get("_unchanged", false)):
@@ -101,9 +133,12 @@ func _forget_run() -> void:
 
 
 func _forget_encounter() -> void:
+	_settle_moves(true)
 	_side_values = {}
 	_cards = {}
 	_encounter_known = false
+	_swords = {}
+	_charms = {}
 
 
 func _in_encounter(controller: Node) -> bool:
@@ -150,6 +185,7 @@ func _compare_deck(previous: Array, current: Array, entries: Array[Dictionary]) 
 
 
 func _track_encounter(controller: Node, entries: Array[Dictionary]) -> void:
+	_settle_moves(false)
 	var player: Node = _views.valid_object(controller, "player") as Node
 	var opponent: Node = _views.valid_object(controller, "opponent") as Node
 	var values := {
@@ -196,12 +232,14 @@ func _compare_side(entries: Array[Dictionary], key: String, who: String, previou
 	_compare_value(entries, key + "|maxscore", "score", word + " max score", int(previous["maxscore"]), int(current["maxscore"]), false)
 
 
-# One value's change. A value that changes again within the act updates the act's entry for it, so the entry reads
-# "from -> to" from the first value of the act to the last.
+# One value's change, in the frame it happens. Score and max score tick during animations, so a score that changes
+# again within the act updates the act's entry for it, and that entry reads "from -> to" from the first value of the
+# act to the last.
 func _compare_value(entries: Array[Dictionary], key: String, event: String, label: String, previous: int, current: int, with_delta: bool) -> void:
 	if previous == current:
 		return
-	if _open.has(key):
+	var coalesce := event == "score"
+	if coalesce and _open.has(key):
 		var open_entry: Dictionary = _open[key]
 		open_entry["_to"] = current
 		open_entry["_unchanged"] = int(open_entry["_from"]) == current
@@ -218,7 +256,8 @@ func _compare_value(entries: Array[Dictionary], key: String, event: String, labe
 		"_unchanged": false,
 	}
 	entry["text"] = _value_text(entry)
-	_open[key] = entry
+	if coalesce:
+		_open[key] = entry
 	entries.append(entry)
 
 
@@ -233,6 +272,187 @@ func _value_text(entry: Dictionary) -> String:
 
 func _signed(number: int) -> String:
 	return "+%d" % number if number > 0 else "%d" % number
+
+
+# The discard phase has just begun. Its discards and the start-of-round effects that unlock cards come after this, so the
+# locked play cards are still locked here: each side's locked play cards stay in play. Logged once per entry.
+func _log_stays(controller: Node, entries: Array[Dictionary]) -> void:
+	var player := _views.valid_object(controller, "player") as Node
+	var opponent := _views.valid_object(controller, "opponent") as Node
+	for side in [player, opponent]:
+		if side == null:
+			continue
+		var is_player := _is_player(side)
+		var moon: bool = side.get("moon_shroud_effect_active") == true
+		var who := YOU if is_player else FOE
+		for card in _play_pile(side):
+			if is_instance_valid(card) and card.get("card_locked") == true:
+				var shown := _visible_name(_shown_card_name(card, is_player, PILE_PLAY, moon))
+				entries.append(_entry("lock", "%s: %s stays in play (locked)" % [who, shown]))
+
+
+# Damage and charm activations, read each frame of an encounter. They come before the value diffs, so a damage instance's
+# entry is logged before the HP change it causes.
+func _track_attributions(controller: Node, entries: Array[Dictionary]) -> void:
+	var player := _views.valid_object(controller, "player") as Node
+	var opponent := _views.valid_object(controller, "opponent") as Node
+	for side in [player, opponent]:
+		if side == null:
+			continue
+		_track_sword(side, player, opponent, entries)
+		_track_charms(side, entries)
+
+
+# The sword of a side's ID card is shown once per damage instance, at the instance's origin, and sweeps to the card. A
+# shown sword with new label text, or one that jumped back to its origin, is a new instance.
+func _track_sword(side: Node, player: Node, opponent: Node, entries: Array[Dictionary]) -> void:
+	var id_card := side.get_node_or_null(ID_CARD_NODE)
+	if id_card == null:
+		return
+	var sword := id_card.get_node_or_null(SWORD_NODE) as Node2D
+	if sword == null:
+		return
+	var key := sword.get_instance_id()
+	var state: Dictionary = _swords.get(key, {"shown": false, "text": "", "position": Vector2.ZERO})
+	if not sword.is_visible_in_tree():
+		state["shown"] = false
+	else:
+		var label := sword.get_node_or_null(SWORD_LABEL_NODE) as Label
+		var text := label.text if label != null else ""
+		var last_position: Vector2 = state["position"]
+		var jumped: bool = sword.global_position.distance_to(last_position) > SWORD_RESHOW_DISTANCE
+		if not state["shown"] or text != state["text"] or jumped:
+			# A new instance starts at its origin. A sword seen away from every origin is mid-sweep: a frame that
+			# moved it far, or a re-show during the sweep. Logging it again would double the damage entry.
+			var at_origin := _has_origin(sword.global_position, player, opponent)
+			_log_sword_trigger(sword, state, text, jumped, at_origin)
+			if at_origin:
+				entries.append(_damage_entry(sword, side, player, opponent, text))
+		state["shown"] = true
+		state["text"] = text
+		state["position"] = sword.global_position
+	_swords[key] = state
+
+
+# Whether a position is the origin of a damage instance: a play-pile card's centre, a lucky charm, or the stake cost.
+func _has_origin(origin: Vector2, player: Node, opponent: Node) -> bool:
+	for side in [player, opponent]:
+		if side == null:
+			continue
+		if _card_at(origin, side) != null or _charm_at(origin, side) != null:
+			return true
+	return _near(HighStakesUtils.get_modifier_chip_center(), origin)
+
+
+# Dev runs only: each sword trigger, with why it fired and whether it is at an origin (logged) or mid-sweep (skipped).
+func _log_sword_trigger(sword: Node2D, state: Dictionary, text: String, jumped: bool, at_origin: bool) -> void:
+	if not ("--harness-dev" in OS.get_cmdline_user_args()):
+		return
+	print("Harness: sword trigger text=%s shown_before=%s text_before=%s jumped=%s at=%s origin=%s" % [
+		text, str(state["shown"]), str(state["text"]), str(jumped), str(sword.global_position), str(at_origin)])
+
+
+func _damage_entry(sword: Node2D, side: Node, player: Node, opponent: Node, text: String) -> Dictionary:
+	var verb := "reflected" if _sword_reflects(sword) else "dealt"
+	var target := "you" if _is_player(side) else "the foe"
+	var source := _damage_source(sword.global_position, player, opponent)
+	return _entry("damage", "%s %s %d damage to %s" % [source, verb, text.to_int(), target])
+
+
+func _sword_reflects(sword: Node2D) -> bool:
+	var reflect := sword.get_node_or_null(SWORD_REFLECT_NODE) as CanvasItem
+	return reflect != null and reflect.is_visible_in_tree()
+
+
+# What dealt damage from an origin: a play-pile card or a lucky charm on either side, with whose it is in brackets; the
+# stake cost; or nothing the bridge can name.
+func _damage_source(origin: Vector2, player: Node, opponent: Node) -> String:
+	for side in [player, opponent]:
+		if side == null:
+			continue
+		var mine := _is_player(side)
+		var belongs := "yours" if mine else "the foe's"
+		var card := _card_at(origin, side)
+		if card != null:
+			var moon: bool = side.get("moon_shroud_effect_active") == true
+			var shown := _shown_card_name(card, mine, PILE_PLAY, moon)
+			return "%s (%s)" % [shown if shown != "" else HIDDEN_CARD, belongs]
+		var charm := _charm_at(origin, side)
+		if charm != null:
+			return "%s (%s)" % [_views.charm_view(charm, side)["name"], belongs]
+	if _near(HighStakesUtils.get_modifier_chip_center(), origin):
+		return "The stake cost"
+	return "A card or charm"
+
+
+# The play-pile card whose centre is at the origin, if any.
+func _card_at(origin: Vector2, side: Node) -> Object:
+	for card in _play_pile(side):
+		if not is_instance_valid(card):
+			continue
+		var card_node := card as Node2D
+		if card_node != null and _near(card_node.global_position + SystemParameters.CARD_CENTRE_OFFSET, origin):
+			return card_node
+	return null
+
+
+# The lucky charm whose position is at the origin, if any.
+func _charm_at(origin: Vector2, side: Node) -> Object:
+	for charm in _charm_list(side):
+		if not is_instance_valid(charm):
+			continue
+		var charm_node := charm as Node2D
+		if charm_node != null and _near(charm_node.global_position, origin):
+			return charm_node
+	return null
+
+
+func _near(point: Vector2, origin: Vector2) -> bool:
+	return point.distance_to(origin) <= ORIGIN_TOLERANCE
+
+
+func _play_pile(side: Node) -> Array:
+	var cards: Variant = side.get("play_pile")
+	return cards if typeof(cards) == TYPE_ARRAY else []
+
+
+func _charm_list(side: Node) -> Array:
+	var charm_controller := side.get_node_or_null(LUCKY_CHARM_CONTROLLER_NODE)
+	if charm_controller == null:
+		return []
+	var charm_list: Variant = charm_controller.get("lucky_charm_list")
+	return charm_list if typeof(charm_list) == TYPE_ARRAY else []
+
+
+# A lucky charm's activation plays "back" (and "front") once and returns to "default" when it ends. An activation is the
+# back spiral leaving "default", or "back" starting again from an earlier frame.
+func _track_charms(side: Node, entries: Array[Dictionary]) -> void:
+	for charm in _charm_list(side):
+		if not is_instance_valid(charm):
+			continue
+		var charm_node := charm as Node2D
+		if charm_node == null:
+			continue
+		var back := charm_node.get_node_or_null(SPIRAL_BACK_NODE) as AnimatedSprite2D
+		if back == null:
+			continue
+		var key := charm_node.get_instance_id()
+		var animation := String(back.animation)
+		var frame := back.frame
+		if _charms.has(key):
+			var before: Dictionary = _charms[key]
+			var started: bool = before["animation"] == CHARM_IDLE and animation != CHARM_IDLE
+			var restarted: bool = animation != CHARM_IDLE and animation == before["animation"] and frame < int(before["frame"])
+			if started or restarted:
+				entries.append(_charm_entry(charm_node, side))
+		_charms[key] = {"animation": animation, "frame": frame}
+
+
+func _charm_entry(charm: Object, side: Node) -> Dictionary:
+	var charm_name: String = _views.charm_view(charm, side)["name"]
+	if _is_player(side):
+		return _entry("charm", "Your charm %s activated" % charm_name)
+	return _entry("charm", "The foe's charm %s activated" % charm_name)
 
 
 # Every card of a side by instance, with the pile it is in and the name the screen shows for it.
@@ -259,30 +479,87 @@ func _collect_cards(side: Node, is_player: bool, out: Dictionary) -> void:
 				"who": who,
 				"name": _shown_card_name(card, is_player, pile_name, moon),
 				"pile": pile_name,
+				"card": card,
+				"is_player": is_player,
+				"moon": moon,
+				"locked": card.get("card_locked") == true,
 			}
 
 
-# A card's name as the screen shows it. The observation hides shrouded and face-down cards, the foe's hand, and the draw
-# pile under moon shroud. Draw-pile cards are off the tree, so only the card's id is read.
+# A card's name as the screen shows it in its pile, or "" when the screen hides it there. The observation hides shrouded
+# and face-down cards, the foe's hand, and the draw pile under moon shroud. Draw-pile cards are off the tree, so only the
+# card's id is read.
 func _shown_card_name(card: Object, is_player: bool, pile_name: String, moon: bool) -> String:
 	var masked: bool = card.get("card_shrouded") == true or card.get("card_facedown") == true
 	var hidden := masked or (not is_player and pile_name == PILE_HAND) or (moon and pile_name == PILE_DRAW)
 	if hidden:
-		return HIDDEN_CARD
+		return ""
 	return _card_name(card.get("card_id"))
+
+
+# The name of a card that moved: what is visible after the move, or else what was visible before it. The card is
+# "a hidden card" only when it is hidden at both ends.
+func _moved_name(before: String, after: String) -> String:
+	return after if after != "" else _visible_name(before)
+
+
+# Settles the card moves whose text is still open. A move reads its card's view once the card has stopped at its
+# destination and shows its face there, or after MOVE_MAX_FRAMES frames. Forced, it reads the view the card has now.
+func _settle_moves(force: bool) -> void:
+	var waiting: Array[Dictionary] = []
+	for move in _moves:
+		move["frames"] = int(move["frames"]) + 1
+		if force or int(move["frames"]) >= MOVE_MAX_FRAMES or _move_settled(move):
+			_resolve_move(move)
+		else:
+			waiting.append(move)
+	_moves = waiting
+
+
+func _move_settled(move: Dictionary) -> bool:
+	var card = move["card"]
+	if not is_instance_valid(card) or not (card as Node).is_inside_tree():
+		return false
+	var node := card as Node2D
+	var still: bool = node.global_position == move["position"]
+	move["position"] = node.global_position
+	var shown := _shown_card_name(node, move["is_player"], move["to"], move["moon"]) != ""
+	return still and shown and int(move["frames"]) >= MOVE_MIN_FRAMES
+
+
+# The move's text: the card's view at its destination, or the view it had in its source pile when the destination hides it.
+func _resolve_move(move: Dictionary) -> void:
+	var card = move["card"]
+	var now := ""
+	if is_instance_valid(card):
+		now = _shown_card_name(card, move["is_player"], move["to"], move["moon"])
+	move["entry"]["text"] = "%s: %s %s -> %s" % [move["who"], _moved_name(move["from_name"], now), move["from"], move["to"]]
+
+
+func _visible_name(shown_name: String) -> String:
+	return shown_name if shown_name != "" else HIDDEN_CARD
 
 
 func _compare_cards(previous: Dictionary, current: Dictionary, entries: Array[Dictionary]) -> void:
 	for id in current:
 		var now: Dictionary = current[id]
 		if not previous.has(id):
-			entries.append(_entry("card", "%s: %s appears in %s" % [now["who"], now["name"], now["pile"]]))
+			entries.append(_entry("card", "%s: %s appears in %s" % [now["who"], _visible_name(now["name"]), now["pile"]]))
 		elif previous[id]["pile"] != now["pile"]:
-			entries.append(_entry("card", "%s: %s %s -> %s" % [now["who"], now["name"], previous[id]["pile"], now["pile"]]))
+			# Named once the card has settled, so a card turned up on arrival reads by the face it shows then.
+			var entry := _entry("card", "")
+			entries.append(entry)
+			_moves.append({
+				"entry": entry, "card": now["card"], "is_player": now["is_player"], "moon": now["moon"],
+				"who": now["who"], "from": previous[id]["pile"], "to": now["pile"],
+				"from_name": previous[id]["name"], "frames": 0, "position": Vector2.ZERO,
+			})
+		if previous.has(id) and bool(previous[id]["locked"]) != bool(now["locked"]):
+			entries.append(_entry("card", "%s: %s %s" % [now["who"], _visible_name(now["name"]), "locked" if now["locked"] else "unlocked"]))
 	for id in previous:
 		if not current.has(id):
 			var gone: Dictionary = previous[id]
-			entries.append(_entry("card", "%s: %s leaves %s" % [gone["who"], gone["name"], gone["pile"]]))
+			entries.append(_entry("card", "%s: %s leaves %s" % [gone["who"], _visible_name(gone["name"]), gone["pile"]]))
 
 
 # Error bubbles are found by polling: a Card's own label, and the labels Utilities.show_custom_error adds to a parent (in
