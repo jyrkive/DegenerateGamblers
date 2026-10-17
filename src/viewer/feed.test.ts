@@ -233,6 +233,18 @@ describe("applyEvent", () => {
     expect(state.cards).toHaveLength(1);
   });
 
+  it("puts the memory rows of a summary on the decision that came after it, and the summary in its own card", () => {
+    const state = run(emptyFeed(), [
+      started(),
+      observation(2, 2),
+      { type: "summary", index: 1, text: "Summary text", t: 3 },
+      { type: "memory", seq: 2, loaded: [], ops: [{ op: "save", path: "other", ok: true }], t: 4 },
+    ]);
+    const [card] = decisionCards(state.cards);
+    expect(card?.memory).toEqual([{ text: "Saved other", bad: false }]);
+    expect(state.cards.filter((existing) => existing.kind === "summary")).toHaveLength(1);
+  });
+
   it("puts a notice without a decision in its own card, and summaries in theirs", () => {
     const state = run(emptyFeed(), [
       started(),

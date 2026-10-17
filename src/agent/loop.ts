@@ -28,8 +28,10 @@ import {
   resultSection,
   setupSection,
   summaryMessage,
+  summaryRequestText,
 } from "./prompt.js";
 import { chooseDeck, chooseDifficulty } from "./setup.js";
+import { parseSummaryReply } from "./summary.js";
 
 // Waits after a timed-out act or wait before the run gives up on the bridge.
 export const STALL_RETRIES = 3;
@@ -139,6 +141,8 @@ export interface AgentLoopDeps {
   systemPrompt: string;
   // The text of config.summaryPromptFile, sent as the last user message of a summary request.
   summaryPrompt: string;
+  // The text of config.summaryMemoryPromptFile, appended to summaryPrompt after a blank line when memory is on.
+  summaryMemoryPrompt: string;
   // The text of config.finalTurnPromptFile, or null when the final turn is off.
   finalTurnPrompt: string | null;
   artifacts: RunRecorder;
@@ -208,6 +212,12 @@ interface Answered {
 interface Carried {
   appended: ChatMessage;
   invalidAnswers: number;
+}
+
+// An accepted summary: its text without the memory block, and what the block's ops did.
+interface Summarized {
+  text: string;
+  memory: MemoryOpOutcome[];
 }
 
 const NOT_ATTEMPTED: ActRecord = { result: "not_attempted" };
@@ -619,7 +629,11 @@ class AgentRun {
     this.memoryLoaded.clear();
     const recalled = this.recall(observation);
     const pending = moveMessage(observation, previous, recalled.text, setup);
-    const reset: ChatMessage = { role: "user", content: summaryMessage(summary.value, pending, this.changedIndex()) };
+    const memory = memoryResultSection(summary.value.memory);
+    const reset: ChatMessage = {
+      role: "user",
+      content: summaryMessage(summary.value.text, pending, this.changedIndex(), memory),
+    };
     this.history = [this.systemMessage, reset];
     this.summarizeDue = false;
     this.notice(
@@ -712,10 +726,15 @@ class AgentRun {
     return current === this.indexAtStart ? null : current;
   }
 
-  // Asks for a plain-text summary of the history. An empty summary is retried, then the run stops.
-  private async summarizeHistory(observation: Observation): Promise<Step<string>> {
+  // Asks for a plain-text summary of the history. The reply may start with a memory block (section 5.1), whose ops run
+  // only once the summary is accepted. An empty summary is retried, then the run stops.
+  private async summarizeHistory(observation: Observation): Promise<Step<Summarized>> {
     const { config } = this.deps;
-    const prompt: ChatMessage = { role: "user", content: this.deps.summaryPrompt };
+    const memoryOn = this.deps.memory !== null;
+    const prompt: ChatMessage = {
+      role: "user",
+      content: summaryRequestText(this.deps.summaryPrompt, memoryOn ? this.deps.summaryMemoryPrompt : null),
+    };
     let emptyAnswers = 0;
     for (let attempt = 1; ; attempt += 1) {
       if (this.isAborted()) {
@@ -748,16 +767,19 @@ class AgentRun {
         return called;
       }
       const reply: Reply = { base, result: called.value };
-      const text = (called.value.content ?? "").trim();
-      const emptyError = text === "" ? "the summary was empty." : null;
-      await this.deps.artifacts.appendTurn(answeredTurn(reply, null, emptyError, NOT_ATTEMPTED));
+      const parsed = parseSummaryReply(called.value.content ?? "", memoryOn);
+      const emptyError = parsed.text === "" ? "the summary was empty." : null;
       if (this.overBudget()) {
+        await this.deps.artifacts.appendTurn(answeredTurn(reply, null, emptyError, NOT_ATTEMPTED));
         return { ok: false, stop: this.budgetStop() };
       }
+      // An empty summary is retried, so its block's ops are not applied: the retry would apply them a second time.
+      const memory = emptyError === null ? this.applyMemory(parsed.memory, observation.seq) : [];
+      await this.deps.artifacts.appendTurn(answeredTurn(reply, null, emptyError, NOT_ATTEMPTED, memory));
       if (emptyError === null) {
         this.summaries += 1;
-        this.emit({ type: "summary", index: this.summaries, text });
-        return { ok: true, value: text };
+        this.emit({ type: "summary", index: this.summaries, text: parsed.text });
+        return { ok: true, value: { text: parsed.text, memory } };
       }
       emptyAnswers += 1;
       if (emptyAnswers > config.maxInvalidRetries) {

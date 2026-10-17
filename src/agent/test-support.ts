@@ -19,6 +19,7 @@ export function testConfig(overrides: Partial<AgentConfig> = {}): AgentConfig {
     summarizeAtTokens: 262144,
     summaryMaxOutputTokens: 1000,
     summaryPromptFile: "prompts/summarize.md",
+    summaryMemoryPromptFile: "prompts/summarize-memory.md",
     finalTurnPromptFile: "prompts/final-turn.md",
     structuredOutput: false,
     stream: true,

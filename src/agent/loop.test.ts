@@ -32,6 +32,7 @@ const ANSWER_A = '{"actionId":"a"}';
 const ANSWER_B = '{"actionId":"b"}';
 const SYSTEM = "SYSTEM PROMPT";
 const SUMMARY_PROMPT = "SUMMARIZE NOW";
+const SUMMARY_MEMORY_PROMPT = "WRITE MEMORY FIRST";
 
 interface Script {
   waits: (Observation | Error)[];
@@ -67,6 +68,7 @@ async function run(script: Script, model?: ChatModel): Promise<Outcome> {
     config: testConfig({ maxDecisions: 100, ...script.config }),
     systemPrompt: SYSTEM,
     summaryPrompt: SUMMARY_PROMPT,
+    summaryMemoryPrompt: SUMMARY_MEMORY_PROMPT,
     finalTurnPrompt: script.finalTurn ?? null,
     artifacts: recorder,
     memory: script.memory ?? null,
@@ -997,6 +999,127 @@ describe("runAgentRun: memory", () => {
     expect(lastContent(out.model, 2)).toContain(
       "## Memory index\nfloor: Floor [floor_offered:tavern]\nother: Other []",
     );
+  });
+
+  // A summary test: the move that is over the threshold, the summary reply, then the move after the reset.
+  const SUMMARY_LOOP: Omit<Script, "replies"> = {
+    config: { summarizeAtTokens: 100 },
+    waits: [offering(1)],
+    acts: [actOk(offering(2)), actOk(terminal(3, "run_won"))],
+  };
+  const SAVE_OTHER_BLOCK = '```memory\n[{"op":"save","path":"other","title":"Other","text":"o","conditions":[]}]\n```';
+  const EDIT_FLOOR_BLOCK = '```memory\n[{"op":"edit","path":"floor","old":"Text of floor","new":"Edited text"}]\n```';
+
+  it("applies the memory block of a summary, keeps the rest as the summary, and records the ops on the summary turn", async () => {
+    const out = await run({
+      ...SUMMARY_LOOP,
+      memory: { store: storeWithFloor(), runId: "run-test" },
+      replies: [reply(ANSWER_A, 0, 150), reply(`${SAVE_OTHER_BLOCK}\n\nA SUMMARY`, 0, 9000), reply(ANSWER_A, 0, 10)],
+    });
+    expect(out.summary.summaries).toBe(1);
+    expect(out.recorder.turns[1]).toMatchObject({
+      kind: "summary",
+      seq: 2,
+      content: `${SAVE_OTHER_BLOCK}\n\nA SUMMARY`,
+      parseError: null,
+      memoryOps: [{ op: "save", path: "other", ok: true }],
+    });
+    expect(out.viewer.events).toContainEqual(expect.objectContaining({ type: "summary", text: "A SUMMARY" }));
+    expect(out.viewer.events).toContainEqual(
+      expect.objectContaining({ type: "memory", seq: 2, loaded: [], ops: [{ op: "save", path: "other", ok: true }] }),
+    );
+    expect(lastContent(out.model, 2)).toContain(
+      "## Summary of the run so far\n\nA SUMMARY\n\n## Memory\n- saved other\n\n## Memory index\nfloor: Floor [floor_offered:tavern]\nother: Other []\n\n## Result\n",
+    );
+  });
+
+  it("notes a malformed memory block as one error result and still uses the summary", async () => {
+    const out = await run({
+      ...SUMMARY_LOOP,
+      memory: { store: storeWithFloor(), runId: "run-test" },
+      replies: [reply(ANSWER_A, 0, 150), reply('```memory\n[{"op":\n```\nA SUMMARY', 0, 9000), reply(ANSWER_A, 0, 10)],
+    });
+    expect(out.summary.summaries).toBe(1);
+    const ops = out.recorder.turns[1]?.memoryOps ?? [];
+    expect(ops).toHaveLength(1);
+    expect(ops[0]).toMatchObject({ op: "", path: "", ok: false });
+    expect(ops[0]?.error).toMatch(/^memory block: not valid JSON: \S/);
+    expect(lastContent(out.model, 2)).toContain("## Summary of the run so far\n\nA SUMMARY\n\n## Memory\n- error in op 1: memory block: not valid JSON");
+  });
+
+  it("applies the block's ops once when an empty summary is retried, and sends the same history again", async () => {
+    const store = storeWithFloor();
+    const out = await run({
+      ...SUMMARY_LOOP,
+      config: { summarizeAtTokens: 100, maxInvalidRetries: 1 },
+      memory: { store, runId: "run-test" },
+      replies: [
+        reply(ANSWER_A, 0, 150),
+        reply(EDIT_FLOOR_BLOCK, 0, 9000),
+        reply(`${EDIT_FLOOR_BLOCK}\n\nA SUMMARY`, 0, 9000),
+        reply(ANSWER_A, 0, 10),
+      ],
+    });
+    expect(out.summary.outcome).toBe("won");
+    expect(out.recorder.turns.map((turn) => turn.kind)).toEqual(["move", "summary", "summary", "move"]);
+    expect(out.recorder.turns[1]).toMatchObject({ parseError: "the summary was empty.", memoryOps: [] });
+    expect(out.recorder.turns[2]).toMatchObject({ parseError: null, memoryOps: [{ op: "edit", path: "floor", ok: true }] });
+    expect(messagesAt(out.model, 2)).toEqual(messagesAt(out.model, 1));
+    expect(out.viewer.events.filter((event) => event.type === "memory" && event.ops.length > 0)).toHaveLength(1);
+    expect(store.get("floor")?.text).toBe("Edited text");
+    expect(lastContent(out.model, 3)).toContain("## Memory\n- edited floor\n");
+    expect(lastContent(out.model, 3)).not.toContain("error in op");
+  });
+
+  it("shows a load op's text in the message after the summary reset", async () => {
+    const out = await run({
+      ...SUMMARY_LOOP,
+      memory: { store: storeWithFloor(), runId: "run-test" },
+      replies: [
+        reply(ANSWER_A, 0, 150),
+        reply('```memory\n[{"op":"load","path":"floor"}]\n```\nA SUMMARY', 0, 9000),
+        reply(ANSWER_A, 0, 10),
+      ],
+    });
+    expect(lastContent(out.model, 2)).toContain("## Summary of the run so far\n\nA SUMMARY\n\n## Memory\n- loaded floor: Floor\n  Text of floor\n\n## Result\n");
+    expect(lastContent(out.model, 2)).not.toContain("## Memory index");
+  });
+
+  it("does not apply the block's ops when the budget runs out on the summary reply", async () => {
+    const store = storeWithFloor();
+    const out = await run({
+      ...SUMMARY_LOOP,
+      config: { summarizeAtTokens: 100, maxCostUsdPerRun: 5 },
+      memory: { store, runId: "run-test" },
+      replies: [reply(ANSWER_A, 0, 150), reply(`${SAVE_OTHER_BLOCK}\n\nA SUMMARY`, 6, 9000)],
+    });
+    expect(out.summary.outcome).toBe("budget");
+    expect(store.get("other")).toBeNull();
+    expect(out.recorder.turns[1]?.memoryOps).toEqual([]);
+  });
+
+  it("asks for the summary with the memory prompt after the summary prompt when memory is on", async () => {
+    const out = await run({
+      ...SUMMARY_LOOP,
+      memory: { store: storeWithFloor(), runId: "run-test" },
+      replies: [reply(ANSWER_A, 0, 150), reply("A SUMMARY", 0, 9000), reply(ANSWER_A, 0, 10)],
+    });
+    expect(messagesAt(out.model, 1).at(-1)).toEqual({
+      role: "user",
+      content: `${SUMMARY_PROMPT}\n\n${SUMMARY_MEMORY_PROMPT}`,
+    });
+  });
+
+  it("leaves a memory block in the summary text when memory is off", async () => {
+    const out = await run({
+      ...SUMMARY_LOOP,
+      replies: [reply(ANSWER_A, 0, 150), reply(`${SAVE_OTHER_BLOCK}\n\nA SUMMARY`, 0, 9000), reply(ANSWER_A, 0, 10)],
+    });
+    expect(out.summary.summaries).toBe(1);
+    expect(out.viewer.events).toContainEqual(expect.objectContaining({ type: "summary", text: `${SAVE_OTHER_BLOCK}\n\nA SUMMARY` }));
+    expect(out.recorder.turns[1]?.memoryOps).toEqual([]);
+    expect(messagesAt(out.model, 2)[1]?.content).toContain(`## Summary of the run so far\n\n${SAVE_OTHER_BLOCK}\n\nA SUMMARY`);
+    expect(messagesAt(out.model, 1).at(-1)).toEqual({ role: "user", content: SUMMARY_PROMPT });
   });
 
   it("ignores memory ops with a notice when memory is off", async () => {

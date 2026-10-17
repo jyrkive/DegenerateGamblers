@@ -35,6 +35,7 @@ interface AgentSetup {
   config: AgentConfig;
   systemPrompt: string;
   summaryPrompt: string;
+  summaryMemoryPrompt: string;
   // The text of finalTurnPromptFile, or null when the final turn is off.
   finalTurnPrompt: string | null;
   promptHashes: PromptFileHash[];
@@ -134,6 +135,7 @@ async function prepareSetup(options: AgentOptions): Promise<AgentSetup> {
   };
   const prompts = await readPromptFiles(config.promptFiles, REPO_ROOT);
   const summaryPrompt = await readPromptFiles([config.summaryPromptFile], REPO_ROOT);
+  const summaryMemoryPrompt = await readPromptFiles([config.summaryMemoryPromptFile], REPO_ROOT);
   const finalTurn =
     config.finalTurnPromptFile === null ? null : await readPromptFiles([config.finalTurnPromptFile], REPO_ROOT);
 
@@ -154,8 +156,9 @@ async function prepareSetup(options: AgentOptions): Promise<AgentSetup> {
     config,
     systemPrompt: buildSystemPrompt(prompts.texts.map(fillPlaceholders)),
     summaryPrompt: summaryPrompt.texts[0] ?? "",
+    summaryMemoryPrompt: summaryMemoryPrompt.texts[0] ?? "",
     finalTurnPrompt: finalTurn?.texts[0] ?? null,
-    promptHashes: [...prompts.hashes, ...summaryPrompt.hashes, ...(finalTurn?.hashes ?? [])],
+    promptHashes: [...prompts.hashes, ...summaryPrompt.hashes, ...summaryMemoryPrompt.hashes, ...(finalTurn?.hashes ?? [])],
     apiKey,
     stubKind: options.stubModel,
     seed: options.stubModel === "random" ? (options.seed ?? randomSeed()) : undefined,
@@ -259,6 +262,7 @@ async function runOnce(
         config,
         systemPrompt,
         summaryPrompt: setup.summaryPrompt,
+        summaryMemoryPrompt: setup.summaryMemoryPrompt,
         finalTurnPrompt: setup.finalTurnPrompt,
         artifacts,
         signal,

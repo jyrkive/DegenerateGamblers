@@ -58,6 +58,8 @@ export const agentConfigSchema = z
     summarizeAtTokens: z.number().int().positive(),
     summaryMaxOutputTokens: z.number().int().positive(),
     summaryPromptFile: z.string().min(1),
+    // The text appended to summaryPromptFile in a summary request, after a blank line, when memory is enabled.
+    summaryMemoryPromptFile: z.string().min(1),
     // The instruction for the final turn of a won or lost run. Null turns the final turn off.
     finalTurnPromptFile: z.string().min(1).nullable(),
     structuredOutput: z.union([z.literal(true), z.literal(false), z.literal("auto")]),

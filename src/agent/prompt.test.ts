@@ -15,6 +15,7 @@ import {
   resultSection,
   setupSection,
   summaryMessage,
+  summaryRequestText,
 } from "./prompt.js";
 import type { Memory, MemoryOpOutcome } from "../memory/types.js";
 
@@ -123,6 +124,20 @@ describe("move messages", () => {
       "Your answer was invalid: the answer was empty. Valid ids: a, b. Answer again with one JSON object.",
     );
     expect(summaryMessage("S", "P")).toBe("## Summary of the run so far\n\nS\n\nP");
+  });
+
+  it("puts the memory block of a summary's ops after the summary and before the index", () => {
+    expect(summaryMessage("S", "P", "## Memory index\nx", "## Memory\n- saved x")).toBe(
+      "## Summary of the run so far\n\nS\n\n## Memory\n- saved x\n\n## Memory index\nx\n\nP",
+    );
+    expect(summaryMessage("S", "P", null, "## Memory\n- saved x")).toBe(
+      "## Summary of the run so far\n\nS\n\n## Memory\n- saved x\n\nP",
+    );
+  });
+
+  it("composes the summary request with the memory prompt after a blank line only when memory is on", () => {
+    expect(summaryRequestText("Summarize.\n", null)).toBe("Summarize.\n");
+    expect(summaryRequestText("Summarize.\n", "Write memory first.\n")).toBe("Summarize.\n\nWrite memory first.");
   });
 });
 

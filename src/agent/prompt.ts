@@ -137,10 +137,23 @@ export function memoryReAskMessage(outcomes: readonly MemoryOpOutcome[], actionI
   ].join("\n");
 }
 
-// The single user message that opens the history after a summary: the summary, the memory index when it changed during
-// the run, then the pending move message.
-export function summaryMessage(summary: string, pending: string, index: string | null = null): string {
-  const parts = [`## Summary of the run so far\n\n${summary}`, index, pending];
+// The text of a summary request: the summary prompt, then the memory prompt after a blank line when memory is on.
+export function summaryRequestText(summaryPrompt: string, memoryPrompt: string | null): string {
+  if (memoryPrompt === null) {
+    return summaryPrompt;
+  }
+  return `${summaryPrompt.trimEnd()}\n\n${memoryPrompt.trim()}`;
+}
+
+// The single user message that opens the history after a summary: the summary, the memory block of the ops the summary
+// ran (null for none), the memory index when it changed during the run, then the pending move message.
+export function summaryMessage(
+  summary: string,
+  pending: string,
+  index: string | null = null,
+  memory: string | null = null,
+): string {
+  const parts = [`## Summary of the run so far\n\n${summary}`, memory, index, pending];
   return parts.filter((part): part is string => part !== null).join("\n\n");
 }
 

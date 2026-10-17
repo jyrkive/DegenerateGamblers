@@ -28,6 +28,7 @@ describe("loadAgentConfig", () => {
     expect(config.summarizeAtTokens).toBe(262144);
     expect(config.summaryMaxOutputTokens).toBe(16384);
     expect(config.summaryPromptFile).toBe("prompts/summarize.md");
+    expect(config.summaryMemoryPromptFile).toBe("prompts/summarize-memory.md");
     expect(config.structuredOutput).toBe("auto");
     expect(config.stream).toBe(true);
     expect(config.includeReasoningInHistory).toBe(false);
@@ -82,6 +83,17 @@ describe("loadAgentConfig", () => {
     expect((await loadAgentConfig(path)).finalTurnPromptFile).toBeNull();
     await writeFile(path, JSON.stringify({ ...original, finalTurnPromptFile: "" }));
     await expect(loadAgentConfig(path)).rejects.toThrow(/finalTurnPromptFile/);
+  });
+
+  it("requires summaryMemoryPromptFile to be a non-empty path", async () => {
+    const original = JSON.parse(await readFile(join(REPO_ROOT, "config", "agent.json"), "utf8")) as Record<string, unknown>;
+    const path = join(dir, "agent.json");
+    const withoutField: Record<string, unknown> = { ...original };
+    delete withoutField.summaryMemoryPromptFile;
+    await writeFile(path, JSON.stringify(withoutField));
+    await expect(loadAgentConfig(path)).rejects.toThrow(/summaryMemoryPromptFile/);
+    await writeFile(path, JSON.stringify({ ...original, summaryMemoryPromptFile: "" }));
+    await expect(loadAgentConfig(path)).rejects.toThrow(/summaryMemoryPromptFile/);
   });
 
   it("rejects unknown keys, including the removed history and notes keys", async () => {
