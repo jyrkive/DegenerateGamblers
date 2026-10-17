@@ -251,6 +251,8 @@ function observed(
 ): FeedState {
   const key = decisionKey(seq);
   const existing = findDecision(state, seq);
+  // The final turn of a won or lost run shows as a decision card, but the run's decisions are its accepted actions.
+  const final = observation.phase === "run_won" || observation.phase === "run_lost";
   const card: DecisionCard =
     existing === null
       ? {
@@ -274,7 +276,7 @@ function observed(
   return {
     ...withCard(state, card),
     latest: observation,
-    totals: existing === null ? { ...state.totals, decisions: state.totals.decisions + 1 } : state.totals,
+    totals: existing === null && !final ? { ...state.totals, decisions: state.totals.decisions + 1 } : state.totals,
   };
 }
 
@@ -293,7 +295,7 @@ function replied(state: FeedState, event: Extract<ViewerEvent, { type: "reply" }
     ...state,
     totals,
     pending: null,
-    status: event.kind === "move" ? "acting" : state.status,
+    status: event.kind === "summary" ? state.status : "acting",
     touched: [],
   };
   if (event.kind === "summary") {

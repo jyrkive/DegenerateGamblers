@@ -32,6 +32,8 @@ interface AgentSetup {
   config: AgentConfig;
   systemPrompt: string;
   summaryPrompt: string;
+  // The text of finalTurnPromptFile, or null when the final turn is off.
+  finalTurnPrompt: string | null;
   promptHashes: PromptFileHash[];
   apiKey: string;
   stubKind: StubKind | undefined;
@@ -109,6 +111,8 @@ async function prepareSetup(options: AgentOptions): Promise<AgentSetup> {
   };
   const prompts = await readPromptFiles(config.promptFiles, REPO_ROOT);
   const summaryPrompt = await readPromptFiles([config.summaryPromptFile], REPO_ROOT);
+  const finalTurn =
+    config.finalTurnPromptFile === null ? null : await readPromptFiles([config.finalTurnPromptFile], REPO_ROOT);
 
   let apiKey = "";
   if (options.stubModel === undefined) {
@@ -125,7 +129,8 @@ async function prepareSetup(options: AgentOptions): Promise<AgentSetup> {
     config,
     systemPrompt: buildSystemPrompt(prompts.texts),
     summaryPrompt: summaryPrompt.texts[0] ?? "",
-    promptHashes: [...prompts.hashes, ...summaryPrompt.hashes],
+    finalTurnPrompt: finalTurn?.texts[0] ?? null,
+    promptHashes: [...prompts.hashes, ...summaryPrompt.hashes, ...(finalTurn?.hashes ?? [])],
     apiKey,
     stubKind: options.stubModel,
     seed: options.stubModel === "random" ? (options.seed ?? randomSeed()) : undefined,
@@ -223,6 +228,7 @@ async function runOnce(
         config,
         systemPrompt: setup.systemPrompt,
         summaryPrompt: setup.summaryPrompt,
+        finalTurnPrompt: setup.finalTurnPrompt,
         artifacts,
         signal,
         log: (line: string) => {

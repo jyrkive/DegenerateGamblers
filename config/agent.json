@@ -10,6 +10,7 @@
   "summarizeAtTokens": 262144,
   "summaryMaxOutputTokens": 16384,
   "summaryPromptFile": "prompts/summarize.md",
+  "finalTurnPromptFile": "prompts/final-turn.md",
   "structuredOutput": "auto",
   "stream": true,
   "includeReasoningInHistory": false,

@@ -29,6 +29,8 @@ interface Script {
   replies: ScriptedReply[];
   config?: Partial<AgentConfig>;
   signal?: AbortSignal;
+  // The final-turn prompt text. Off unless a test sets it, so the tests that end on a terminal phase need no final reply.
+  finalTurn?: string | null;
 }
 
 interface Outcome {
@@ -53,6 +55,7 @@ async function run(script: Script, model?: ChatModel): Promise<Outcome> {
     config: testConfig({ maxDecisions: 100, ...script.config }),
     systemPrompt: SYSTEM,
     summaryPrompt: SUMMARY_PROMPT,
+    finalTurnPrompt: script.finalTurn ?? null,
     artifacts: recorder,
     signal: script.signal ?? new AbortController().signal,
     log: (line: string) => {
@@ -742,6 +745,121 @@ describe("runAgentRun: streamed replies", () => {
       [1, "move", 1],
       [1, "move", 2],
     ]);
+  });
+});
+
+describe("runAgentRun: final turn", () => {
+  const FINAL_PROMPT = "The run is over: you {outcome}. Look back.";
+  const ANSWER_INSTRUCTION = 'Answer with one JSON object: {"actionId": <one of decision.actions[].id>}.';
+  const ENDINGS = [
+    { phase: "run_won", outcome: "won", id: "rejoice", label: "Rejoice" },
+    { phase: "run_lost", outcome: "lost", id: "grieve", label: "Grieve" },
+  ] as const;
+
+  // A one-decision run that ends at phase `phase`, followed by the final turn's scripted reply.
+  function endedRun(phase: "run_won" | "run_lost", finalReply: ScriptedReply, config: Partial<AgentConfig> = {}): Script {
+    return {
+      config,
+      waits: [makeObservation(1, ["a"])],
+      replies: [reply(ANSWER_A), finalReply],
+      acts: [actOk(terminal(2, phase), [{ kind: "dialogue", text: "one" }])],
+      finalTurn: FINAL_PROMPT,
+    };
+  }
+
+  it.each(ENDINGS)("asks once more after a $outcome run, offering only $id, and sends no act", async (ending) => {
+    const out = await run(endedRun(ending.phase, reply(`{"actionId":"${ending.id}"}`)));
+    expect(out.summary.outcome).toBe(ending.outcome);
+    expect(out.model.requests).toHaveLength(2);
+    expect(out.bridge.acts).toEqual(["a"]);
+
+    const observation = {
+      ...terminal(2, ending.phase),
+      decision: {
+        phase: ending.phase,
+        prompt: `The run is over: you ${ending.outcome}. Look back.`,
+        actions: [{ id: ending.id, label: ending.label }],
+      },
+    };
+    expect(messagesAt(out.model, 1).at(-1)).toEqual({
+      role: "user",
+      content: `## Result\nAccepted: a (label a)\n- one\n\n## Observation\n\`\`\`json\n${JSON.stringify(observation, null, 2)}\n\`\`\`\n\n${ANSWER_INSTRUCTION}`,
+    });
+  });
+
+  it("sends the schema with its one id when structured output is on", async () => {
+    const out = await run({ ...endedRun("run_won", reply('{"actionId":"rejoice"}')), config: { structuredOutput: true } });
+    expect(out.summary.outcome).toBe("won");
+    expect(requestAt(out.model, 1).responseSchema).toEqual(buildMoveSchema(["rejoice"]));
+  });
+
+  it("records a final turn as kind final with its answer and no act, counts its tokens, and not its decision", async () => {
+    const out = await run({
+      waits: [makeObservation(1, ["a"])],
+      replies: [reply(ANSWER_A, 0, 10), reply('{"actionId":"rejoice"}', 0, 40)],
+      acts: [actOk(terminal(2, "run_won"))],
+      finalTurn: FINAL_PROMPT,
+    });
+    expect(out.summary.outcome).toBe("won");
+    expect(out.summary.decisions).toBe(1);
+    expect(out.summary.requests).toBe(2);
+    expect(out.summary.tokens).toEqual({ prompt: 50, completion: 10, reasoning: 4, cached: 0 });
+    expect(out.recorder.turns.map((turn) => turn.kind)).toEqual(["move", "final"]);
+    expect(out.recorder.turns[1]).toMatchObject({
+      seq: 2,
+      phase: "run_won",
+      attempt: 1,
+      content: '{"actionId":"rejoice"}',
+      chosenActionId: "rejoice",
+      parseError: null,
+      act: { result: "not_attempted" },
+    });
+  });
+
+  it("shows the final turn to the viewer as an observation, a request, a reply and an answer, with no act result", async () => {
+    const out = await run(endedRun("run_won", reply('{"actionId":"rejoice"}')));
+    expect(out.viewer.events.map((event) => event.type).slice(-4)).toEqual(["observation", "request_started", "reply", "answer"]);
+    expect(out.viewer.events.slice(-3)).toMatchObject([
+      { type: "request_started", seq: 2, kind: "final", attempt: 1 },
+      { type: "reply", seq: 2, kind: "final", content: '{"actionId":"rejoice"}' },
+      { type: "answer", seq: 2, actionId: "rejoice", label: "Rejoice", invalid: null },
+    ]);
+    expect(out.viewer.events.filter((event) => event.type === "act_result")).toHaveLength(1);
+  });
+
+  it("keeps the outcome when the final turn runs out of re-asks, and notes the failure", async () => {
+    const out = await run({ ...endedRun("run_won", reply("not json")), config: { maxInvalidRetries: 0 } });
+    expect(out.summary.outcome).toBe("won");
+    expect(out.summary.message).toBe(
+      "the run was won; the final turn failed: no valid answer after 1 requests: the answer contained no JSON object.",
+    );
+    expect(out.logs).toContain("final turn failed: no valid answer after 1 requests: the answer contained no JSON object.");
+    expect(out.bridge.acts).toEqual(["a"]);
+  });
+
+  it("keeps the outcome when the final request fails over HTTP", async () => {
+    const out = await run(endedRun("run_lost", new Error("boom")));
+    expect(out.summary.outcome).toBe("lost");
+    expect(out.summary.message).toBe("the run was lost; the final turn failed: model request failed: boom");
+    expect(out.recorder.turns.at(-1)).toMatchObject({ kind: "final", modelError: "model request failed: boom" });
+  });
+
+  it("is not asked when finalTurnPromptFile is null", async () => {
+    const out = await run({ ...endedRun("run_won", reply('{"actionId":"rejoice"}')), finalTurn: null });
+    expect(out.summary.outcome).toBe("won");
+    expect(out.model.requests).toHaveLength(1);
+    expect(out.recorder.turns.map((turn) => turn.kind)).toEqual(["move"]);
+  });
+
+  it("is skipped when the budget is already spent", async () => {
+    const out = await run({
+      config: { maxCostUsdPerRun: 0 },
+      waits: [terminal(1, "run_won")],
+      replies: [],
+      finalTurn: FINAL_PROMPT,
+    });
+    expect(out.summary.outcome).toBe("won");
+    expect(out.model.requests).toHaveLength(0);
   });
 });
 

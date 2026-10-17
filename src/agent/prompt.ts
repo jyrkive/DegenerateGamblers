@@ -1,4 +1,5 @@
 import type { LogEntry, Observation } from "../protocol/index.js";
+import type { EndedOutcome } from "./outcome.js";
 
 export const SCHEMA_NAME = "move";
 
@@ -57,6 +58,16 @@ export function reAskMessage(error: string, legalIds: readonly string[]): string
 // The single user message that opens the history after a summary: the summary, then the pending move message.
 export function summaryMessage(summary: string, pending: string): string {
   return `## Summary of the run so far\n\n${summary}\n\n${pending}`;
+}
+
+// The one action the final turn offers: the central card of the game's end screen.
+export function finalAction(outcome: EndedOutcome): { id: string; label: string } {
+  return outcome === "won" ? { id: "rejoice", label: "Rejoice" } : { id: "grieve", label: "Grieve" };
+}
+
+// The final turn's prompt: the prompt file's text with its {outcome} placeholder replaced by won or lost.
+export function finalPromptText(template: string, outcome: EndedOutcome): string {
+  return template.replaceAll("{outcome}", outcome);
 }
 
 export interface MoveSchema {

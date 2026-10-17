@@ -390,6 +390,36 @@ describe("feed labels", () => {
   });
 });
 
+describe("final turn", () => {
+  // A won run: one decision, then the final turn at the won phase, offering only rejoice.
+  const finalTurn: ViewerEvent[] = [
+    { type: "observation", seq: 2, observation: makeObservation(2, ["rejoice"], { phase: "run_won" }), frame: null, t: 4 },
+    { type: "request_started", seq: 2, kind: "final", attempt: 1, structuredOutput: false, t: 5 },
+    reply(2, 6, { kind: "final", reasoning: "looked back", content: '{"actionId":"rejoice"}' }),
+    { type: "answer", seq: 2, actionId: "rejoice", label: "Rejoice", invalid: null, t: 7 },
+  ];
+
+  it("shows the final turn as a decision card with its reasoning and label, and does not count it as a decision", () => {
+    const state = run(emptyFeed(), [started(), observation(1, 2), { type: "answer", seq: 1, actionId: "a", label: "label a", invalid: null, t: 3 }, ...finalTurn]);
+    expect(decisionCards(state.cards).map((card) => card.key)).toEqual(["d1", "d2"]);
+    expect(decisionCards(state.cards)[1]).toMatchObject({
+      phase: "run_won",
+      reasoning: "looked back",
+      actionId: "rejoice",
+      label: "Rejoice",
+      result: null,
+    });
+    expect(state.totals.decisions).toBe(1);
+  });
+
+  it("shows thinking while the final turn is asked, and acting once it has replied", () => {
+    const asking = run(emptyFeed(), [started(), ...finalTurn.slice(0, 2)]);
+    expect(statusText(asking)).toBe("THINKING");
+    const answering = run(asking, finalTurn.slice(2, 3));
+    expect(statusText(answering)).toBe("ACTING");
+  });
+});
+
 function manualStarted(t = 1000): ViewerEvent {
   return {
     type: "run_started",

@@ -33,4 +33,4 @@ Long runs don't fit in one conversation. When the conversation gets long, I'll a
 
 - If a move is refused, the result says why. Read the reason before trying again.
 - Dialogue is cleared for you. Text that appeared on screen shows up in the result.
-- When the run ends (won or lost), the session ends. There's no second run in the same session.
+- When the run ends (won or lost), you get one last turn to look back on the run, then the session ends. There's no second run in the same session.

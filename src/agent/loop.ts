@@ -10,9 +10,11 @@ import {
 } from "../viewer/events.js";
 import { parseAnswer } from "./answer.js";
 import type { AgentConfig } from "./config.js";
-import type { RunOutcome, TurnKind } from "./outcome.js";
+import type { EndedOutcome, RunOutcome, TurnKind } from "./outcome.js";
 import {
   buildMoveSchema,
+  finalAction,
+  finalPromptText,
   moveMessage,
   reAskMessage,
   renderLogEntry,
@@ -116,6 +118,8 @@ export interface AgentLoopDeps {
   systemPrompt: string;
   // The text of config.summaryPromptFile, sent as the last user message of a summary request.
   summaryPrompt: string;
+  // The text of config.finalTurnPromptFile, or null when the final turn is off.
+  finalTurnPrompt: string | null;
   artifacts: RunRecorder;
   signal: AbortSignal;
   log: (line: string) => void;
@@ -166,6 +170,13 @@ interface RequestBase {
 interface Reply {
   base: RequestBase;
   result: ChatResult;
+}
+
+// The answer to one decision: the reply that gave it and the action it chose.
+interface Answered {
+  reply: Reply;
+  actionId: string;
+  label: string;
 }
 
 const NOT_ATTEMPTED: ActRecord = { result: "not_attempted" };
@@ -234,11 +245,8 @@ class AgentRun {
       if (this.isAborted()) {
         return { outcome: "interrupted", message: "interrupted" };
       }
-      if (observation.phase === "run_won") {
-        return { outcome: "won", message: "the run was won" };
-      }
-      if (observation.phase === "run_lost") {
-        return { outcome: "lost", message: "the run was lost" };
+      if (observation.phase === "run_won" || observation.phase === "run_lost") {
+        return this.endRun(observation);
       }
       if (observation.phase === "unknown") {
         return this.dumpAndStop("the bridge reported phase unknown", observation);
@@ -266,9 +274,36 @@ class AgentRun {
     }
   }
 
-  // One decision: open the move in the history, ask the model (re-asking on invalid answers), then act on the chosen
-  // id. Returns the observation to continue from.
+  // One decision: ask the model for its answer, then act on the chosen id. Returns the observation to continue from.
   private async decide(observation: Observation, decision: Decision): Promise<Step<Observation>> {
+    const asked = await this.answer(observation, decision, "move");
+    if (!asked.ok) {
+      return asked;
+    }
+    const { reply, actionId, label } = asked.value;
+    const actOutcome = await this.act(actionId);
+    switch (actOutcome.kind) {
+      case "ok":
+        return this.acceptedMove(reply, actionId, label, actOutcome);
+      case "refused":
+        return this.refusedMove(reply, actionId, actOutcome);
+      case "timeout": {
+        const message = describe(actOutcome.error);
+        await this.deps.artifacts.appendTurn(answeredTurn(reply, actionId, null, { result: "timeout", error: message }));
+        return this.recoverStall(actOutcome.error, `act ${actionId}`);
+      }
+      case "failed": {
+        const message = describe(actOutcome.error);
+        await this.deps.artifacts.appendTurn(answeredTurn(reply, actionId, null, { result: "error", error: message }));
+        return { ok: false, stop: { outcome: "bridge_error", message } };
+      }
+    }
+  }
+
+  // Asks the model for one decision's answer and returns the chosen action. The move and the final turn both come
+  // through here: the request is re-asked on an invalid answer and resent on an empty one. The caller records the
+  // answer's turn and acts on it (or does not).
+  private async answer(observation: Observation, decision: Decision, kind: TurnKind): Promise<Step<Answered>> {
     const { config } = this.deps;
     const legalIds = decision.actions.map((action) => action.id);
     this.emit({ type: "observation", seq: observation.seq, observation });
@@ -296,7 +331,7 @@ class AgentRun {
         stream: config.stream,
       };
       const base: RequestBase = {
-        kind: "move",
+        kind,
         seq: observation.seq,
         phase: observation.phase,
         attempt,
@@ -378,24 +413,41 @@ class AgentRun {
       const actionId = parsed.actionId;
       const label = decision.actions.find((action) => action.id === actionId)?.label ?? actionId;
       this.emit({ type: "answer", seq: observation.seq, actionId, label, invalid: null });
-      const actOutcome = await this.act(actionId);
-      switch (actOutcome.kind) {
-        case "ok":
-          return this.acceptedMove(reply, actionId, label, actOutcome);
-        case "refused":
-          return this.refusedMove(reply, actionId, actOutcome);
-        case "timeout": {
-          const message = describe(actOutcome.error);
-          await this.deps.artifacts.appendTurn(answeredTurn(reply, actionId, null, { result: "timeout", error: message }));
-          return this.recoverStall(actOutcome.error, `act ${actionId}`);
-        }
-        case "failed": {
-          const message = describe(actOutcome.error);
-          await this.deps.artifacts.appendTurn(answeredTurn(reply, actionId, null, { result: "error", error: message }));
-          return { ok: false, stop: { outcome: "bridge_error", message } };
-        }
-      }
+      return { ok: true, value: { reply, actionId, label } };
     }
+  }
+
+  // The run has ended at a won or lost phase. The model gets one last turn when the final turn is on and the budget
+  // is not spent. A failure there is noted in the summary message; the outcome stays won or lost.
+  private async endRun(observation: Observation): Promise<Stop> {
+    const outcome: EndedOutcome = observation.phase === "run_won" ? "won" : "lost";
+    const message = outcome === "won" ? "the run was won" : "the run was lost";
+    const prompt = this.deps.finalTurnPrompt;
+    if (prompt === null || this.overBudget()) {
+      return { outcome, message };
+    }
+    const finished = await this.finalTurn(observation, outcome, prompt);
+    if (finished.ok) {
+      return { outcome, message };
+    }
+    this.notice(`final turn failed: ${finished.stop.message}`);
+    return { outcome, message: `${message}; the final turn failed: ${finished.stop.message}` };
+  }
+
+  // The final turn: the usual move message, with the observation's decision replaced by the final prompt and its one
+  // action. The chosen id is recorded but never sent to the bridge, so the game is not acted on.
+  private async finalTurn(observation: Observation, outcome: EndedOutcome, template: string): Promise<Step<void>> {
+    const decision: Decision = {
+      phase: observation.phase,
+      prompt: finalPromptText(template, outcome),
+      actions: [finalAction(outcome)],
+    };
+    const asked = await this.answer({ ...observation, decision }, decision, "final");
+    if (!asked.ok) {
+      return asked;
+    }
+    await this.deps.artifacts.appendTurn(answeredTurn(asked.value.reply, asked.value.actionId, null, NOT_ATTEMPTED));
+    return { ok: true, value: undefined };
   }
 
   // Whether a move request sends the response schema: always in mode true, never in mode false, and in auto mode

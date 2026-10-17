@@ -1,0 +1,1 @@
+The run is over: you {outcome}. This is your last turn, and nothing you choose now changes the game. Look back on the whole run in your reasoning: the decisions that mattered most, what went well, what you would do differently, and how it felt. Then answer with the one action offered.

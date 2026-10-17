@@ -10,4 +10,8 @@ export type RunOutcome =
   | "bridge_error"
   | "interrupted";
 
-export type TurnKind = "move" | "summary";
+// The outcomes a run ends with at the game's end screen. The final turn is asked only for these.
+export type EndedOutcome = Extract<RunOutcome, "won" | "lost">;
+
+// "final" is the last turn of a won or lost run (the final turn, see the loop).
+export type TurnKind = "move" | "summary" | "final";

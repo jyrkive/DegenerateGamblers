@@ -93,6 +93,18 @@ describe("StubModel", () => {
     expect(result.content).toBe('{"actionId":"new"}');
   });
 
+  it("answers the final turn with its one offered id, with or without a schema", async () => {
+    const withSchema = await new StubModel("first", 1).complete(moveRequest(["rejoice"]));
+    expect(withSchema.content).toBe('{"actionId":"rejoice"}');
+    const request: ChatRequest = {
+      ...moveRequest(["grieve"]),
+      responseSchema: null,
+      messages: [{ role: "system", content: "sys" }, observationMessage(["grieve"])],
+    };
+    const withoutSchema = await new StubModel("random", 9).complete(request);
+    expect(withoutSchema.content).toBe('{"actionId":"grieve"}');
+  });
+
   it("reports no provider or generation id", async () => {
     const result = await new StubModel("first", 1).complete(moveRequest(["a"]));
     expect(result.provider).toBeNull();

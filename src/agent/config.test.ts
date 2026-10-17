@@ -74,6 +74,16 @@ describe("loadAgentConfig", () => {
     await expect(loadAgentConfig(path)).rejects.toThrow(/structuredOutput/);
   });
 
+  it("accepts finalTurnPromptFile as a path or null and rejects an empty string", async () => {
+    const original = JSON.parse(await readFile(join(REPO_ROOT, "config", "agent.json"), "utf8")) as Record<string, unknown>;
+    const path = join(dir, "agent.json");
+    expect((await loadAgentConfig(join(REPO_ROOT, "config", "agent.json"))).finalTurnPromptFile).toBe("prompts/final-turn.md");
+    await writeFile(path, JSON.stringify({ ...original, finalTurnPromptFile: null }));
+    expect((await loadAgentConfig(path)).finalTurnPromptFile).toBeNull();
+    await writeFile(path, JSON.stringify({ ...original, finalTurnPromptFile: "" }));
+    await expect(loadAgentConfig(path)).rejects.toThrow(/finalTurnPromptFile/);
+  });
+
   it("rejects unknown keys, including the removed history and notes keys", async () => {
     const original = JSON.parse(await readFile(join(REPO_ROOT, "config", "agent.json"), "utf8")) as Record<string, unknown>;
     const path = join(dir, "agent.json");
