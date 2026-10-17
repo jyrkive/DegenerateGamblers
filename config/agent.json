@@ -26,7 +26,7 @@
     "prompts/game-primer.md"
   ],
   "profile": "agent",
-  "freshProfile": true,
+  "freshProfile": false,
   "timeScale": 1,
   "animationSpeed": null,
   "windowed": true,
