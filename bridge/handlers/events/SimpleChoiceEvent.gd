@@ -277,13 +277,21 @@ func _shown_cards(hosted, views) -> Array:
 	return [{"label": spec["label"], "cards": cards}]
 
 
+# The set cards of an event, as views. The set arrays are read with plain get() reads, and a card is skipped when it is
+# invalid, off the tree, hidden or queued for deletion: a card that has left the scene must not be touched.
 func _visible_views(cards, views) -> Array:
 	var result: Array = []
 	if not cards is Array:
 		return result
 	for card in cards:
-		if is_instance_valid(card) and not (card is Node and (card as Node).is_queued_for_deletion()):
-			result.append(views.card_view(card, true))
+		if not is_instance_valid(card) or not card is Node:
+			continue
+		var node := card as Node
+		if not node.is_inside_tree() or node.is_queued_for_deletion():
+			continue
+		if not (card is CanvasItem and (card as CanvasItem).is_visible_in_tree()):
+			continue
+		result.append(views.card_view(card, true))
 	return result
 
 

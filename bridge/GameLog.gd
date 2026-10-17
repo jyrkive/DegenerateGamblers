@@ -33,9 +33,6 @@ const DISCARD_STATE := "DiscardPhase"
 const CHARM_IDLE := "default"
 # How close a damage origin must be to a card's centre, a charm's position or the stake cost's position to be that source.
 const ORIGIN_TOLERANCE := 6.0
-# A shown sword that moves this far in one frame is a candidate new instance. A fast sweep also moves this far in one
-# frame, so a candidate counts only when it sits at an origin (see _track_sword).
-const SWORD_RESHOW_DISTANCE := 120.0
 # A card move's text waits until the card has stopped at its destination with its face shown: at least MOVE_MIN_FRAMES
 # frames after the move, and at most MOVE_MAX_FRAMES, after which it reads the view it has.
 const MOVE_MIN_FRAMES := 2
@@ -45,7 +42,6 @@ var _views: Variant
 var _observer: Variant
 # Entries the game's signals produced since the last track call. The signals fire outside the bridge's frame.
 var _signalled: Array[Dictionary] = []
-var _controller: Node = null
 var _controller_id := 0
 # The previous frame's values. An empty dictionary means there is no baseline yet, so the first frame adds no entries.
 var _run_values: Dictionary = {}
@@ -61,7 +57,7 @@ var _bubbles: Dictionary = {}
 var _open: Dictionary = {}
 # True while the bridge performs the player's own stand action; the game's signal for that stand is then skipped.
 var _player_stand_open := false
-# Per sword, by instance id: whether it was shown last frame, the text it showed and its last position.
+# Per sword, by instance id: whether it was shown last frame and the text it showed.
 var _swords: Dictionary = {}
 # Per lucky charm, by instance id: its back spiral's animation and frame in the last frame.
 var _charms: Dictionary = {}
@@ -100,7 +96,7 @@ func track(ctx: Dictionary) -> Array[Dictionary]:
 		_track_encounter(controller, entries)
 	else:
 		_forget_encounter()
-	_track_bubbles(macro, entries)
+	_track_bubbles(macro, encounter, entries)
 	return entries
 
 
@@ -304,7 +300,9 @@ func _track_attributions(controller: Node, entries: Array[Dictionary]) -> void:
 
 
 # The sword of a side's ID card is shown once per damage instance, at the instance's origin, and sweeps to the card. A
-# shown sword with new label text, or one that jumped back to its origin, is a new instance.
+# new instance is a sword that becomes visible after being hidden (a re-show right after a hide counts too), or one whose
+# label text changes while it stays visible. A sweep that moves the sword far in one frame is not a new instance: a
+# fast sweep does that while the same instance stays visible.
 func _track_sword(side: Node, player: Node, opponent: Node, entries: Array[Dictionary]) -> void:
 	var id_card := side.get_node_or_null(ID_CARD_NODE)
 	if id_card == null:
@@ -313,43 +311,26 @@ func _track_sword(side: Node, player: Node, opponent: Node, entries: Array[Dicti
 	if sword == null:
 		return
 	var key := sword.get_instance_id()
-	var state: Dictionary = _swords.get(key, {"shown": false, "text": "", "position": Vector2.ZERO})
+	var state: Dictionary = _swords.get(key, {"shown": false, "text": ""})
 	if not sword.is_visible_in_tree():
 		state["shown"] = false
 	else:
 		var label := sword.get_node_or_null(SWORD_LABEL_NODE) as Label
 		var text := label.text if label != null else ""
-		var last_position: Vector2 = state["position"]
-		var jumped: bool = sword.global_position.distance_to(last_position) > SWORD_RESHOW_DISTANCE
-		if not state["shown"] or text != state["text"] or jumped:
-			# A new instance starts at its origin. A sword seen away from every origin is mid-sweep: a frame that
-			# moved it far, or a re-show during the sweep. Logging it again would double the damage entry.
-			var at_origin := _has_origin(sword.global_position, player, opponent)
-			_log_sword_trigger(sword, state, text, jumped, at_origin)
-			if at_origin:
-				entries.append(_damage_entry(sword, side, player, opponent, text))
+		if not state["shown"] or text != state["text"]:
+			_log_sword_trigger(sword, state, text)
+			entries.append(_damage_entry(sword, side, player, opponent, text))
 		state["shown"] = true
 		state["text"] = text
-		state["position"] = sword.global_position
 	_swords[key] = state
 
 
-# Whether a position is the origin of a damage instance: a play-pile card's centre, a lucky charm, or the stake cost.
-func _has_origin(origin: Vector2, player: Node, opponent: Node) -> bool:
-	for side in [player, opponent]:
-		if side == null:
-			continue
-		if _card_at(origin, side) != null or _charm_at(origin, side) != null:
-			return true
-	return _near(HighStakesUtils.get_modifier_chip_center(), origin)
-
-
-# Dev runs only: each sword trigger, with why it fired and whether it is at an origin (logged) or mid-sweep (skipped).
-func _log_sword_trigger(sword: Node2D, state: Dictionary, text: String, jumped: bool, at_origin: bool) -> void:
+# Dev runs only: each sword trigger, with the state it changed from.
+func _log_sword_trigger(sword: Node2D, state: Dictionary, text: String) -> void:
 	if not ("--harness-dev" in OS.get_cmdline_user_args()):
 		return
-	print("Harness: sword trigger text=%s shown_before=%s text_before=%s jumped=%s at=%s origin=%s" % [
-		text, str(state["shown"]), str(state["text"]), str(jumped), str(sword.global_position), str(at_origin)])
+	print("Harness: sword trigger text=%s shown_before=%s text_before=%s at=%s" % [
+		text, str(state["shown"]), str(state["text"]), str(sword.global_position)])
 
 
 func _damage_entry(sword: Node2D, side: Node, player: Node, opponent: Node, text: String) -> Dictionary:
@@ -479,7 +460,6 @@ func _collect_cards(side: Node, is_player: bool, out: Dictionary) -> void:
 				"who": who,
 				"name": _shown_card_name(card, is_player, pile_name, moon),
 				"pile": pile_name,
-				"card": card,
 				"is_player": is_player,
 				"moon": moon,
 				"locked": card.get("card_locked") == true,
@@ -516,11 +496,18 @@ func _settle_moves(force: bool) -> void:
 	_moves = waiting
 
 
+# The move's card, resolved from its instance id each time: the card may have been freed since the move began.
+func _move_card(move: Dictionary) -> Node2D:
+	var card: Object = instance_from_id(int(move["card_id"]))
+	if not is_instance_valid(card):
+		return null
+	return card as Node2D
+
+
 func _move_settled(move: Dictionary) -> bool:
-	var card = move["card"]
-	if not is_instance_valid(card) or not (card as Node).is_inside_tree():
+	var node := _move_card(move)
+	if node == null or not node.is_inside_tree():
 		return false
-	var node := card as Node2D
 	var still: bool = node.global_position == move["position"]
 	move["position"] = node.global_position
 	var shown := _shown_card_name(node, move["is_player"], move["to"], move["moon"]) != ""
@@ -529,10 +516,10 @@ func _move_settled(move: Dictionary) -> bool:
 
 # The move's text: the card's view at its destination, or the view it had in its source pile when the destination hides it.
 func _resolve_move(move: Dictionary) -> void:
-	var card = move["card"]
+	var node := _move_card(move)
 	var now := ""
-	if is_instance_valid(card):
-		now = _shown_card_name(card, move["is_player"], move["to"], move["moon"])
+	if node != null:
+		now = _shown_card_name(node, move["is_player"], move["to"], move["moon"])
 	move["entry"]["text"] = "%s: %s %s -> %s" % [move["who"], _moved_name(move["from_name"], now), move["from"], move["to"]]
 
 
@@ -550,7 +537,7 @@ func _compare_cards(previous: Dictionary, current: Dictionary, entries: Array[Di
 			var entry := _entry("card", "")
 			entries.append(entry)
 			_moves.append({
-				"entry": entry, "card": now["card"], "is_player": now["is_player"], "moon": now["moon"],
+				"entry": entry, "card_id": int(id), "is_player": now["is_player"], "moon": now["moon"],
 				"who": now["who"], "from": previous[id]["pile"], "to": now["pile"],
 				"from_name": previous[id]["name"], "frames": 0, "position": Vector2.ZERO,
 			})
@@ -564,9 +551,13 @@ func _compare_cards(previous: Dictionary, current: Dictionary, entries: Array[Di
 
 # Error bubbles are found by polling: a Card's own label, and the labels Utilities.show_custom_error adds to a parent (in
 # the error_label group). A bubble is one entry each time it appears; it stays on screen for its own time.
-func _track_bubbles(macro: Node, entries: Array[Dictionary]) -> void:
+func _track_bubbles(macro: Node, encounter: bool, entries: Array[Dictionary]) -> void:
+	if not macro.is_inside_tree():
+		return
 	var shown: Dictionary = {}
-	_collect_card_bubbles(macro, shown)
+	# The card bubbles are card tracking, so they are looked for only in an encounter. The group's labels are not.
+	if encounter:
+		_collect_card_bubbles(macro, shown)
 	for label in macro.get_tree().get_nodes_in_group(ERROR_GROUP):
 		if label is Label and label.is_visible_in_tree():
 			shown[label.get_instance_id()] = "Blocked: %s" % str(label.text).strip_edges()
@@ -585,14 +576,20 @@ func _collect_card_bubbles(node: Node, shown: Dictionary) -> void:
 		_collect_card_bubbles(child, shown)
 
 
+# The encounter's GameController, resolved from its instance id each time it is needed. Null when it has been freed.
+func _live_controller() -> Node:
+	var controller: Object = instance_from_id(_controller_id)
+	if not is_instance_valid(controller):
+		return null
+	return controller as Node
+
+
 func _connect_controller(controller: Node) -> void:
 	if not is_instance_valid(controller):
-		_controller = null
 		_controller_id = 0
 		return
 	if controller.get_instance_id() == _controller_id:
 		return
-	_controller = controller
 	_controller_id = controller.get_instance_id()
 	_connect(controller.get_node_or_null(INPUT_STAND_NODE), "has_stood", "_on_has_stood")
 	_connect(controller.get_node_or_null(SCORE_UPDATE_NODE), "player_bust_limit_exceeded", "_on_player_busted")
@@ -626,7 +623,7 @@ func _on_has_stood(current_player: Object, other_player: Object) -> void:
 	if is_player and _player_stand_open:
 		return
 	var other_key := PLAYER_RESULT if _is_player(other_player) else OPPONENT_RESULT
-	_signalled.append(_entry("stand", _stand_text(is_player, _result_stood(_controller, other_key))))
+	_signalled.append(_entry("stand", _stand_text(is_player, _result_stood(_live_controller(), other_key))))
 
 
 func _stand_text(is_player: bool, other_stood: bool) -> String:

@@ -64,12 +64,16 @@ func perform(ctx: Dictionary, action_id: String) -> bool:
 	return true
 
 
-# Chips and each reward card's shroud state: a reveal changes both without changing the card's place.
+# Chips, the game's interaction state, the skip button's disabled state, and each reward card's shroud state: a reveal
+# changes the shroud without changing the card's place, and the skip button can change without any card changing.
 func fingerprint(ctx: Dictionary) -> String:
 	var ui = _choice_ui(ctx)
 	if ui == null:
 		return ""
-	var parts: Array[String] = ["chips=%d" % _chips(ctx)]
+	var parts: Array[String] = ["chips=%d" % _chips(ctx), "state=%d" % int(InteractionState.current_state)]
+	var skip_button: Variant = ui.get(SKIP_BUTTON)
+	var skip_disabled: bool = is_instance_valid(skip_button) and (skip_button as Object).get("is_disabled") == true
+	parts.append("skip_disabled=%s" % str(skip_disabled))
 	for property in CARD_PROPERTIES:
 		var card = ui.get(property)
 		parts.append("-" if not is_instance_valid(card) else "%s/%s" % [str(bool(card.card_shrouded)), str(bool(card.card_facedown))])
