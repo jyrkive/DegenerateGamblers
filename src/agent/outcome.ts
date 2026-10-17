@@ -4,6 +4,7 @@ export type RunOutcome =
   | "won"
   | "lost"
   | "max_decisions"
+  | "floor_complete"
   | "budget"
   | "agent_error"
   | "rejections"

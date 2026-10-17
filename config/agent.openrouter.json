@@ -23,6 +23,7 @@
   "maxInvalidRetries": 3,
   "maxConsecutiveRejections": 5,
   "maxDecisions": 3000,
+  "stopAfterFloor": null,
   "maxCostUsdPerRun": 5,
   "requestTimeoutMs": 600000,
   "httpRetries": 5,

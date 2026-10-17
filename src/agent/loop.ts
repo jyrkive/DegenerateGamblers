@@ -247,6 +247,8 @@ class AgentRun {
   private costUsd = 0;
   private costWarned = false;
   private lastObservation: Observation | null = null;
+  // Whether an observation has shown run.floor equal to stopAfterFloor. Leaving a floor counts only after that.
+  private floorSeen = false;
   // The memory paths loaded in the current history: auto-loaded, saved, or loaded by an op. Cleared at a summary reset.
   private readonly memoryLoaded = new Set<string>();
   // The memory index the system prompt shows. A summary message repeats the index only when it has changed since.
@@ -305,6 +307,10 @@ class AgentRun {
       if (observation.phase === "unknown") {
         return this.dumpAndStop("the bridge reported phase unknown", observation);
       }
+      const left = this.leftStopFloor(observation);
+      if (left !== null) {
+        return left;
+      }
       if (this.decisions >= this.deps.config.maxDecisions) {
         return { outcome: "max_decisions", message: `reached ${String(this.decisions)} accepted actions` };
       }
@@ -335,6 +341,22 @@ class AgentRun {
       }
       observation = step.value;
     }
+  }
+
+  // The stopAfterFloor limit (architecture.md section 5.1). The run has left the floor once it has been on it and then
+  // either shows another non-empty floor, or reaches land_card_choice while still on it (the floor is chosen there).
+  // Checked before any decision is asked, so the model is never asked about the screen that leaves the floor.
+  private leftStopFloor(observation: Observation): Stop | null {
+    const target = this.deps.config.stopAfterFloor;
+    if (target === null) {
+      return null;
+    }
+    const floor = observation.run?.floor ?? "";
+    if (floor === target) {
+      this.floorSeen = true;
+      return observation.phase === "land_card_choice" ? floorStop(target) : null;
+    }
+    return this.floorSeen && floor !== "" ? floorStop(target) : null;
   }
 
   // One decision: ask the model for its answer, then act on the chosen id. Returns the observation to continue from.
@@ -1091,6 +1113,10 @@ function finalRunOf(run: RunState | null): FinalRun | null {
     chips: run.chips,
     encounterCount: run.encounterCount,
   };
+}
+
+function floorStop(floor: string): Stop {
+  return { outcome: "floor_complete", message: `left ${floor}: stopAfterFloor` };
 }
 
 function toReplyUsage(result: ChatResult): ReplyUsage {

@@ -235,6 +235,8 @@ export function outcomeLabel(outcome: RunOutcome): string {
       return "lost";
     case "max_decisions":
       return "max decisions reached";
+    case "floor_complete":
+      return "floor complete";
     case "budget":
       return "budget reached";
     case "agent_error":

@@ -206,6 +206,27 @@ describe("loadAgentConfig startingDeck and unlockAll", () => {
   });
 });
 
+describe("loadAgentConfig stopAfterFloor", () => {
+  // The committed config with the given fields set (or removed, for undefined).
+  async function configWith(fields: Record<string, unknown>): Promise<string> {
+    const original = JSON.parse(await readFile(join(REPO_ROOT, "config", "agent.json"), "utf8")) as Record<string, unknown>;
+    const path = join(dir, "agent.json");
+    await writeFile(path, JSON.stringify({ ...original, ...fields }));
+    return path;
+  }
+
+  it("accepts null (off) and a floor name", async () => {
+    expect((await loadAgentConfig(await configWith({ stopAfterFloor: null }))).stopAfterFloor).toBeNull();
+    expect((await loadAgentConfig(await configWith({ stopAfterFloor: "tavern" }))).stopAfterFloor).toBe("tavern");
+  });
+
+  it("rejects an empty floor name, a non-string, and a config without the key", async () => {
+    await expect(loadAgentConfig(await configWith({ stopAfterFloor: "" }))).rejects.toThrow(/stopAfterFloor/);
+    await expect(loadAgentConfig(await configWith({ stopAfterFloor: 1 }))).rejects.toThrow(/stopAfterFloor/);
+    await expect(loadAgentConfig(await configWith({ stopAfterFloor: undefined }))).rejects.toThrow(/stopAfterFloor/);
+  });
+});
+
 describe("loadManualViewerConfig", () => {
   it("reads the port and fps of the viewer object of the committed config", async () => {
     const original = JSON.parse(await readFile(join(REPO_ROOT, "config", "agent.json"), "utf8")) as {

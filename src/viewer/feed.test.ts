@@ -448,6 +448,7 @@ describe("feed labels", () => {
   it("names the outcomes and phases in words", () => {
     expect(outcomeLabel("won")).toBe("won");
     expect(outcomeLabel("bridge_error")).toBe("bridge error");
+    expect(outcomeLabel("floor_complete")).toBe("floor complete");
     expect(phaseLabel("encounter_choice")).toBe("encounter choice");
   });
 

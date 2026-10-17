@@ -412,6 +412,7 @@ function exitCodeOf(outcome: RunOutcome): number {
     case "won":
     case "lost":
     case "max_decisions":
+    case "floor_complete":
     case "budget":
       return 0;
     case "agent_error":

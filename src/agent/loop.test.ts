@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ChatMessage, ChatModel, ChatRequest } from "../chat/types.js";
-import type { ActResult, Observation } from "../protocol/index.js";
+import type { ActResult, Observation, RunState } from "../protocol/index.js";
 import type { AgentConfig } from "./config.js";
 import { buildMoveSchema } from "./prompt.js";
 import {
@@ -96,6 +96,23 @@ function messagesAt(model: ScriptedModel, index: number): ChatMessage[] {
   return [...requestAt(model, index).messages];
 }
 
+// An observation on the given floor (run.floor), in the given phase.
+function onFloor(seq: number, floor: string, actionIds: readonly string[], phase: Observation["phase"] = "encounter"): Observation {
+  const state: RunState = {
+    seed: "seed",
+    floor,
+    encounterCount: 1,
+    hp: 10,
+    maxHp: 10,
+    chips: 0,
+    deck: [],
+    relics: [],
+    luckyCharms: [],
+    room: null,
+  };
+  return makeObservation(seq, actionIds, { phase, run: state });
+}
+
 describe("runAgentRun: moves", () => {
   it("plays moves until the run is lost", async () => {
     const out = await run({
@@ -182,6 +199,75 @@ describe("runAgentRun: moves", () => {
     });
     expect(out.summary.outcome).toBe("max_decisions");
     expect(out.summary.decisions).toBe(1);
+  });
+
+  it("stops floor_complete once the floor has been left to another floor, with no final turn", async () => {
+    const out = await run({
+      config: { stopAfterFloor: "floor_1" },
+      finalTurn: "FINAL TURN",
+      waits: [onFloor(1, "floor_1", ["a"])],
+      replies: [reply(ANSWER_A), reply(ANSWER_A)],
+      acts: [actOk(onFloor(2, "floor_1", ["a"])), actOk(onFloor(3, "floor_2", ["a"]))],
+    });
+    expect(out.summary.outcome).toBe("floor_complete");
+    expect(out.summary.message).toBe("left floor_1: stopAfterFloor");
+    expect(out.summary.decisions).toBe(2);
+    expect(out.summary.finalRun?.floor).toBe("floor_2");
+    expect(out.bridge.acts).toEqual(["a", "a"]);
+    expect(out.model.requests).toHaveLength(2);
+    expect(out.recorder.turns).toHaveLength(2);
+  });
+
+  it("stops floor_complete at land_card_choice on the floor, before the model is asked about that screen", async () => {
+    const out = await run({
+      config: { stopAfterFloor: "floor_1" },
+      waits: [onFloor(1, "floor_1", ["a"])],
+      replies: [reply(ANSWER_A)],
+      acts: [actOk(onFloor(2, "floor_1", ["a", "b"], "land_card_choice"))],
+    });
+    expect(out.summary.outcome).toBe("floor_complete");
+    expect(out.summary.message).toBe("left floor_1: stopAfterFloor");
+    expect(out.summary.decisions).toBe(1);
+    expect(out.bridge.acts).toEqual(["a"]);
+    expect(out.model.requests).toHaveLength(1);
+  });
+
+  it("does not stop before the floor has been seen, even on another floor or at land_card_choice", async () => {
+    const out = await run({
+      config: { stopAfterFloor: "floor_1" },
+      waits: [onFloor(1, "floor_2", ["a"], "land_card_choice")],
+      replies: [reply(ANSWER_A), reply(ANSWER_A)],
+      acts: [actOk(onFloor(2, "floor_3", ["a"])), actOk(terminal(3, "run_lost"))],
+    });
+    expect(out.summary.outcome).toBe("lost");
+    expect(out.summary.decisions).toBe(2);
+    expect(out.model.requests).toHaveLength(2);
+  });
+
+  it("does not count an observation with no run as leaving the floor", async () => {
+    const out = await run({
+      config: { stopAfterFloor: "floor_1" },
+      waits: [onFloor(1, "floor_1", ["a"])],
+      replies: [reply(ANSWER_A), reply(ANSWER_A)],
+      acts: [actOk(makeObservation(2, ["a"])), actOk(terminal(3, "run_lost"))],
+    });
+    expect(out.summary.outcome).toBe("lost");
+    expect(out.summary.decisions).toBe(2);
+  });
+
+  it("plays on through the floor and its land_card_choice when stopAfterFloor is null", async () => {
+    const out = await run({
+      waits: [onFloor(1, "floor_1", ["a"])],
+      replies: [reply(ANSWER_A), reply(ANSWER_A), reply(ANSWER_A)],
+      acts: [
+        actOk(onFloor(2, "floor_1", ["a"], "land_card_choice")),
+        actOk(onFloor(3, "floor_2", ["a"])),
+        actOk(terminal(4, "run_won")),
+      ],
+    });
+    expect(out.summary.outcome).toBe("won");
+    expect(out.bridge.acts).toEqual(["a", "a", "a"]);
+    expect(out.model.requests).toHaveLength(3);
   });
 
   it("stops with budget when the summed cost reaches the limit, before acting", async () => {

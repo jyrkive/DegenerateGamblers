@@ -27,6 +27,7 @@ export function testConfig(overrides: Partial<AgentConfig> = {}): AgentConfig {
     maxInvalidRetries: 3,
     maxConsecutiveRejections: 5,
     maxDecisions: 100,
+    stopAfterFloor: null,
     maxCostUsdPerRun: 5,
     requestTimeoutMs: 1000,
     httpRetries: 0,

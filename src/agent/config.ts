@@ -69,6 +69,9 @@ export const agentConfigSchema = z
     maxInvalidRetries: z.number().int().nonnegative(),
     maxConsecutiveRejections: z.number().int().positive(),
     maxDecisions: z.number().int().positive(),
+    // The run ends cleanly once the player has been on this floor (run.floor) and has left it (architecture.md section
+    // 5.1). Null turns the limit off.
+    stopAfterFloor: z.string().min(1).nullable(),
     maxCostUsdPerRun: z.number().nonnegative(),
     requestTimeoutMs: z.number().int().positive(),
     httpRetries: z.number().int().nonnegative(),
