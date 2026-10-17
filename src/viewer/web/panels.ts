@@ -1,6 +1,7 @@
 import type { Observation } from "../../protocol/observation.js";
 import { headerTitle, modelTilesShown, runElapsedMs, statusText, type FeedState } from "../feed.js";
 import { contextPercent, formatCount, formatDuration, formatPercent, formatTokens } from "../format.js";
+import { isDifficultyChip } from "../relics.js";
 import { statusTable, type StatusRow, type StatusTable } from "../status.js";
 import { el } from "./dom.js";
 
@@ -127,7 +128,8 @@ function barCell(row: StatusRow): HTMLTableCellElement {
   return cell;
 }
 
-// The run's deck size, its relics and its lucky charms, each with its text. Lucky charms show only when there are any.
+// The run's deck size, its relics and its lucky charms, each with its text. The difficulty chip is not a relic the
+// player picked, so it is left out of the relics. Lucky charms show only when there are any.
 export function renderDeckAndRelics(observation: Observation | null, container: HTMLElement): void {
   container.replaceChildren();
   const run = observation?.run ?? null;
@@ -136,7 +138,8 @@ export function renderDeckAndRelics(observation: Observation | null, container: 
   }
   container.append(el("p", "deck-size", `Deck: ${formatCount(run.deck.length)} cards`));
   container.append(el("h3", "pane-label", "Relics"));
-  container.append(itemList(run.relics.map((relic) => ({ name: relic.name, text: relic.text }))));
+  const relics = run.relics.filter((relic) => !isDifficultyChip(relic.id));
+  container.append(itemList(relics.map((relic) => ({ name: relic.name, text: relic.text }))));
   if (run.luckyCharms.length > 0) {
     container.append(el("h3", "pane-label", "Lucky charms"));
     container.append(itemList(run.luckyCharms.map((charm) => ({ name: charm.name, text: charm.text }))));
