@@ -279,7 +279,7 @@ func _handle_request(request: Dictionary) -> Dictionary:
 			return await _wait(id, params)
 		"act":
 			return await _act(id, params)
-		"dev_goto_room", "dev_set_chips", "dev_list_rooms", "dev_charm_texts", "dev_add_card", "dev_script_error":
+		"dev_goto_room", "dev_set_chips", "dev_list_rooms", "dev_charm_texts", "dev_add_card", "dev_add_charm", "dev_script_error":
 			return await _dev(id, str(request["method"]), params)
 		_:
 			return _error(id, "unknown_method", "unknown method: " + str(request["method"]))
@@ -389,6 +389,8 @@ func _dev(id: int, method: String, params: Dictionary) -> Dictionary:
 			return await _dev_goto_room(id, params)
 		"dev_add_card":
 			return await _dev_add_card(id, params)
+		"dev_add_charm":
+			return await _dev_add_charm(id, params)
 		"dev_script_error":
 			return await _dev_script_error(id, params)
 		_:
@@ -507,6 +509,77 @@ func _dev_add_card(id: int, params: Dictionary) -> Dictionary:
 	card.queue_free()
 	_discard_settled()
 	return await _wait(id, params)
+
+
+# Gives the player a lucky charm the way the game's debug charm picker does: the logical list gets {ID, X_VAL}, then
+# initialise_lucky_charms rebuilds every charm node, so old node references are stale and are never kept. Broken
+# Mirror's pickup effect then runs on the new node without an await. The other pickup effects (Black Spot, Cereal,
+# White Elephant) are skipped and the result says so in skippedEffect. Collection stats are not touched.
+func _dev_add_charm(id: int, params: Dictionary) -> Dictionary:
+	var raw: Variant = params.get("id", null)
+	var charm_id := -1
+	if typeof(raw) == TYPE_INT:
+		charm_id = int(raw)
+	elif typeof(raw) == TYPE_FLOAT and is_finite(raw) and raw == floorf(raw):
+		charm_id = int(raw)
+	else:
+		return _error(id, "bad_params", "id must be a whole number")
+	if not LuckyCharmList.LUCKY_CHARM_DICTIONARY.has(charm_id):
+		return _error(id, "bad_params", "unknown charm: " + str(charm_id))
+	var timeout_ms := _read_timeout(params)
+	if timeout_ms < 0:
+		return _error(id, "bad_params", "timeoutMs must be a positive number")
+	var before := _compute_frame()
+	if not _is_settled(before):
+		return _error(id, "illegal_action", "decision is not settled", _observation(before))
+	if before["phase"] == PHASE_ENCOUNTER or before["phase"] == PHASE_ENCOUNTER_CHOICE:
+		return _error(id, "illegal_action", "dev_add_charm is not allowed inside an encounter", _observation(before))
+	var macro: Variant = before["ctx"]["macro"]
+	if macro == null:
+		return _error(id, "illegal_action", "no run in progress", _observation(before))
+	var held_charms: Variant = macro.get("player_lucky_charms")
+	if typeof(held_charms) != TYPE_ARRAY:
+		return _error(id, "illegal_action", "the run has no lucky charm list", _observation(before))
+	for held in held_charms:
+		if typeof(held) == TYPE_DICTIONARY and int(held.get(DataAccess.ID, -1)) == charm_id:
+			return _error(id, "bad_params", "charm already held: " + str(charm_id))
+	var controller: Variant = macro.get("lucky_charm_controller")
+	if not is_instance_valid(controller):
+		return _error(id, "illegal_action", "lucky charm controller is not available", _observation(before))
+	var entry: Dictionary = LuckyCharmList.LUCKY_CHARM_DICTIONARY[charm_id]
+	held_charms.append({DataAccess.ID: charm_id, DataAccess.X_VAL: entry[DataAccess.X_VAL]})
+	controller.initialise_lucky_charms(held_charms)
+	var charm_list: Variant = controller.get("lucky_charm_list")
+	var new_charm: Variant = null
+	if typeof(charm_list) == TYPE_ARRAY and not (charm_list as Array).is_empty():
+		new_charm = (charm_list as Array).back()
+	var skipped := false
+	var pickup_started := false
+	var pickup_done: Dictionary = {"done": false}
+	if is_instance_valid(new_charm) and Utilities.object_has_effect_type(new_charm, LuckyCharmParameters.EFFECT_LUCKY_CHARM_REWARD_CHOSEN):
+		if charm_id == LuckyCharmList.Charm.BROKEN_MIRROR:
+			# The effect finishes with lucky_charm_taken_effect_completed on the charm node, as the game's reward event waits for it.
+			new_charm.lucky_charm_taken_effect_completed.connect(_mark_pickup_done.bind(pickup_done), CONNECT_ONE_SHOT)
+			new_charm.effect_resource.enact_lucky_charm_taken_effect(macro, new_charm)
+			pickup_started = true
+		else:
+			skipped = true
+	# The room choice must not settle while the pickup effect is still adding its cards, so wait for its completion.
+	if pickup_started:
+		var deadline := Time.get_ticks_msec() + timeout_ms
+		while not bool(pickup_done["done"]) and is_instance_valid(new_charm) and Time.get_ticks_msec() < deadline:
+			await get_tree().process_frame
+		if not bool(pickup_done["done"]):
+			return _error(id, "timeout", "the pickup effect of charm %d did not finish" % charm_id, _observation(_compute_frame()))
+	_discard_settled()
+	var waited: Dictionary = await _wait(id, params)
+	if waited.get("ok", false):
+		(waited["result"] as Dictionary)["skippedEffect"] = skipped
+	return waited
+
+
+func _mark_pickup_done(pickup_done: Dictionary) -> void:
+	pickup_done["done"] = true
 
 
 func _is_non_negative_int(value: Variant) -> bool:

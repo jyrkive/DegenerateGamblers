@@ -4,6 +4,7 @@ import {
   actResultSchema,
   bridgeEventSchema,
   configureResultSchema,
+  devAddCharmResultSchema,
   devCharmTextsResultSchema,
   devListRoomsResultSchema,
   framesResultSchema,
@@ -17,6 +18,8 @@ import {
   type ConfigureParams,
   type ConfigureResult,
   type DevAddCardParams,
+  type DevAddCharmParams,
+  type DevAddCharmResult,
   type DevCharmTextsResult,
   type DevGotoRoomParams,
   type DevListRoomsResult,
@@ -167,6 +170,17 @@ export class BridgeClient {
     return this.request(
       "dev_add_card",
       waitResultSchema,
+      params,
+      (timeoutMs ?? DEFAULT_BRIDGE_TIMEOUT_MS) + CLIENT_TIMEOUT_MARGIN_MS,
+    );
+  }
+
+  // Gives the player a lucky charm by its id, as the game's debug charm picker does. Outside encounters only.
+  devAddCharm(id: number, timeoutMs?: number): Promise<DevAddCharmResult> {
+    const params: DevAddCharmParams = timeoutMs === undefined ? { id } : { id, timeoutMs };
+    return this.request(
+      "dev_add_charm",
+      devAddCharmResultSchema,
       params,
       (timeoutMs ?? DEFAULT_BRIDGE_TIMEOUT_MS) + CLIENT_TIMEOUT_MARGIN_MS,
     );

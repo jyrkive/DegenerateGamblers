@@ -280,6 +280,53 @@ describe("BridgeClient dev methods", () => {
     }
   });
 
+  it("sends dev_add_charm with the charm id and returns the settled observation with skippedEffect", async () => {
+    const bridge = await startFakeBridge((socket, request) => {
+      socket.write(encodeResponse(request.id, { ...OBSERVATION, skippedEffect: true }));
+    });
+    const client = await BridgeClient.connect(bridge.port);
+    try {
+      expect(await client.devAddCharm(2)).toEqual({ ...OBSERVATION, skippedEffect: true });
+      expect(bridge.requests).toEqual([{ id: 1, method: "dev_add_charm", params: { id: 2 } }]);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("accepts dev_add_charm without skippedEffect and sends the timeout when one is given", async () => {
+    const bridge = await startFakeBridge((socket, request) => {
+      socket.write(encodeResponse(request.id, OBSERVATION));
+    });
+    const client = await BridgeClient.connect(bridge.port);
+    try {
+      expect(await client.devAddCharm(31, 500)).toEqual(OBSERVATION);
+      expect(bridge.requests).toEqual([{ id: 1, method: "dev_add_charm", params: { id: 31, timeoutMs: 500 } }]);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it.each([
+    ["an unknown id", 999, "unknown charm: 999"],
+    ["a non-integral id", 51.5, "id must be a whole number"],
+    ["an already-held id", 51, "charm already held: 51"],
+  ])("surfaces the bridge's bad_params for %s", async (description, id, message) => {
+    const bridge = await startFakeBridge((socket, request) => {
+      socket.write(
+        `${JSON.stringify({ id: request.id, ok: false, error: { code: "bad_params", message, details: null } })}\n`,
+      );
+    });
+    const client = await BridgeClient.connect(bridge.port);
+    try {
+      const error: unknown = await client.devAddCharm(id).catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(BridgeError);
+      expect(error).toMatchObject({ code: "bad_params", message });
+      expect(bridge.requests).toEqual([{ id: 1, method: "dev_add_charm", params: { id } }]);
+    } finally {
+      await client.close();
+    }
+  });
+
   it("parses dev_charm_texts and rejects a charm without text", async () => {
     const charms = [{ id: 57, name: "Ladder", text: "Deal 3 more damage." }];
     const bridge = await startFakeBridge((socket, request) => {

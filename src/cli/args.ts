@@ -35,6 +35,8 @@ export interface EventTestOptions {
   chips: number | undefined;
   // Card ids to add to the run deck before the room is entered, in the order given. Empty keeps the deck.
   addCards: string[];
+  // Lucky charm ids to give the player before the room is entered, after addCards, in the order given.
+  addCharms: number[];
   policy: SmokePolicy;
   seed: number | undefined;
 }
@@ -227,6 +229,7 @@ function parseEventTestOptions(args: readonly string[]): EventTestOptions {
     room: "",
     chips: undefined,
     addCards: [],
+    addCharms: [],
     policy: DEFAULT_EVENT_TEST_POLICY,
     seed: undefined,
   };
@@ -243,6 +246,10 @@ function parseEventTestOptions(args: readonly string[]): EventTestOptions {
         break;
       case "--add-card":
         options.addCards.push(parseCardId(readValue(args, index, flag), flag));
+        index += 1;
+        break;
+      case "--add-charm":
+        options.addCharms.push(parseNonNegativeInteger(readValue(args, index, flag), flag));
         index += 1;
         break;
       case "--policy":

@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   cardOptionViewSchema,
   decisionSchema,
+  devAddCharmParamsSchema,
+  devAddCharmResultSchema,
   encounterStateSchema,
   logEntrySchema,
   observationSchema,
@@ -331,5 +333,29 @@ describe("protocol schemas", () => {
   it("rejects a game log entry with an unknown event or no text", () => {
     expect(logEntrySchema.safeParse({ kind: "game", event: "burn", text: "text" }).success).toBe(false);
     expect(logEntrySchema.safeParse({ kind: "game", event: "hp" }).success).toBe(false);
+  });
+
+  it("accepts a whole charm id for dev_add_charm and rejects a non-integral one", () => {
+    expect(devAddCharmParamsSchema.safeParse({ id: 51 }).success).toBe(true);
+    expect(devAddCharmParamsSchema.safeParse({ id: 51, timeoutMs: 500 }).success).toBe(true);
+    expect(devAddCharmParamsSchema.safeParse({ id: 51.5 }).success).toBe(false);
+    expect(devAddCharmParamsSchema.safeParse({ id: "51" }).success).toBe(false);
+  });
+
+  it("accepts a dev_add_charm result with or without skippedEffect, and rejects a non-boolean one", () => {
+    const settled = {
+      seq: 0,
+      settled: true,
+      phase: "room_choice",
+      decision: null,
+      run: null,
+      encounter: null,
+      dialogue: null,
+      realtime: null,
+      eventState: null,
+    };
+    expect(devAddCharmResultSchema.safeParse({ ...settled, skippedEffect: true }).success).toBe(true);
+    expect(devAddCharmResultSchema.safeParse(settled).success).toBe(true);
+    expect(devAddCharmResultSchema.safeParse({ ...settled, skippedEffect: "yes" }).success).toBe(false);
   });
 });

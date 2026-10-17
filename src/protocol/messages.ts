@@ -93,6 +93,18 @@ export const devAddCardParamsSchema = z.object({
 });
 export type DevAddCardParams = z.infer<typeof devAddCardParamsSchema>;
 
+export const devAddCharmParamsSchema = z.object({
+  id: z.number().int(),
+  timeoutMs: z.number().optional(),
+});
+export type DevAddCharmParams = z.infer<typeof devAddCharmParamsSchema>;
+
+// The settled observation of dev_add_card, plus whether a pickup effect was skipped (only Broken Mirror's runs).
+export const devAddCharmResultSchema = observationSchema.extend({
+  skippedEffect: z.boolean().optional(),
+});
+export type DevAddCharmResult = z.infer<typeof devAddCharmResultSchema>;
+
 export const devRoomSchema = z.object({
   id: z.string(),
   type: z.string(),
