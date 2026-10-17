@@ -548,6 +548,10 @@ func _dev_add_charm(id: int, params: Dictionary) -> Dictionary:
 		return _error(id, "illegal_action", "lucky charm controller is not available", _observation(before))
 	var entry: Dictionary = LuckyCharmList.LUCKY_CHARM_DICTIONARY[charm_id]
 	held_charms.append({DataAccess.ID: charm_id, DataAccess.X_VAL: entry[DataAccess.X_VAL]})
+	# The game's debug picker clears the focused node before it rebuilds the charms. NavigationController still
+	# reads the old focused charm afterwards, so the same clear is done here.
+	if is_instance_valid(NavigationController) and NavigationController.has_method("clear_currently_focused_node"):
+		NavigationController.clear_currently_focused_node()
 	controller.initialise_lucky_charms(held_charms)
 	var charm_list: Variant = controller.get("lucky_charm_list")
 	var new_charm: Variant = null
