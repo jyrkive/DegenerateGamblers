@@ -32,6 +32,8 @@ export function testConfig(overrides: Partial<AgentConfig> = {}): AgentConfig {
     promptFiles: ["prompts/system.md"],
     profile: "agent-test",
     freshProfile: true,
+    unlockAll: false,
+    startingDeck: { mode: "model", priority: [], difficulty: null },
     timeScale: 1,
     animationSpeed: null,
     windowed: true,

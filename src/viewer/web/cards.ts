@@ -7,6 +7,7 @@ import {
   type NoticeCard,
   type ProvisionalSummaryCard,
   type ResultView,
+  type SetupCard,
   type SummaryCard,
 } from "../feed.js";
 import { el } from "./dom.js";
@@ -20,6 +21,8 @@ export function cardElement(card: FeedCard, onSelect: (seq: number) => void): HT
       return summaryElement(card);
     case "notice":
       return noticeElement(card);
+    case "setup":
+      return setupElement(card);
     case "provisional":
       return provisionalElement(card);
   }
@@ -113,6 +116,13 @@ function summaryElement(card: SummaryCard): HTMLElement {
 
 function noticeElement(card: NoticeCard): HTMLElement {
   const node = el("div", "card notice", `${clockTime(card.t)}  ${card.text}`);
+  node.dataset.key = card.key;
+  return node;
+}
+
+// A starting-screen choice the harness made: a notice row, with the action's label.
+function setupElement(card: SetupCard): HTMLElement {
+  const node = el("div", "card notice setup", `${clockTime(card.t)}  Harness chose: ${card.label}`);
   node.dataset.key = card.key;
   return node;
 }

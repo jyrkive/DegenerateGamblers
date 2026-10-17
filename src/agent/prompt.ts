@@ -18,11 +18,25 @@ export function observationSection(observation: Observation): string {
   return ["## Observation", "```json", JSON.stringify(observation, null, 2), "```", "", ANSWER_INSTRUCTION].join("\n");
 }
 
-// The user message that asks for a move: the result of the previous move (if any), the memories auto-loaded for this
-// move (if any), then the observation.
-export function moveMessage(observation: Observation, previousResult: string | null, memories: string | null = null): string {
-  const parts = [previousResult, memories, observationSection(observation)];
+// The user message that asks for a move: the result of the previous move (if any), the setup the harness did (if any),
+// the memories auto-loaded for this move (if any), then the observation.
+export function moveMessage(
+  observation: Observation,
+  previousResult: string | null,
+  memories: string | null = null,
+  setup: string | null = null,
+): string {
+  const parts = [previousResult, setup, memories, observationSection(observation)];
   return parts.filter((part): part is string => part !== null).join("\n\n");
+}
+
+// The setup section: the labels of the actions the harness took on the starting screens (the deck, then the difficulty).
+// Null when it took none.
+export function setupSection(labels: readonly string[]): string | null {
+  if (labels.length === 0) {
+    return null;
+  }
+  return ["## Setup", `The harness chose your starting deck: ${labels.join("; ")}.`].join("\n");
 }
 
 // The memory index: one line per memory, sorted by path so the tree reads top-down.

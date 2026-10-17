@@ -25,6 +25,25 @@ export const memoryConfigSchema = z
 
 export type MemoryConfig = z.infer<typeof memoryConfigSchema>;
 
+// The starting deck (architecture.md section 4). Mode "model" leaves the deck_selection screen to the model. Mode
+// "harness" makes the loop choose: the first offered id of priority, else random_deck, else the first deck; then the
+// configured difficulty (null: the lowest one offered), or confirm_deck when no chips exist. priority may be empty only
+// in mode "model".
+export const startingDeckSchema = z
+  .object({
+    mode: z.enum(["model", "harness"]),
+    priority: z.array(z.string().min(1)),
+    difficulty: z.number().int().min(0).max(4).nullable(),
+  })
+  .strict()
+  .superRefine((value, context) => {
+    if (value.mode === "harness" && value.priority.length === 0) {
+      context.addIssue({ code: "custom", path: ["priority"], message: "must not be empty when mode is harness" });
+    }
+  });
+
+export type StartingDeckConfig = z.infer<typeof startingDeckSchema>;
+
 // Every field is required and unknown keys are an error. Defaults live in config/agent.json, not in code.
 export const agentConfigSchema = z
   .object({
@@ -54,6 +73,9 @@ export const agentConfigSchema = z
     promptFiles: z.array(z.string().min(1)).min(1),
     profile: z.string().regex(/^[A-Za-z0-9_-]+$/),
     freshProfile: z.boolean(),
+    // true sets unlock_all in the profile's player settings before the game starts (every deck, High Stakes and all chips).
+    unlockAll: z.boolean(),
+    startingDeck: startingDeckSchema,
     timeScale: z.number().positive(),
     animationSpeed: z.number().positive().nullable(),
     windowed: z.boolean(),

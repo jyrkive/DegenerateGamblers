@@ -11,6 +11,8 @@ export interface LaunchConfig {
   timeScale: number | undefined;
   connectTimeoutMs: number;
   freshProfile: boolean;
+  // Sets unlock_all in the profile's player settings before the game starts (every deck, High Stakes and all chips).
+  unlockAll: boolean;
   // Enables the bridge's dev methods (testing only). Never set for agent runs.
   dev: boolean;
 }
@@ -31,6 +33,7 @@ export const DEFAULT_LAUNCH_CONFIG: LaunchConfig = {
   timeScale: undefined,
   connectTimeoutMs: 60_000,
   freshProfile: false,
+  unlockAll: false,
   dev: false,
 };
 

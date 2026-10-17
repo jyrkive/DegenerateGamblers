@@ -6,7 +6,9 @@
   "temperature": null,
   "providerRouting": {
     "require_parameters": true,
-    "ignore": ["DeepInfra"]
+    "ignore": [
+      "DeepInfra"
+    ]
   },
   "apiKeyEnv": "OPENROUTER_API_KEY",
   "envFile": ".env",
@@ -30,6 +32,21 @@
   ],
   "profile": "agent",
   "freshProfile": false,
+  "unlockAll": false,
+  "startingDeck": {
+    "mode": "harness",
+    "priority": [
+      "glitched_signature",
+      "glitched",
+      "random",
+      "wizard",
+      "fortune_teller",
+      "giant_rat",
+      "birthday",
+      "nothings"
+    ],
+    "difficulty": 0
+  },
   "timeScale": 1,
   "animationSpeed": null,
   "windowed": true,

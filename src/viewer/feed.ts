@@ -51,6 +51,13 @@ export interface MemoryRow {
   bad: boolean;
 }
 
+// A choice the harness made on a starting screen. The model was not asked, so the card has no decision.
+export interface SetupCard extends CardBase {
+  kind: "setup";
+  label: string;
+  reason: string;
+}
+
 export interface SummaryCard extends CardBase {
   kind: "summary";
   index: number;
@@ -73,7 +80,7 @@ export interface ProvisionalSummaryCard extends CardBase {
 
 export const PROVISIONAL_KEY = "ps";
 
-export type FeedCard = DecisionCard | SummaryCard | NoticeCard | ProvisionalSummaryCard;
+export type FeedCard = DecisionCard | SetupCard | SummaryCard | NoticeCard | ProvisionalSummaryCard;
 
 export interface Totals {
   decisions: number;
@@ -166,6 +173,8 @@ export function applyEvent(state: FeedState, event: ViewerEvent): FeedState {
       return noticed(state, event);
     case "memory":
       return remembered(state, event);
+    case "setup":
+      return setupChosen(state, event);
     case "run_finished":
       return runFinished(state, event);
   }
@@ -466,6 +475,18 @@ function remembered(state: FeedState, event: Extract<ViewerEvent, { type: "memor
     return { ...state, touched: [] };
   }
   return withCard({ ...state, touched: [] }, { ...card, memory: [...card.memory, ...rows] });
+}
+
+// The row for a setup action. Its key is the decision's seq and the action, so the two setup actions of one screen differ.
+function setupChosen(state: FeedState, event: Extract<ViewerEvent, { type: "setup" }>): FeedState {
+  const card: SetupCard = {
+    kind: "setup",
+    key: `setup:${String(event.seq)}:${event.actionId}`,
+    t: event.t,
+    label: event.label,
+    reason: event.reason,
+  };
+  return withCard(state, card);
 }
 
 function memoryVerb(op: string): string {

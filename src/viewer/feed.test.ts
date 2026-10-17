@@ -247,6 +247,22 @@ describe("applyEvent", () => {
     expect(state.touched).toEqual(["s1"]);
   });
 
+  it("shows each setup action the harness took as its own card, keyed by its screen and action", () => {
+    const state = run(emptyFeed(), [
+      started(),
+      { type: "setup", seq: 1, actionId: "deck:glitched", label: "Play the Glitched deck", reason: "first offered priority deck", t: 2 },
+      { type: "setup", seq: 2, actionId: "difficulty:0", label: "Difficulty: Play It Safe", reason: "configured difficulty", t: 3 },
+      { type: "observation", seq: 3, observation: makeObservation(3, ["a"]), t: 4 },
+    ]);
+    expect(state.cards.map((card) => [card.kind, card.key])).toEqual([
+      ["setup", "setup:1:deck:glitched"],
+      ["setup", "setup:2:difficulty:0"],
+      ["decision", "d3"],
+    ]);
+    expect(state.cards[0]).toMatchObject({ kind: "setup", label: "Play the Glitched deck", reason: "first offered priority deck" });
+    expect(state.touched).toEqual(["d3"]);
+  });
+
   it("reports the keys each event touched", () => {
     const state = run(emptyFeed(), [started(), observation(3, 2)]);
     expect(state.touched).toEqual(["d3"]);

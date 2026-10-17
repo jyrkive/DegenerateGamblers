@@ -26,12 +26,16 @@ import {
   reAskMessage,
   renderLogEntry,
   resultSection,
+  setupSection,
   summaryMessage,
 } from "./prompt.js";
+import { chooseDeck, chooseDifficulty } from "./setup.js";
 
 // Waits after a timed-out act or wait before the run gives up on the bridge.
 export const STALL_RETRIES = 3;
 export const STALL_WAIT_MS = 60_000;
+// Most starting-screen actions the harness takes in a row without a model decision in between.
+export const MAX_SETUP_ACTIONS_IN_A_ROW = 6;
 
 export type { RunOutcome, TurnKind } from "./outcome.js";
 
@@ -239,6 +243,12 @@ class AgentRun {
   private readonly indexAtStart: string | null;
   // The memory block of the last answer's ops; it opens the next move with the act's result.
   private pendingMemory: string | null = null;
+  // With startingDeck mode harness: the next starting-screen action is the deck, or the difficulty (or confirm) after it.
+  private setupStage: "deck" | "difficulty" = "deck";
+  // Starting-screen actions taken since the last model decision. Capped at MAX_SETUP_ACTIONS_IN_A_ROW.
+  private setupActions = 0;
+  // The labels of the setup actions the model has not been shown yet. The first move after setup opens with them.
+  private pendingSetup: string[] = [];
 
   constructor(deps: AgentLoopDeps) {
     this.deps = deps;
@@ -300,6 +310,15 @@ class AgentRun {
       if (decision.actions.length === 0) {
         return this.dumpAndStop("the settled decision offers no actions", observation);
       }
+      if (observation.phase === "deck_selection" && this.deps.config.startingDeck.mode === "harness") {
+        const setup = await this.chooseSetup(observation, decision);
+        if (!setup.ok) {
+          return setup.stop;
+        }
+        observation = setup.value;
+        continue;
+      }
+      this.setupActions = 0;
       const step = await this.decide(observation, decision);
       if (!step.ok) {
         return step.stop;
@@ -335,6 +354,56 @@ class AgentRun {
         await this.deps.artifacts.appendTurn(answeredTurn(reply, actionId, null, { result: "error", error: message }, memory));
         return { ok: false, stop: { outcome: "bridge_error", message } };
       }
+    }
+  }
+
+  // One starting-screen action with startingDeck mode harness (architecture.md section 4). The model is not asked and the
+  // history does not change: the action is taken, shown to the viewer as a setup event, and the observation it returns
+  // is the next one to continue from. The deck comes first, then the difficulty (or confirm_deck) on the next screen.
+  private async chooseSetup(observation: Observation, decision: Decision): Promise<Step<Observation>> {
+    const { startingDeck } = this.deps.config;
+    const choice =
+      this.setupStage === "deck"
+        ? chooseDeck(decision.actions, startingDeck.priority)
+        : chooseDifficulty(decision.actions, startingDeck.difficulty);
+    if (choice === null) {
+      const wanted = this.setupStage === "deck" ? "deck" : "difficulty or confirm_deck";
+      const offered = decision.actions.map((action) => action.id).join(", ");
+      return {
+        ok: false,
+        stop: { outcome: "agent_error", message: `the harness found no ${wanted} to choose on deck_selection; offered: ${offered}` },
+      };
+    }
+    if (this.setupActions >= MAX_SETUP_ACTIONS_IN_A_ROW) {
+      return {
+        ok: false,
+        stop: {
+          outcome: "agent_error",
+          message: `the harness took ${String(MAX_SETUP_ACTIONS_IN_A_ROW)} setup actions in a row on deck_selection; stopping`,
+        },
+      };
+    }
+    this.setupActions += 1;
+    const { id: actionId, label } = choice.action;
+    this.setupStage = this.setupStage === "deck" ? "difficulty" : "deck";
+    const outcome = await this.act(actionId);
+    switch (outcome.kind) {
+      case "ok":
+        if (actionId !== "confirm_deck") {
+          this.pendingSetup.push(label);
+        }
+        this.emit({ type: "setup", seq: observation.seq, actionId, label, reason: choice.reason });
+        this.deps.log(`#${String(observation.seq)} ${observation.phase} -> ${actionId} (harness: ${choice.reason})`);
+        return { ok: true, value: outcome.observation };
+      case "refused":
+        return {
+          ok: false,
+          stop: { outcome: "agent_error", message: `the harness could not take ${actionId}: ${outcome.refusal}: ${outcome.text}` },
+        };
+      case "timeout":
+        return this.recoverStall(outcome.error, `act ${actionId}`);
+      case "failed":
+        return { ok: false, stop: { outcome: "bridge_error", message: describe(outcome.error) } };
     }
   }
 
@@ -535,9 +604,10 @@ class AgentRun {
   // When a summary is due, the history is replaced first, and the same message opens the new history.
   private async openMove(observation: Observation): Promise<Step<{ message: ChatMessage; loaded: string[] }>> {
     const previous = this.takePendingResult();
+    const setup = this.takePendingSetup();
     if (!this.summarizeDue) {
       const direct = this.recall(observation);
-      const opening: ChatMessage = { role: "user", content: moveMessage(observation, previous, direct.text) };
+      const opening: ChatMessage = { role: "user", content: moveMessage(observation, previous, direct.text, setup) };
       this.history.push(opening);
       return { ok: true, value: { message: opening, loaded: direct.paths } };
     }
@@ -548,7 +618,7 @@ class AgentRun {
     // The summary replaces the history, so the memories loaded in it are out of view and may load again.
     this.memoryLoaded.clear();
     const recalled = this.recall(observation);
-    const pending = moveMessage(observation, previous, recalled.text);
+    const pending = moveMessage(observation, previous, recalled.text, setup);
     const reset: ChatMessage = { role: "user", content: summaryMessage(summary.value, pending, this.changedIndex()) };
     this.history = [this.systemMessage, reset];
     this.summarizeDue = false;
@@ -569,6 +639,13 @@ class AgentRun {
     this.pendingResult = null;
     this.pendingMemory = null;
     return parts.length === 0 ? null : parts.join("\n\n");
+  }
+
+  // The setup section for the move that follows the harness's setup actions. Once taken, it is not shown again.
+  private takePendingSetup(): string | null {
+    const section = setupSection(this.pendingSetup);
+    this.pendingSetup = [];
+    return section;
   }
 
   // The memories due before a move: those whose conditions hold now, that are not loaded yet, and that are not always

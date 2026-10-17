@@ -120,6 +120,16 @@ export interface MemoryEvent {
   ops: MemoryOpLog[];
 }
 
+// The harness chose an action on the starting screens (startingDeck mode harness): the model was not asked. `reason`
+// says why that action was chosen.
+export interface SetupEvent {
+  type: "setup";
+  seq: number;
+  actionId: string;
+  label: string;
+  reason: string;
+}
+
 export interface RunFinishedEvent {
   type: "run_finished";
   outcome: RunOutcome;
@@ -145,6 +155,7 @@ export type ViewerEventBody =
   | SummaryEvent
   | NoticeEvent
   | MemoryEvent
+  | SetupEvent
   | RunFinishedEvent;
 
 // An event as it is stored and served: `t` is unix milliseconds.

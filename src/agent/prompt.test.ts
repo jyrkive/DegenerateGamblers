@@ -13,6 +13,7 @@ import {
   reAskMessage,
   renderLogEntry,
   resultSection,
+  setupSection,
   summaryMessage,
 } from "./prompt.js";
 import type { Memory, MemoryOpOutcome } from "../memory/types.js";
@@ -50,6 +51,20 @@ describe("move messages", () => {
   it("puts the previous result before the observation", () => {
     const result = resultSection({ kind: "accepted", actionId: "a", label: "label a" }, ["- x"]);
     expect(moveMessage(observation, result)).toBe(`${result}\n\n${observationSection(observation)}`);
+  });
+
+  it("puts the setup section after the result and before the memories and the observation", () => {
+    const setup = setupSection(["Play the Glitched deck"]) ?? "";
+    expect(moveMessage(observation, "RESULT", "MEMORIES", setup)).toBe(
+      `RESULT\n\n${setup}\n\nMEMORIES\n\n${observationSection(observation)}`,
+    );
+  });
+
+  it("builds the setup section from the labels, or nothing when there are none", () => {
+    expect(setupSection([])).toBeNull();
+    expect(setupSection(["Play the Glitched deck", "Difficulty: Play It Safe"])).toBe(
+      "## Setup\nThe harness chose your starting deck: Play the Glitched deck; Difficulty: Play It Safe.",
+    );
   });
 
   it("formats accepted and refused results", () => {

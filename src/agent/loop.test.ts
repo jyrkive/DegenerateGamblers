@@ -3,7 +3,16 @@ import type { ChatMessage, ChatModel, ChatRequest } from "../chat/types.js";
 import type { ActResult, Observation } from "../protocol/index.js";
 import type { AgentConfig } from "./config.js";
 import { buildMoveSchema } from "./prompt.js";
-import { estimatePromptTokens, promptTokensOf, runAgentRun, STALL_WAIT_MS, type AgentMemory, type RunSummary } from "./loop.js";
+import {
+  estimatePromptTokens,
+  MAX_SETUP_ACTIONS_IN_A_ROW,
+  promptTokensOf,
+  runAgentRun,
+  STALL_WAIT_MS,
+  type AgentMemory,
+  type RunSummary,
+} from "./loop.js";
+import type { ViewerEventBody } from "../viewer/events.js";
 import { MemoryStore } from "../memory/store.js";
 import {
   FakeBridge,
@@ -1001,6 +1010,205 @@ describe("runAgentRun: memory", () => {
     expect(out.viewer.events).toContainEqual(
       expect.objectContaining({ type: "notice", text: "memory ops ignored: memory is off" }),
     );
+  });
+});
+
+describe("runAgentRun: starting deck", () => {
+  const HARNESS = { mode: "harness" as const, priority: ["glitched", "hearts"], difficulty: 0 };
+
+  // The deck_selection screen with the given actions. Each action's label is "label <id>".
+  function deckScreen(seq: number, actionIds: readonly string[]): Observation {
+    return makeObservation(seq, actionIds, {
+      phase: "deck_selection",
+      decision: {
+        phase: "deck_selection",
+        prompt: "Choose a deck",
+        actions: actionIds.map((id) => ({ id, label: `label ${id}` })),
+      },
+    });
+  }
+
+  function eventsOf(out: Outcome, type: string): ViewerEventBody[] {
+    return out.viewer.events.filter((event) => event.type === type);
+  }
+
+  it("takes the first offered priority deck and the configured difficulty, and never asks the model", async () => {
+    const out = await run({
+      waits: [deckScreen(1, ["deck:hearts", "deck:glitched", "back"])],
+      acts: [
+        actOk(deckScreen(2, ["deck:hearts", "deck:glitched", "back", "difficulty:0", "difficulty:1"])),
+        actOk(makeObservation(3, ["a"])),
+        actOk(terminal(4, "run_won")),
+      ],
+      replies: [reply(ANSWER_A)],
+      config: { maxDecisions: 1, startingDeck: HARNESS },
+    });
+    expect(out.summary.outcome).toBe("won");
+    expect(out.summary.decisions).toBe(1);
+    expect(out.bridge.acts).toEqual(["deck:glitched", "difficulty:0", "a"]);
+    expect(out.model.requests).toHaveLength(1);
+    expect(out.recorder.turns.map((turn) => turn.kind)).toEqual(["move"]);
+    expect(out.viewer.events.slice(0, 2).map((event) => event.type)).toEqual(["setup", "setup"]);
+    expect(eventsOf(out, "setup")).toEqual([
+      { type: "setup", seq: 1, actionId: "deck:glitched", label: "label deck:glitched", reason: "first offered priority deck" },
+      { type: "setup", seq: 2, actionId: "difficulty:0", label: "label difficulty:0", reason: "configured difficulty" },
+    ]);
+  });
+
+  it("puts the setup section before the observation of the first model message only", async () => {
+    const out = await run({
+      waits: [deckScreen(1, ["deck:glitched", "back"])],
+      acts: [
+        actOk(deckScreen(2, ["difficulty:0", "difficulty:1"])),
+        actOk(makeObservation(3, ["a"])),
+        actOk(makeObservation(4, ["a"])),
+        actOk(terminal(5, "run_won")),
+      ],
+      replies: [reply(ANSWER_A), reply(ANSWER_A)],
+      config: { startingDeck: HARNESS },
+    });
+    expect(out.summary.outcome).toBe("won");
+    const first = String(messagesAt(out.model, 0).at(-1)?.content);
+    expect(first).toContain("## Setup\nThe harness chose your starting deck: label deck:glitched; label difficulty:0.");
+    expect(first.indexOf("## Setup")).toBeLessThan(first.indexOf("## Observation"));
+    const second = String(messagesAt(out.model, 1).at(-1)?.content);
+    expect(second).not.toContain("## Setup");
+    expect(second).toContain("## Observation");
+  });
+
+  it("confirms the deck when no difficulty chips are offered", async () => {
+    const out = await run({
+      waits: [deckScreen(1, ["deck:hearts", "back"])],
+      acts: [actOk(deckScreen(2, ["confirm_deck", "back"])), actOk(makeObservation(3, ["a"])), actOk(terminal(4, "run_won"))],
+      replies: [reply(ANSWER_A)],
+      config: { startingDeck: HARNESS },
+    });
+    expect(out.summary.outcome).toBe("won");
+    expect(out.bridge.acts).toEqual(["deck:hearts", "confirm_deck", "a"]);
+    expect(eventsOf(out, "setup")).toMatchObject([
+      { actionId: "deck:hearts", reason: "first offered priority deck" },
+      { actionId: "confirm_deck", reason: "no difficulty chips: confirm the deck" },
+    ]);
+    expect(String(messagesAt(out.model, 0).at(-1)?.content)).toContain(
+      "## Setup\nThe harness chose your starting deck: label deck:hearts.",
+    );
+  });
+
+  it("falls back to random_deck when no priority deck is offered, then the lowest difficulty when the configured one is null", async () => {
+    const out = await run({
+      waits: [deckScreen(1, ["deck:hearts", "random_deck", "back"])],
+      acts: [
+        actOk(deckScreen(2, ["difficulty:2", "difficulty:1", "back"])),
+        actOk(makeObservation(3, ["a"])),
+        actOk(terminal(4, "run_won")),
+      ],
+      replies: [reply(ANSWER_A)],
+      config: { startingDeck: { mode: "harness", priority: ["glitched"], difficulty: null } },
+    });
+    expect(out.bridge.acts).toEqual(["random_deck", "difficulty:1", "a"]);
+    expect(eventsOf(out, "setup")).toMatchObject([
+      { actionId: "random_deck", reason: "no priority deck offered: random deck" },
+      { actionId: "difficulty:1", reason: "no difficulty configured: lowest offered" },
+    ]);
+  });
+
+  it("falls back to the first deck offered when no priority deck and no random_deck are offered", async () => {
+    const out = await run({
+      waits: [deckScreen(1, ["back", "deck:clubs", "deck:hearts"])],
+      acts: [actOk(deckScreen(2, ["confirm_deck"])), actOk(makeObservation(3, ["a"])), actOk(terminal(4, "run_won"))],
+      replies: [reply(ANSWER_A)],
+      config: { startingDeck: { mode: "harness", priority: ["glitched"], difficulty: 0 } },
+    });
+    expect(out.bridge.acts).toEqual(["deck:clubs", "confirm_deck", "a"]);
+  });
+
+  it("takes the lowest difficulty when the configured one is not offered", async () => {
+    const out = await run({
+      waits: [deckScreen(1, ["deck:hearts"])],
+      acts: [
+        actOk(deckScreen(2, ["difficulty:2", "difficulty:1"])),
+        actOk(makeObservation(3, ["a"])),
+        actOk(terminal(4, "run_won")),
+      ],
+      replies: [reply(ANSWER_A)],
+      config: { startingDeck: { mode: "harness", priority: ["hearts"], difficulty: 4 } },
+    });
+    expect(out.bridge.acts).toEqual(["deck:hearts", "difficulty:1", "a"]);
+    expect(eventsOf(out, "setup")[1]).toMatchObject({ reason: "configured difficulty not offered: lowest offered" });
+  });
+
+  it("never takes back: a deck_selection that offers only back stops the run before the model", async () => {
+    const out = await run({
+      waits: [deckScreen(1, ["back"])],
+      replies: [],
+      config: { startingDeck: HARNESS },
+    });
+    expect(out.summary.outcome).toBe("agent_error");
+    expect(out.summary.message).toBe("the harness found no deck to choose on deck_selection; offered: back");
+    expect(out.bridge.acts).toEqual([]);
+    expect(out.model.requests).toHaveLength(0);
+  });
+
+  it("stops with agent_error when the difficulty screen offers neither a difficulty nor confirm_deck", async () => {
+    const out = await run({
+      waits: [deckScreen(1, ["deck:hearts"])],
+      acts: [actOk(deckScreen(2, ["deck:hearts"]))],
+      replies: [],
+      config: { startingDeck: HARNESS },
+    });
+    expect(out.summary.outcome).toBe("agent_error");
+    expect(out.summary.message).toMatch(/difficulty or confirm_deck/);
+    expect(out.bridge.acts).toEqual(["deck:hearts"]);
+  });
+
+  it("stops with agent_error after six setup actions in a row, without a seventh", async () => {
+    const screen = deckScreen(2, ["deck:hearts", "difficulty:0"]);
+    const out = await run({
+      waits: [deckScreen(1, ["deck:hearts", "difficulty:0"])],
+      acts: Array.from({ length: MAX_SETUP_ACTIONS_IN_A_ROW }, () => actOk(screen)),
+      replies: [],
+      config: { startingDeck: HARNESS },
+    });
+    expect(out.summary.outcome).toBe("agent_error");
+    expect(out.summary.message).toMatch(/6 setup actions in a row/);
+    expect(out.bridge.acts).toHaveLength(MAX_SETUP_ACTIONS_IN_A_ROW);
+    expect(out.model.requests).toHaveLength(0);
+  });
+
+  it("stops with bridge_error when a setup act fails outright", async () => {
+    const out = await run({
+      waits: [deckScreen(1, ["deck:hearts"])],
+      acts: [new Error("socket closed")],
+      replies: [],
+      config: { startingDeck: HARNESS },
+    });
+    expect(out.summary.outcome).toBe("bridge_error");
+    expect(out.summary.message).toBe("socket closed");
+  });
+
+  it("names the refused setup action and the game's reason", async () => {
+    const out = await run({
+      waits: [deckScreen(1, ["deck:hearts"])],
+      acts: [bridgeError("illegal_action", "not offered", { errorText: "No such deck" })],
+      replies: [],
+      config: { startingDeck: HARNESS },
+    });
+    expect(out.summary.outcome).toBe("agent_error");
+    expect(out.summary.message).toBe("the harness could not take deck:hearts: illegal_action: No such deck");
+  });
+
+  it("in mode model, the model is asked on deck_selection and no setup event is emitted", async () => {
+    const out = await run({
+      waits: [deckScreen(1, ["deck:hearts", "deck:glitched"])],
+      acts: [actOk(terminal(2, "run_won"))],
+      replies: [reply('{"actionId":"deck:glitched"}')],
+      config: { startingDeck: { mode: "model", priority: [], difficulty: null } },
+    });
+    expect(out.summary.outcome).toBe("won");
+    expect(out.bridge.acts).toEqual(["deck:glitched"]);
+    expect(out.model.requests).toHaveLength(1);
+    expect(eventsOf(out, "setup")).toEqual([]);
+    expect(String(messagesAt(out.model, 0).at(-1)?.content)).not.toContain("## Setup");
   });
 });
 

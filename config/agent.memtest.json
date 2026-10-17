@@ -1,0 +1,59 @@
+{
+  "backend": "deepseek",
+  "model": "deepseek-flash",
+  "reasoningEffort": "high",
+  "maxOutputTokens": 65536,
+  "temperature": null,
+  "providerRouting": {},
+  "apiKeyEnv": "DEEPSEEK_API_KEY",
+  "envFile": ".env",
+  "summarizeAtTokens": 262144,
+  "summaryMaxOutputTokens": 16384,
+  "summaryPromptFile": "prompts/summarize.md",
+  "finalTurnPromptFile": "prompts/final-turn.md",
+  "structuredOutput": "auto",
+  "stream": true,
+  "includeReasoningInHistory": false,
+  "maxInvalidRetries": 3,
+  "maxConsecutiveRejections": 5,
+  "maxDecisions": 600,
+  "maxCostUsdPerRun": 2,
+  "requestTimeoutMs": 600000,
+  "httpRetries": 5,
+  "promptFiles": [
+    "prompts/system.md",
+    "prompts/game-primer.md",
+    "prompts/memory.md"
+  ],
+  "profile": "memtest",
+  "freshProfile": true,
+  "unlockAll": true,
+  "startingDeck": {
+    "mode": "harness",
+    "priority": [
+      "glitched_signature",
+      "glitched",
+      "random",
+      "wizard",
+      "fortune_teller",
+      "giant_rat",
+      "birthday",
+      "nothings"
+    ],
+    "difficulty": 0
+  },
+  "timeScale": 1,
+  "animationSpeed": null,
+  "windowed": true,
+  "viewer": {
+    "enabled": true,
+    "port": 47800,
+    "fps": 60,
+    "saveDecisionFrames": true
+  },
+  "memory": {
+    "enabled": true,
+    "database": "data/memory-test.sqlite",
+    "maxTextChars": 2000
+  }
+}

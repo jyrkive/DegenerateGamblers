@@ -145,6 +145,55 @@ describe("loadAgentConfig viewer", () => {
   });
 });
 
+describe("loadAgentConfig startingDeck and unlockAll", () => {
+  // The committed config with the given fields set (or removed, for undefined).
+  async function configWith(fields: Record<string, unknown>): Promise<string> {
+    const original = JSON.parse(await readFile(join(REPO_ROOT, "config", "agent.json"), "utf8")) as Record<string, unknown>;
+    const path = join(dir, "agent.json");
+    await writeFile(path, JSON.stringify({ ...original, ...fields }));
+    return path;
+  }
+
+  it("accepts mode model with no priority and a null difficulty, and unlockAll as a boolean", async () => {
+    const path = await configWith({ startingDeck: { mode: "model", priority: [], difficulty: null }, unlockAll: true });
+    const config = await loadAgentConfig(path);
+    expect(config.startingDeck).toEqual({ mode: "model", priority: [], difficulty: null });
+    expect(config.unlockAll).toBe(true);
+  });
+
+  it("accepts mode harness with a priority list and each chip level from 0 to 4", async () => {
+    for (const difficulty of [0, 1, 2, 3, 4]) {
+      const path = await configWith({ startingDeck: { mode: "harness", priority: ["glitched", "hearts"], difficulty } });
+      expect((await loadAgentConfig(path)).startingDeck).toEqual({ mode: "harness", priority: ["glitched", "hearts"], difficulty });
+    }
+  });
+
+  it("rejects mode harness with an empty priority list", async () => {
+    const path = await configWith({ startingDeck: { mode: "harness", priority: [], difficulty: 0 } });
+    await expect(loadAgentConfig(path)).rejects.toThrow(/priority/);
+  });
+
+  it("rejects a difficulty outside 0 to 4, or not an integer", async () => {
+    for (const difficulty of [5, -1, 1.5, "0"]) {
+      const path = await configWith({ startingDeck: { mode: "harness", priority: ["glitched"], difficulty } });
+      await expect(loadAgentConfig(path)).rejects.toThrow(/difficulty/);
+    }
+  });
+
+  it("rejects an unknown mode and unknown keys in startingDeck", async () => {
+    const mode = await configWith({ startingDeck: { mode: "auto", priority: ["glitched"], difficulty: 0 } });
+    await expect(loadAgentConfig(mode)).rejects.toThrow(/startingDeck\.mode/);
+    const extra = await configWith({ startingDeck: { mode: "harness", priority: ["glitched"], difficulty: 0, quota: 1 } });
+    await expect(loadAgentConfig(extra)).rejects.toThrow(/quota/);
+  });
+
+  it("rejects a config without startingDeck or unlockAll, and a non-boolean unlockAll", async () => {
+    await expect(loadAgentConfig(await configWith({ startingDeck: undefined }))).rejects.toThrow(/startingDeck/);
+    await expect(loadAgentConfig(await configWith({ unlockAll: undefined }))).rejects.toThrow(/unlockAll/);
+    await expect(loadAgentConfig(await configWith({ unlockAll: "yes" }))).rejects.toThrow(/unlockAll/);
+  });
+});
+
 describe("loadManualViewerConfig", () => {
   it("reads the port and fps of the viewer object of the committed config", async () => {
     const original = JSON.parse(await readFile(join(REPO_ROOT, "config", "agent.json"), "utf8")) as {

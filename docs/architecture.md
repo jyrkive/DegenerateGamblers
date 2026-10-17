@@ -662,6 +662,18 @@ User request (2026-10-17): the JSONL logs are too large, so they move into SQLit
 - **Writers.** `LogStore` (`src/logs/store.ts`) implements `RunRecorder`, `RunEventStore` and the config and summary writes, replacing the file writing in `RunArtifacts`. Every payload goes through `scrub()`, so the API key never reaches the database. Decision frames stay PNG files in `output/agent-runs/<id>/frames/`. The launcher pipes the game's stdout and stderr into `game_log_chunks`, always drained, and records the exit code. `findScriptErrors` reads the text from the database.
 - **Readers.** `view` takes a run id or a run folder (the basename is used) and replays from `events`. `runs list` and `runs export <id> [--out dir]` (writes the old JSONL files back for inspection) are new. `import-logs` is idempotent: it loads `output/agent-runs/*/`, `output/runs/*.jsonl` and `output/logs/game-*.log`, skips run ids already present, deletes nothing, and prints row counts.
 
+### 5.9 Harness-chosen starting deck (milestone 9)
+
+With `startingDeck.mode = "harness"` (agent config), the model is never asked about `deck_selection`: the agent loop acts on that screen itself, with no model request and no change to the history. The steps follow what a human does (found by reading the game, 2026-10-18):
+
+1. Click the first deck of `startingDeck.priority` that the screen offers as `deck:<id>`. If none is offered, take `random_deck`, else the first `deck:` action. Only unlocked decks are ever offered.
+2. After the next settle (the deck has splayed): `difficulty:<n>` for `startingDeck.difficulty` if that chip is offered, else the lowest offered chip (a `null` difficulty means that too), else `confirm_deck` (a profile with no difficulty chips yet shows a confirm button instead). `back` is never used. More than 6 automatic actions in a row fail the run (`agent_error`).
+3. The model's first message after this carries a `## Setup` line naming the chosen deck and difficulty. A viewer event `setup` `{seq, actionId, label, reason}` is stored with the other events and shows as a small row in the feed. These actions are not counted in `maxDecisions`.
+
+`mode = "model"` is the old behaviour. A profile with a saved run offers `continue` on the title and never reaches deck selection, so nothing happens there.
+
+Unlocks: the decks and their conditions are in `singletons/DeckList.gd` (`get_deck_unlocked_status`). A fresh profile only has Hearts (and no difficulty chips). The three other suits unlock once a Hearts run has been started, and the rest need wins (Nothing: any suit; Glitched: Nothing; Random and Signature Glitched: Glitched). The default priority runs from the most chaotic deck down: `glitched_signature` (13 Glitched Cards, each of which becomes a random obtainable card when played), `glitched` (4 of them plus Nothing cards), `random` (13 random cards), then the odd small decks (`wizard`, `fortune_teller`, `giant_rat`, `birthday`) and `nothings`. `unlockAll: true` makes the launcher set `unlock_all=true` under `[Settings]` in the harness profile's `player_settings.cfg` before the game starts, which unlocks every deck, High Stakes and all five difficulty chips. It is meant for scratch profiles (`config/agent.memtest.json`); it only ever touches `%APPDATA%\DnDG_harness_*`.
+
 ## 6. Milestones
 
 1. **Scaffold and observation.** Repo tooling, protocol types and schemas, BridgeClient, launcher, and Bridge.gd with `hello`, `observe` (phase detection plus run state) and `configure`. Done when the CLI launches the game and shows `phase:"title"`.

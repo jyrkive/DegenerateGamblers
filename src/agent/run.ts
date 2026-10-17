@@ -215,6 +215,7 @@ async function runOnce(
     game = await launchGame({
       profile: config.profile,
       freshProfile: config.freshProfile,
+      unlockAll: config.unlockAll,
       windowed: config.windowed,
       headless: false,
       timeScale: config.timeScale,

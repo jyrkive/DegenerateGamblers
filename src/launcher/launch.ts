@@ -12,6 +12,7 @@ import { prepareLaunchDir } from "./launch-dir.js";
 import { renderOverrideCfg } from "./override-cfg.js";
 import { findFreePort } from "./ports.js";
 import { removeFreshProfile } from "./profile.js";
+import { ensureUnlockAll } from "./player-settings.js";
 import { findScriptErrors, scriptErrorMessage } from "./script-errors.js";
 
 const CONNECT_RETRY_INTERVAL_MS = 500;
@@ -37,6 +38,9 @@ export async function launchGame(options: LaunchOptions = {}, openLog?: GameLogO
   const config = resolveLaunchConfig(options);
   if (config.freshProfile) {
     await clearFreshProfile(config.profile);
+  }
+  if (config.unlockAll) {
+    await unlockAllDecks(config.profile);
   }
   await prepareLaunchDir(config.installDir, config.launchDir);
   await writeFile(
@@ -98,11 +102,23 @@ export async function launchGame(options: LaunchOptions = {}, openLog?: GameLogO
 }
 
 async function clearFreshProfile(profile: string): Promise<void> {
+  await removeFreshProfile(appDataDir("clear the fresh profile"), profile);
+}
+
+// Sets unlock_all in the profile's player settings. The game reads the file at its start, so this runs before the spawn.
+async function unlockAllDecks(profile: string): Promise<void> {
+  const update = await ensureUnlockAll(appDataDir("write the player settings"), profile);
+  if (update.changed) {
+    console.log(`unlock_all=true set in ${update.path}`);
+  }
+}
+
+function appDataDir(purpose: string): string {
   const appData = process.env.APPDATA;
   if (appData === undefined || appData === "") {
-    throw new Error("APPDATA is not set; cannot clear the fresh profile");
+    throw new Error(`APPDATA is not set; cannot ${purpose}`);
   }
-  await removeFreshProfile(appData, profile);
+  return appData;
 }
 
 function spawnGame(config: LaunchConfig, port: number): ChildProcess {

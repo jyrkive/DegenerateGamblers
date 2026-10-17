@@ -27,6 +27,21 @@
   ],
   "profile": "agent",
   "freshProfile": false,
+  "unlockAll": false,
+  "startingDeck": {
+    "mode": "harness",
+    "priority": [
+      "glitched_signature",
+      "glitched",
+      "random",
+      "wizard",
+      "fortune_teller",
+      "giant_rat",
+      "birthday",
+      "nothings"
+    ],
+    "difficulty": 0
+  },
   "timeScale": 1,
   "animationSpeed": null,
   "windowed": true,
