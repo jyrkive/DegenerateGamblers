@@ -559,6 +559,12 @@ User report (2026-10-17), after the first full agent run (`output/agent-runs/202
   - **Spec fix.** The `text` comment in §3.1 ("" until the text renderer milestone) is obsolete: `text` is always the rendered description.
 - **State at the 2026-10-17 commit (time-boxed before a stream).**
   - **Event crashes.** Trolley and Taxes crashed silently (0xC0000005) on some runs. The bisect over commits was intermittent: 26a8f4f passed, and ecb03c7 (which added the deck-idle tween test) and later commits crashed at least once. Tween guards (`is_instance_valid`, `is Tween`) were added before every tween method call in `Observer.deck_idle` and `Views.is_card_moving`. Trolley, Taxes and a plain encounter then ran clean once each. The cause is not confirmed.
+    - **Resolved as game-side (reverse-engineer, 2026-10-17).**
+      - **The race (inferred from timing and code):** a choice clicked while the event's `_ready` is still awaiting its card `movement_completed` (for Trolley, also the deck-lower animation) can crash the game.
+      - **Quiet bridge (no per-frame reads):** clicking 0.5-1.5 s after the event appeared crashed 4 of 32 runs. Every crash came at the click or at the deck pick right after it. Clicking at 12 s crashed 0 of 10.
+      - **Full bridge (6062d63):** 0 crashes in 22 runs. It offers no choice until the shown cards are still (G, readiness).
+      - **Earlier harness crashes:** they predate that gate.
+      - **Ruling:** the still-card gate is the fix. No bridge read was at fault.
   - **Post-stream follow-up (2026-10-17, done).**
     - Damage attribution follows E: the jump trigger is gone, and unmatched swords are logged with the "A card or charm" fallback. Live: one entry per RSVP hit, no duplicates.
     - Hardening: card snapshots and `_moves` hold instance ids, resolved with `instance_from_id` + `is_instance_valid`. Card bubbles are walked only during an encounter (harness ruling; group labels are still scanned everywhere). Event set cards are read with plain `get()`, and cards that are invalid, off-tree, queued for deletion or not visible in the tree are skipped before any view is built.
