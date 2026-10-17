@@ -19,19 +19,23 @@ Reverse-engineering notes: `E:\DegenerateGamblers\Notes\architecture.md`. Decomp
 
 ```
 bridge/                  GDScript mod, loaded by absolute path from override.cfg
-  Bridge.gd              autoload: TCP server, NDJSON framing, request dispatch
-  Observer.gd            phase detection and state serialization (read-only)
-  Actions.gd             legal-action enumeration and execution
-  adapters/              one script per unique-UI event (later milestone)
+  Bridge.gd              autoload: TCP server, NDJSON framing, request dispatch, settle loop, act, frames
+  Observer.gd            phase detection, run and encounter state (read-only)
+  Views.gd               card, charm and relic views
+  GameLog.gd             per-frame diffs into game log entries (§5.5 E)
+  handlers/              one handler per core phase (§4)
+    events/              one handler per event, named after the event script
 src/
   protocol/              TS types and zod schemas for every message (single source of truth for the schema)
-  bridge-client/         BridgeClient: connect, send, correlate responses, timeouts
-  launcher/              launch-dir preparation, override.cfg, spawning, connecting
-  cli/                   developer CLI: launch, observe, act, interactive play, smoke run, agent
+  bridge-client/         BridgeClient: connect, send, correlate responses, timeouts, frame events
+  launcher/              launch-dir preparation, override.cfg, profiles, spawning, exit codes, script-error check
+  cli/                   developer CLI: launch (REPL), smoke, event-test, agent, view
   agent/                 OpenRouter agent loop: prompt building, answer parsing, run artifacts (§5.1)
-  openrouter/            minimal chat-completions client over fetch
+  openrouter/            minimal chat-completions client over fetch, and a stub model
+  viewer/                live viewer and replay server (§5.2-5.4); web/ is the browser page
 config/agent.json        agent loop configuration (§5.1)
-prompts/                 system prompt and game primer for the agent
+prompts/                 system prompt, game primer and summary prompt for the agent
+scripts/launch.ps1       agent run with the viewer opened in a browser
 docs/                    this document
 output/                  logs and run artifacts (git-ignored, ESLint-ignored)
 ```
