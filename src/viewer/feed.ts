@@ -469,7 +469,7 @@ function remembered(state: FeedState, event: Extract<ViewerEvent, { type: "memor
       if (!op.ok) {
         return { text: `Failed ${op.op} ${op.path}: ${op.error ?? "error"}`, bad: true };
       }
-      return { text: `${memoryVerb(op.op)} ${op.path}`, bad: false };
+      return { text: `${memoryVerb(op.op)} ${op.path}${createdNote(op.created)}`, bad: false };
     }),
   ];
   const card = findDecision(state, event.seq);
@@ -504,6 +504,11 @@ function memoryVerb(op: string): string {
     default:
       return "Op";
   }
+}
+
+// The " (created cards)" note a save adds for the parents it auto-created; empty when it created none.
+function createdNote(created: readonly string[] | undefined): string {
+  return created === undefined || created.length === 0 ? "" : ` (created ${created.join(", ")})`;
 }
 
 function findDecision(state: FeedState, seq: number): DecisionCard | null {

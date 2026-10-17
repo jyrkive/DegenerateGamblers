@@ -206,6 +206,18 @@ describe("memory sections", () => {
     );
   });
 
+  it("names the parents a save created in its line, and leaves the line bare when it created none", () => {
+    expect(
+      memoryResultSection([
+        { ok: true, op: "save", path: "cards/glitched_card", created: ["cards"] },
+        { ok: true, op: "save", path: "cards/bard" },
+        { ok: true, op: "save", path: "floor/tavern/rules", created: ["floor", "floor/tavern"] },
+      ]),
+    ).toBe(
+      "## Memory\n- saved cards/glitched_card (created cards)\n- saved cards/bard\n- saved floor/tavern/rules (created floor, floor/tavern)",
+    );
+  });
+
   it("asks for the corrected ops in the re-ask, naming only the failed ones", () => {
     const outcomes: MemoryOpOutcome[] = [
       { ok: true, op: "save", path: "a" },

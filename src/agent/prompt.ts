@@ -91,7 +91,7 @@ export function memoryResultSection(outcomes: readonly MemoryOpOutcome[]): strin
     }
     switch (outcome.op) {
       case "save":
-        return [`- saved ${outcome.path}`];
+        return [`- saved ${outcome.path}${createdNote(outcome.created)}`];
       case "edit":
         return [`- edited ${outcome.path}`];
       case "delete":
@@ -101,6 +101,11 @@ export function memoryResultSection(outcomes: readonly MemoryOpOutcome[]): strin
     }
   });
   return ["## Memory", ...lines].join("\n");
+}
+
+// The " (created cards, cards/x)" note a save adds for the parents it auto-created; empty when it created none.
+function createdNote(created: readonly string[] | undefined): string {
+  return created === undefined || created.length === 0 ? "" : ` (created ${created.join(", ")})`;
 }
 
 export function renderLogEntry(entry: LogEntry): string {

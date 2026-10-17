@@ -629,7 +629,7 @@ User request (2026-10-17): the agent saves text memories that later runs recall.
 
 - **Store.** `src/memory/store.ts`, SQLite file `data/memory.sqlite` (git-ignored, separate from the log database so wiping logs never touches memories). Table `memories(path TEXT PRIMARY KEY, title, text, conditions JSON, created_at, updated_at, author_run_id, author_model)`.
   - A path is 1 to 6 `/`-separated segments, each `[a-z0-9][a-z0-9_-]*`, at most 120 characters. The parent is the path prefix.
-  - Saving a child needs its parent to exist. Deleting a memory with children is refused.
+  - Saving a child creates any missing ancestors as empty notes (text "", no conditions, title from the segment), in the same transaction and only if the save itself is valid (user decision, 2026-10-18: a real run's eight saves all failed on missing parents). Deleting a memory with children is refused.
   - `title` is at most 100 characters, `text` at most `memory.maxTextChars`.
 - **Conditions.** A memory has a list of `{ kind, id }`, combined with OR. An empty list means hand-loaded only. `activeConditions(observation)` (`src/memory/conditions.ts`) is pure and yields keys such as `card_owned:305`.
 

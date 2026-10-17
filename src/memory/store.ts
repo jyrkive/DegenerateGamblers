@@ -113,28 +113,54 @@ export class MemoryStore {
     if (!conditions.ok) {
       return fail(conditions.error);
     }
-    const parent = parentPath(op.path);
-    if (parent !== null && this.get(parent) === null) {
-      return fail(`parent "${parent}" does not exist; save it first`);
-    }
+    // Every check has passed, so the parents and the memory are written together or not at all.
     const timestamp = this.now();
     const conditionsJson = JSON.stringify(conditions.conditions);
-    if (this.get(op.path) === null) {
-      this.db
-        .prepare(
-          `INSERT INTO memories (path, title, text, conditions, created_at, updated_at, author_run_id, author_model)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-        )
-        .run(op.path, op.title, op.text, conditionsJson, timestamp, timestamp, author.runId, author.model);
-    } else {
-      this.db
-        .prepare(
-          `UPDATE memories SET title = ?, text = ?, conditions = ?, updated_at = ?, author_run_id = ?, author_model = ?
-           WHERE path = ?`,
-        )
-        .run(op.title, op.text, conditionsJson, timestamp, author.runId, author.model, op.path);
+    return withTransaction(this.db, (): MemoryOpOutcome => {
+      const created = this.createMissingAncestors(op.path, author, timestamp);
+      if (this.get(op.path) === null) {
+        this.insert(op.path, op.title, op.text, conditionsJson, author, timestamp);
+      } else {
+        this.db
+          .prepare(
+            `UPDATE memories SET title = ?, text = ?, conditions = ?, updated_at = ?, author_run_id = ?, author_model = ?
+             WHERE path = ?`,
+          )
+          .run(op.title, op.text, conditionsJson, timestamp, author.runId, author.model, op.path);
+      }
+      return created.length === 0
+        ? { ok: true, op: "save", path: op.path }
+        : { ok: true, op: "save", path: op.path, created };
+    });
+  }
+
+  // Creates each ancestor of the path that does not exist, top-down, as an empty note with no conditions. An existing
+  // ancestor is left alone. Returns the paths it created.
+  private createMissingAncestors(path: string, author: MemoryAuthor, timestamp: string): string[] {
+    const created: string[] = [];
+    for (const ancestor of ancestorPaths(path)) {
+      if (this.get(ancestor) === null) {
+        this.insert(ancestor, autoTitle(ancestor), "", "[]", author, timestamp);
+        created.push(ancestor);
+      }
     }
-    return { ok: true, op: "save", path: op.path };
+    return created;
+  }
+
+  private insert(
+    path: string,
+    title: string,
+    text: string,
+    conditionsJson: string,
+    author: MemoryAuthor,
+    timestamp: string,
+  ): void {
+    this.db
+      .prepare(
+        `INSERT INTO memories (path, title, text, conditions, created_at, updated_at, author_run_id, author_model)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(path, title, text, conditionsJson, timestamp, timestamp, author.runId, author.model);
   }
 
   private edit(op: Extract<MemoryOp, { op: "edit" }>, author: MemoryAuthor): MemoryOpOutcome {
@@ -225,6 +251,24 @@ export function checkPath(path: string): string | null {
 export function parentPath(path: string): string | null {
   const index = path.lastIndexOf("/");
   return index === -1 ? null : path.slice(0, index);
+}
+
+// The ancestors of a path, top-down: "a/b/c" gives "a" and "a/b".
+function ancestorPaths(path: string): string[] {
+  const segments = path.split("/");
+  const ancestors: string[] = [];
+  for (let depth = 1; depth < segments.length; depth++) {
+    ancestors.push(segments.slice(0, depth).join("/"));
+  }
+  return ancestors;
+}
+
+// The title of an auto-created parent: its last segment with "_" and "-" read as spaces and the first letter capitalised
+// ("opponent_tricks" gives "Opponent tricks"). A segment can be longer than a title, so it is cut to the title limit.
+function autoTitle(path: string): string {
+  const segment = path.slice(path.lastIndexOf("/") + 1);
+  const words = segment.replace(/[_-]/g, " ");
+  return (words.charAt(0).toUpperCase() + words.slice(1)).slice(0, MAX_TITLE_LENGTH);
 }
 
 type ConditionsCheck = { ok: true; conditions: MemoryCondition[] } | { ok: false; error: string };

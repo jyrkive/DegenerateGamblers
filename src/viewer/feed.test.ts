@@ -219,6 +219,28 @@ describe("applyEvent", () => {
     expect(state.touched).toEqual(["d1"]);
   });
 
+  it("names the parents a save created on its row", () => {
+    const state = run(emptyFeed(), [
+      started(),
+      observation(1, 2),
+      {
+        type: "memory",
+        seq: 1,
+        loaded: [],
+        ops: [
+          { op: "save", path: "cards/glitched_card", ok: true, created: ["cards"] },
+          { op: "save", path: "cards/bard", ok: true },
+        ],
+        t: 3,
+      },
+    ]);
+    const [card] = decisionCards(state.cards);
+    expect(card?.memory.map((row) => row.text)).toEqual([
+      "Saved cards/glitched_card (created cards)",
+      "Saved cards/bard",
+    ]);
+  });
+
   it("adds memory rows to the card of a later memory event, and ignores an event with nothing to show", () => {
     const state = run(emptyFeed(), [
       started(),

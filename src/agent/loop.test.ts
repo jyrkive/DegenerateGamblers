@@ -1051,6 +1051,41 @@ describe("runAgentRun: memory", () => {
     );
   });
 
+  it("saves under missing parents in one answer: siblings share the new parent, and the Result and the viewer say what was created", async () => {
+    const store = storeWithFloor();
+    const out = await run({
+      memory: { store, runId: "run-test" },
+      waits: [makeObservation(1, ["a"])],
+      replies: [
+        reply(
+          '{"actionId":"a","memory":[{"op":"save","path":"cards/glitched_card","title":"Glitched","text":"g","conditions":[]},{"op":"save","path":"cards/bard","title":"Bard","text":"b","conditions":[]}]}',
+        ),
+        reply(ANSWER_A),
+      ],
+      acts: [actOk(offering(2)), actOk(terminal(3, "run_lost"))],
+    });
+    expect(out.summary.outcome).toBe("lost");
+    expect(lastContent(out.model, 1)).toContain(
+      "## Memory\n- saved cards/glitched_card (created cards)\n- saved cards/bard\n",
+    );
+    expect(out.recorder.turns[0]?.memoryOps).toEqual([
+      { op: "save", path: "cards/glitched_card", ok: true, created: ["cards"] },
+      { op: "save", path: "cards/bard", ok: true },
+    ]);
+    expect(out.viewer.events).toContainEqual(
+      expect.objectContaining({
+        type: "memory",
+        seq: 1,
+        ops: [
+          { op: "save", path: "cards/glitched_card", ok: true, created: ["cards"] },
+          { op: "save", path: "cards/bard", ok: true },
+        ],
+      }),
+    );
+    expect(store.get("cards")).toMatchObject({ title: "Cards", text: "", conditions: [] });
+    expect(store.count()).toBe(4);
+  });
+
   it("reloads a memory after a summary replaces the history, without the index when it is unchanged", async () => {
     const out = await run({
       config: { summarizeAtTokens: 100 },

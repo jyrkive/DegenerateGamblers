@@ -61,16 +61,125 @@ describe("save", () => {
     });
   });
 
-  it("needs its parent to exist first", () => {
+  it("creates a missing parent as an empty note with no conditions, and says so", () => {
     const store = openStore();
     expect(store.apply(save("floor/tavern"), AUTHOR)).toEqual({
-      ok: false,
+      ok: true,
       op: "save",
       path: "floor/tavern",
-      error: 'parent "floor" does not exist; save it first',
+      created: ["floor"],
     });
+    expect(store.get("floor")).toEqual({
+      path: "floor",
+      title: "Floor",
+      text: "",
+      conditions: [],
+      createdAt: FIRST_TIME,
+      updatedAt: FIRST_TIME,
+      authorRunId: "run-1",
+      authorModel: "test/model",
+    });
+    expect(store.get("floor/tavern")).toMatchObject({ title: "Title of floor/tavern", text: "Text of floor/tavern" });
+    expect(store.count()).toBe(2);
+  });
+
+  it("creates every missing ancestor top-down in one save, and the save itself keeps its own text", () => {
+    const store = openStore();
+    expect(store.apply(save("floor/tavern/rules/no_dice"), AUTHOR)).toEqual({
+      ok: true,
+      op: "save",
+      path: "floor/tavern/rules/no_dice",
+      created: ["floor", "floor/tavern", "floor/tavern/rules"],
+    });
+    expect(store.list().map((memory) => memory.path)).toEqual([
+      "floor",
+      "floor/tavern",
+      "floor/tavern/rules",
+      "floor/tavern/rules/no_dice",
+    ]);
+    expect(store.get("floor/tavern/rules")).toMatchObject({ title: "Rules", text: "" });
+    expect(store.get("floor/tavern/rules/no_dice")).toMatchObject({ title: "Title of floor/tavern/rules/no_dice" });
+  });
+
+  it("leaves an existing ancestor untouched and creates only the missing ones", () => {
+    const store = openStore();
+    store.apply(save("floor", { title: "My floor", text: "Keep me", conditions: [{ kind: "always", id: null }] }), AUTHOR);
+    const before = store.get("floor");
+    clock = SECOND_TIME;
+    expect(store.apply(save("floor/tavern/rules"), LATER)).toEqual({
+      ok: true,
+      op: "save",
+      path: "floor/tavern/rules",
+      created: ["floor/tavern"],
+    });
+    expect(store.get("floor")).toEqual(before);
+    expect(store.get("floor/tavern")).toMatchObject({ title: "Tavern", updatedAt: SECOND_TIME, authorRunId: "run-2" });
+  });
+
+  it("does not report created parents when every ancestor already exists", () => {
+    const store = openStore();
     store.apply(save("floor"), AUTHOR);
-    expect(store.apply(save("floor/tavern"), AUTHOR)).toMatchObject({ ok: true });
+    expect(store.apply(save("floor/tavern"), AUTHOR)).toStrictEqual({ ok: true, op: "save", path: "floor/tavern" });
+  });
+
+  it("creates nothing when the save itself fails a check", () => {
+    const store = openStore(20);
+    expect(store.apply(save("cards/glitched_card", { title: "" }), AUTHOR)).toMatchObject({ ok: false });
+    expect(store.apply(save("cards/glitched_card", { text: "" }), AUTHOR)).toMatchObject({
+      ok: false,
+      error: "text is empty",
+    });
+    expect(store.apply(save("cards/glitched_card", { text: "x".repeat(21) }), AUTHOR)).toMatchObject({ ok: false });
+    expect(store.apply(save("cards/glitched_card", { conditions: [{ kind: "boss_owned", id: "1" }] }), AUTHOR)).toMatchObject({
+      ok: false,
+    });
+    expect(store.apply(save("a/b/c/d/e/f/g"), AUTHOR)).toMatchObject({ ok: false });
+    expect(store.apply(save("Cards/glitched"), AUTHOR)).toMatchObject({ ok: false });
+    expect(store.count()).toBe(0);
+  });
+
+  it("titles an auto-created parent from its last segment: underscores and hyphens become spaces, first letter capitalised", () => {
+    const store = openStore();
+    store.apply(save("opponent_tricks/2nd-wave/x"), AUTHOR);
+    expect(store.get("opponent_tricks")?.title).toBe("Opponent tricks");
+    expect(store.get("opponent_tricks/2nd-wave")?.title).toBe("2nd wave");
+    expect(store.get("cards")).toBeNull();
+    store.apply(save("cards/glitched_card"), AUTHOR);
+    expect(store.get("cards")?.title).toBe("Cards");
+  });
+
+  it("cuts an auto-created title to the 100-character title limit", () => {
+    const store = openStore();
+    const segment = `a${"b".repeat(109)}`;
+    expect(store.apply(save(`${segment}/child`, { title: "Child" }), AUTHOR)).toMatchObject({ ok: true, created: [segment] });
+    expect(store.get(segment)?.title).toBe(`A${"b".repeat(99)}`);
+  });
+
+  it("lets a batch of siblings share one new parent: the first save creates it, the rest find it", () => {
+    const store = openStore();
+    expect(store.apply(save("cards/glitched_card"), AUTHOR)).toMatchObject({ ok: true, created: ["cards"] });
+    expect(store.apply(save("cards/bard"), AUTHOR)).toStrictEqual({ ok: true, op: "save", path: "cards/bard" });
+    expect(store.apply(save("cards/blood_donor"), AUTHOR)).toStrictEqual({ ok: true, op: "save", path: "cards/blood_donor" });
+    expect(store.list().map((memory) => memory.path)).toEqual([
+      "cards",
+      "cards/bard",
+      "cards/blood_donor",
+      "cards/glitched_card",
+    ]);
+  });
+
+  it("lets an auto-created parent be deleted once its children are deleted", () => {
+    const store = openStore();
+    store.apply(save("cards/glitched_card"), AUTHOR);
+    expect(store.apply({ op: "delete", path: "cards" }, AUTHOR)).toEqual({
+      ok: false,
+      op: "delete",
+      path: "cards",
+      error: '"cards" has child memories (cards/glitched_card); delete them first',
+    });
+    expect(store.apply({ op: "delete", path: "cards/glitched_card" }, AUTHOR)).toMatchObject({ ok: true });
+    expect(store.apply({ op: "delete", path: "cards" }, AUTHOR)).toEqual({ ok: true, op: "delete", path: "cards" });
+    expect(store.count()).toBe(0);
   });
 
   it("overwrites a memory at the same path, keeping its first creation time and taking the latest author", () => {

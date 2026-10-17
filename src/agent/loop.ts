@@ -1075,7 +1075,9 @@ function answeredTurn(
 
 function memoryLogOf(outcome: MemoryOpOutcome): MemoryOpLog {
   if (outcome.ok) {
-    return { op: outcome.op, path: outcome.path, ok: true };
+    return outcome.created === undefined
+      ? { op: outcome.op, path: outcome.path, ok: true }
+      : { op: outcome.op, path: outcome.path, ok: true, created: outcome.created };
   }
   return { op: outcome.op, path: outcome.path, ok: false, error: outcome.error };
 }

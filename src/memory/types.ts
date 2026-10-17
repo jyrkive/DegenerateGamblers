@@ -59,9 +59,10 @@ export type MemoryOp =
 // agent wrote ("" when missing), so the failure can still be named.
 export type MemoryOpParse = { ok: true; op: MemoryOp } | { ok: false; op: string; path: string; error: string };
 
-// What one op did. A load carries the memory's title and text, which the next Result shows.
+// What one op did. A load carries the memory's title and text, which the next Result shows. A save that auto-created
+// missing parents carries their paths (top-down) in `created`; the key is absent when none were created.
 export type MemoryOpOutcome =
-  | { ok: true; op: MemoryOpName; path: string; title?: string; text?: string }
+  | { ok: true; op: MemoryOpName; path: string; title?: string; text?: string; created?: string[] }
   | { ok: false; op: string; path: string; error: string };
 
 // An op as the viewer and the turn record keep it.
@@ -70,6 +71,7 @@ export interface MemoryOpLog {
   path: string;
   ok: boolean;
   error?: string;
+  created?: string[];
 }
 
 // A memory named by its path and title only.

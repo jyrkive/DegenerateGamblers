@@ -26,7 +26,7 @@ The other operations look like this:
 ```
 
 - `save` creates the note or replaces it completely. `edit` replaces the one place where `old` occurs in the text (it fails if `old` is missing or occurs more than once), and leaves the title and conditions alone. `delete` removes a note for good. `load` shows a note's full text in the next result.
-- Paths are lower-case segments joined by `/`, up to six deep, e.g. `cards/blood_donor`. A note's parent must exist before you save it, and a note that has children can't be deleted.
+- Paths are lower-case segments joined by `/`, up to six deep, e.g. `cards/blood_donor`. A parent that does not exist yet is created for you as an empty note, and a note that has children can't be deleted.
 - A title is at most 100 characters. Text is at most {maxTextChars} characters.
 - Check the index before you write, and edit an existing note instead of making a duplicate.
 
