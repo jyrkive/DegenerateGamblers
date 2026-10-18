@@ -10,7 +10,9 @@ import {
   type SetupCard,
   type SummaryCard,
 } from "../feed.js";
+import { markdownPlainText } from "../markdown.js";
 import { el } from "./dom.js";
+import { appendCaret, markdownElement } from "./markdown.js";
 
 // One feed card as an element. The page replaces a card's element when its state changes.
 export function cardElement(card: FeedCard, onSelect: (seq: number) => void): HTMLElement {
@@ -51,9 +53,9 @@ function decisionElement(card: DecisionCard, onSelect: (seq: number) => void): H
     node.append(el("div", "warn", warning));
   }
   if (card.reasoning !== null && card.reasoning !== "") {
-    const reasoning = el("p", "reasoning", card.reasoning);
+    const reasoning = markdownElement(card.reasoning, "reasoning");
     if (card.streamKey !== null) {
-      reasoning.append(caretElement());
+      appendCaret(reasoning, caretElement());
     }
     node.append(reasoning);
   }
@@ -108,9 +110,10 @@ function summaryElement(card: SummaryCard): HTMLElement {
   const node = el("details", "card summary");
   node.dataset.key = card.key;
   const firstLine = card.text.split("\n").find((line) => line.trim() !== "") ?? "";
-  const preview = firstLine.length > 90 ? `${firstLine.slice(0, 90)}…` : firstLine;
+  const plain = markdownPlainText(firstLine);
+  const preview = plain.length > 90 ? `${plain.slice(0, 90)}…` : plain;
   node.append(el("summary", "", `Summary ${String(card.index)}: ${preview}`));
-  node.append(el("p", "summary-text", card.text));
+  node.append(markdownElement(card.text, "summary-text"));
   return node;
 }
 
@@ -135,16 +138,16 @@ function provisionalElement(card: ProvisionalSummaryCard): HTMLElement {
   node.append(el("div", "summary-heading", "Summarizing…"));
   const streaming = card.streamKey !== null;
   if (card.reasoning !== "") {
-    const reasoning = el("p", "reasoning dimmed", card.reasoning);
+    const reasoning = markdownElement(card.reasoning, "reasoning dimmed");
     if (streaming && card.text === "") {
-      reasoning.append(caretElement());
+      appendCaret(reasoning, caretElement());
     }
     node.append(reasoning);
   }
   if (card.text !== "") {
-    const text = el("p", "summary-text", card.text);
+    const text = markdownElement(card.text, "summary-text");
     if (streaming) {
-      text.append(caretElement());
+      appendCaret(text, caretElement());
     }
     node.append(text);
   }
