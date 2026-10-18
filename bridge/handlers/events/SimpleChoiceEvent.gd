@@ -156,8 +156,26 @@ func perform(ctx: Dictionary, action_id: String) -> bool:
 		return false
 	_chosen_event_id = event.get_instance_id()
 	_chosen_key = _choice_key(ctx, event, hosted)
+	_watch_picker_dismissal(hosted)
 	card.card_clicked.emit()
 	return true
+
+
+# A click can open a dismissable picker (Increase/Decrease, Sticker, Flip, ...). Backing out of it spends nothing, so chips and
+# cards are as they were and the choice would read as still made. The picker's preview_dismissed signal ends the choice.
+func _watch_picker_dismissal(hosted) -> void:
+	if not is_instance_valid(hosted):
+		return
+	var picker: Variant = hosted.get("choice_controller")
+	if not is_instance_valid(picker) or not picker.has_signal("preview_dismissed"):
+		return
+	if not picker.is_connected("preview_dismissed", _on_picker_dismissed):
+		picker.connect("preview_dismissed", _on_picker_dismissed, CONNECT_ONE_SHOT)
+
+
+func _on_picker_dismissed() -> void:
+	_chosen_event_id = 0
+	_chosen_key = ""
 
 
 # Chips, deck size and the state are in the key so that each pick changes the fingerprint, even for repeatable events.
