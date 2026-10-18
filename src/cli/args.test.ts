@@ -308,6 +308,14 @@ describe("parseCliArgs memory", () => {
     expect(parseCliArgs(["memory", "clear"])).toEqual({ kind: "memory-clear" });
   });
 
+  it("parses memory view with an optional port", () => {
+    expect(parseCliArgs(["memory", "view"])).toEqual({ kind: "memory-view", options: { port: undefined } });
+    expect(parseCliArgs(["memory", "view", "--port", "9000"])).toEqual({ kind: "memory-view", options: { port: 9000 } });
+    expect(() => parseCliArgs(["memory", "view", "--port"])).toThrow(/needs a value/);
+    expect(() => parseCliArgs(["memory", "view", "--port", "70000"])).toThrow(/at most 65535/);
+    expect(() => parseCliArgs(["memory", "view", "extra"])).toThrow(/unknown option/);
+  });
+
   it("rejects a memory command without a known action, and extra arguments", () => {
     expect(() => parseCliArgs(["memory"])).toThrow(/memory needs an action/);
     expect(() => parseCliArgs(["memory", "delete"])).toThrow(/memory needs an action/);

@@ -7,7 +7,9 @@ export function copyWebAssets(root: string): string {
   const webOutput = `${root}dist/viewer-web`;
   mkdirSync(`${webOutput}/assets/viewer/web`, { recursive: true });
   cpSync(`${webSource}/index.html`, `${webOutput}/index.html`);
-  cpSync(`${webSource}/styles.css`, `${webOutput}/assets/viewer/web/styles.css`);
+  cpSync(`${webSource}/memories.html`, `${webOutput}/memories.html`);
+  cpSync(`${webSource}/memories.css`, `${webOutput}/assets/viewer/web/memories.css`);
+  cpSync(`${webSource}/styles.css`,`${webOutput}/assets/viewer/web/styles.css`);
   return webOutput;
 }
 

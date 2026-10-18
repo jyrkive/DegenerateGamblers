@@ -35,6 +35,7 @@ const USAGE = `usage:
   npm run cli -- runs export <run id> [--out <dir>]
   npm run cli -- import-logs
   npm run cli -- memory list
+  npm run cli -- memory view [--port <n>]
   npm run cli -- memory clear
 
 REPL commands:
@@ -84,6 +85,11 @@ async function main(): Promise<void> {
   if (command.kind === "runs-list" || command.kind === "runs-export" || command.kind === "import-logs") {
     const { runLogsCommand } = await import("./logs-commands.js");
     process.exitCode = await runLogsCommand(command);
+    return;
+  }
+  if (command.kind === "memory-view") {
+    const { runMemoryView } = await import("../viewer/memory-view.js");
+    process.exitCode = await runMemoryView(command.options);
     return;
   }
   if (command.kind === "memory-list" || command.kind === "memory-clear") {

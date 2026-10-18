@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>Memories: Dungeons &amp; Degenerate Gamblers</title>
+    <link rel="stylesheet" href="/assets/viewer/web/styles.css" />
+    <link rel="stylesheet" href="/assets/viewer/web/memories.css" />
+  </head>
+  <body class="mem-body">
+    <header class="top">
+      <h1 id="title">Agent memories</h1>
+      <div class="tiles">
+        <div class="tile">
+          <span class="tile-label">Memories</span>
+          <span class="tile-value" id="mem-count">0</span>
+        </div>
+        <div class="tile">
+          <span class="tile-label">Refreshed</span>
+          <span class="tile-value" id="mem-refreshed">–</span>
+        </div>
+      </div>
+    </header>
+
+    <main class="mem-layout">
+      <section class="mem-side" aria-label="Memory list">
+        <div class="mem-controls">
+          <input class="mem-search" id="mem-search" type="search" placeholder="Search path, title, text, condition" autocomplete="off" />
+          <div class="mem-sort" role="group" aria-label="Sort">
+            <button type="button" id="mem-sort-tree" class="mem-toggle active">Tree</button>
+            <button type="button" id="mem-sort-recent" class="mem-toggle">Recent</button>
+          </div>
+        </div>
+        <div class="mem-list" id="mem-list" tabindex="0"></div>
+        <div class="mem-db" id="mem-db"></div>
+      </section>
+
+      <section class="mem-detail" id="mem-detail" aria-label="Memory"></section>
+    </main>
+
+    <script type="module" src="/assets/viewer/web/memories.js"></script>
+  </body>
+</html>

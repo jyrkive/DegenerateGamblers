@@ -1,0 +1,249 @@
+/* The memory browser. It uses the colour tokens of styles.css. */
+.mem-body {
+  height: 100vh;
+  overflow: hidden;
+}
+
+.mem-layout {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(280px, 380px) 1fr;
+}
+
+.mem-side {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-right: 1px solid var(--line);
+  background: var(--panel);
+}
+
+.mem-controls {
+  display: flex;
+  gap: 8px;
+  padding: 8px;
+  border-bottom: 1px solid var(--line);
+}
+
+.mem-search {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+}
+
+.mem-sort {
+  display: flex;
+}
+
+.mem-toggle {
+  padding: 4px 10px;
+  border: 1px solid var(--line);
+  background: var(--panel-raised);
+  color: var(--muted);
+  font: inherit;
+  cursor: pointer;
+}
+
+.mem-toggle:first-child {
+  border-radius: 6px 0 0 6px;
+}
+
+.mem-toggle:last-child {
+  border-radius: 0 6px 6px 0;
+  border-left: 0;
+}
+
+.mem-toggle.active {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.mem-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.mem-row {
+  display: block;
+  width: 100%;
+  padding: 6px 10px;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.mem-row:hover {
+  background: var(--panel-raised);
+}
+
+.mem-row.selected {
+  background: var(--accent-soft);
+}
+
+.mem-row-title {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mem-row-path {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 11px var(--mono);
+  color: var(--muted);
+}
+
+.mem-row.empty .mem-row-title {
+  color: var(--muted);
+  font-style: italic;
+}
+
+.mem-empty {
+  padding: 16px;
+  color: var(--muted);
+}
+
+.mem-db {
+  padding: 6px 10px;
+  border-top: 1px solid var(--line);
+  font: 11px var(--mono);
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.mem-detail {
+  min-height: 0;
+  overflow-y: auto;
+  padding: 16px 24px 32px;
+}
+
+.mem-title {
+  font-size: 20px;
+  color: var(--accent);
+}
+
+.mem-crumbs {
+  margin-top: 4px;
+  font: 12px var(--mono);
+  color: var(--muted);
+}
+
+.mem-crumb {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--summary);
+  font: inherit;
+  cursor: pointer;
+}
+
+.mem-crumb:hover {
+  text-decoration: underline;
+}
+
+.mem-meta {
+  margin: 12px 0;
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 2px 12px;
+  font-size: 12px;
+}
+
+.mem-meta dt {
+  color: var(--muted);
+}
+
+.mem-meta dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.mem-section {
+  margin: 16px 0 6px;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+
+.mem-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.mem-chip {
+  padding: 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--panel-raised);
+  font: 12px var(--mono);
+}
+
+.mem-chip.always {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.mem-note {
+  color: var(--muted);
+  font-style: italic;
+}
+
+.mem-text {
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+}
+
+.mem-raw {
+  margin: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  font: 13px/1.5 var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.mem-children {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.mem-children .mem-crumb {
+  font-size: 13px;
+  padding: 2px 0;
+}
+
+@media (max-width: 800px) {
+  .mem-body {
+    height: auto;
+    overflow: auto;
+  }
+
+  .mem-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .mem-list {
+    max-height: 40vh;
+  }
+}

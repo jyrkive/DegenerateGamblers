@@ -1,4 +1,5 @@
 import type { LaunchOptions } from "../launcher/index.js";
+import type { MemoryViewOptions } from "../viewer/memory-view.js";
 import type { ViewOptions } from "../viewer/view.js";
 import { STUB_KINDS, type StubKind } from "../chat/stub.js";
 
@@ -71,7 +72,8 @@ export type CliCommand =
   | { kind: "runs-export"; runId: string; outDir: string | undefined }
   | { kind: "import-logs" }
   | { kind: "memory-list" }
-  | { kind: "memory-clear" };
+  | { kind: "memory-clear" }
+  | { kind: "memory-view"; options: MemoryViewOptions };
 
 export function parseCliArgs(argv: readonly string[]): CliCommand {
   const [command, ...rest] = argv;
@@ -147,13 +149,30 @@ function parseRunsCommand(args: readonly string[]): CliCommand {
 
 function parseMemoryCommand(args: readonly string[]): CliCommand {
   const [action, ...rest] = args;
+  if (action === "view") {
+    return parseMemoryView(rest);
+  }
   if (action !== "list" && action !== "clear") {
-    throw new Error("memory needs an action: memory list, or memory clear");
+    throw new Error("memory needs an action: memory list, memory view [--port <n>], or memory clear");
   }
   if (rest.length > 0) {
     throw new Error(`memory ${action} takes no arguments, got "${rest[0] ?? ""}"`);
   }
   return { kind: action === "list" ? "memory-list" : "memory-clear" };
+}
+
+function parseMemoryView(args: readonly string[]): CliCommand {
+  let port: number | undefined;
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index] ?? "";
+    if (arg === "--port") {
+      port = parsePort(readValue(args, index, arg), arg);
+      index += 1;
+    } else {
+      throw new Error(`unknown option "${arg}"`);
+    }
+  }
+  return { kind: "memory-view", options: { port } };
 }
 
 function parseRunsExport(args: readonly string[]): CliCommand {
