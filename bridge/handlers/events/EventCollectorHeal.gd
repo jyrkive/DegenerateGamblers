@@ -28,12 +28,19 @@ func decision(ctx: Dictionary) -> Dictionary:
 	var trade_cards := _trade_cards(ctx)
 	var clickable = _clickable_card(ctx)
 	for card in trade_cards:
-		if not is_instance_valid(card):
+		if not _is_live_card(card):
 			continue
-		var option_name := _deck_card_name(ctx, trade_cards.find(card))
-		options.append({"name": option_name, "text": views.plain_text(views.card_description(card))})
+		var option: Dictionary = {
+			"name": _trade_card_name(card),
+			"text": views.plain_text(views.card_description(card)),
+		}
+		# The option carries the card that burning it removes, so the agent can read its id from the deck it knows.
+		var card_id := _trade_card_id(card)
+		if not card_id.is_empty():
+			option["cards"] = [views.card_view_from_id(card_id, bool(card.get("is_foil")), null)]
+		options.append(option)
 	if clickable != null and _can_skip(ctx):
-		var clickable_name := _deck_card_name(ctx, trade_cards.find(clickable))
+		var clickable_name := _trade_card_name(clickable)
 		actions.append({
 			"id": BURN_ACTION,
 			"label": "Burn %s to heal %d HP" % [clickable_name, int(event.get("heal_amount"))],
@@ -110,18 +117,40 @@ func _trade_cards(ctx: Dictionary) -> Array:
 	return cards
 
 
-# The trade card at position i offers the player's deck card player_deck_card_indexes[i] (EventCollectorHeal.gd:79).
-func _deck_card_name(ctx: Dictionary, position: int) -> String:
-	var event = _event(ctx)
-	var macro = ctx["macro"]
-	var indexes: Array = event.get("player_deck_card_indexes")
-	if position < 0 or position >= indexes.size():
+# The name of the card the trade card offers. The game copies the deck card into the trade card
+# (Utilities.initialise_copy_of_instanced_card calls set_card_id, EventCollectorHeal.gd:80) and only afterwards
+# overwrites card_id with the "175" placeholder (EventCollectorHeal.gd:95), so the name stays the real card's.
+# The name must come from the node and not from the run deck: the deck shrinks with every burn
+# (MacroController.logically_remove_card_from_deck, MacroController.gd:1378) while player_deck_card_indexes keeps
+# pointing at the positions the deck had when the event started, so a deck lookup names the wrong card from the
+# second burn on. This is the name the game shows for the card (HoverController.gd:60).
+func _trade_card_name(card) -> String:
+	if not _is_live_card(card):
 		return "a deck card"
-	var deck_index := int(indexes[position])
-	if deck_index < 0 or deck_index >= (macro.player_deck as Array).size():
+	var card_name: String = card.get_card_name()
+	if card_name.is_empty():
 		return "a deck card"
-	var view: Dictionary = ctx["views"].card_view_from_id(str(macro.player_deck[deck_index]), false, null)
-	return str(view["name"])
+	return card_name
+
+
+# The real card's id. card_id is the "175" placeholder the game writes over it (EventCollectorHeal.gd:95), but
+# original_card_id keeps the id the copy was made from (Card.set_card_id only sets it when it is still empty,
+# Card.gd:128-130).
+func _trade_card_id(card) -> String:
+	if not _is_live_card(card):
+		return ""
+	var original_id: Variant = card.get("original_card_id")
+	if typeof(original_id) != TYPE_STRING:
+		return ""
+	return str(original_id)
+
+
+# A card node that can still be read: valid, in the tree, not on its way out, and a Card.
+func _is_live_card(card) -> bool:
+	if not is_instance_valid(card) or not (card is Card):
+		return false
+	var node := card as Node
+	return node.is_inside_tree() and not node.is_queued_for_deletion()
 
 
 func _event(ctx: Dictionary) -> Variant:

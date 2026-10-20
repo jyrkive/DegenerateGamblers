@@ -73,6 +73,7 @@ export type CliCommand =
   | { kind: "import-logs" }
   | { kind: "memory-list" }
   | { kind: "memory-clear" }
+  | { kind: "memory-delete"; paths: string[] }
   | { kind: "memory-view"; options: MemoryViewOptions };
 
 export function parseCliArgs(argv: readonly string[]): CliCommand {
@@ -152,13 +153,34 @@ function parseMemoryCommand(args: readonly string[]): CliCommand {
   if (action === "view") {
     return parseMemoryView(rest);
   }
+  if (action === "delete") {
+    return parseMemoryDelete(rest);
+  }
   if (action !== "list" && action !== "clear") {
-    throw new Error("memory needs an action: memory list, memory view [--port <n>], or memory clear");
+    throw new Error(
+      "memory needs an action: memory list, memory view [--port <n>], memory delete <path> [<path> ...], or memory clear",
+    );
   }
   if (rest.length > 0) {
     throw new Error(`memory ${action} takes no arguments, got "${rest[0] ?? ""}"`);
   }
   return { kind: action === "list" ? "memory-list" : "memory-clear" };
+}
+
+// The paths of the memories to delete. Every path is one the store knows, so a typo is caught by the
+// store's "no memory at" refusal rather than silently deleting nothing.
+function parseMemoryDelete(args: readonly string[]): CliCommand {
+  if (args.length === 0) {
+    throw new Error("memory delete needs at least one memory path");
+  }
+  const paths: string[] = [];
+  for (const arg of args) {
+    if (arg.startsWith("--")) {
+      throw new Error(`unknown option "${arg}"`);
+    }
+    paths.push(arg);
+  }
+  return { kind: "memory-delete", paths };
 }
 
 function parseMemoryView(args: readonly string[]): CliCommand {

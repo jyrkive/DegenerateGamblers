@@ -57,8 +57,15 @@ A blackjack is a score exactly equal to the max score ("Score is equal to max sc
 - Play pile (`playPile`): the cards that make up this round's score.
 - Sleeve (`hand`): cards held back instead of going to the play pile. Held cards can be played instead of hitting or standing. The foe never has any cards in its sleeve.
 - Discard pile (`discardPile`): where used cards go. You can also view the cards that were in play at the end of the last round, with the scores they had.
-- Burned cards are removed for the rest of the encounter. Shredded cards are removed from your deck for good. Created cards last for this encounter only.
+- Burned and shredded cards: the result log says what happened to a card that left a pile. A card that was **burned** is out of the game for the rest of the encounter but still in your deck, so it comes back next encounter. A card that was **shredded** is gone from your deck for good. The log names the card that did it when it can (`You: Red Card burned the foe's 21 of Spades`). Created cards last for this encounter only.
 - Foresight reveals the top card of a draw pile (`nextDraw`). Shrouded cards are face down with a hidden value (`score` is null while a shrouded card is in play, and `{"hidden":true}` stands for a card you cannot see).
+
+## Yellow Card and Red Card
+
+- **Yellow Card** (worth 1) picks one of the foe's played cards and marks it with a small yellow icon. It puts a **Red Card** into your draw pile.
+- **Red Card** (worth 2) burns every marked card in the foe's play pile. It is a way to delete the foe's biggest scoring card. With nothing marked, it does nothing and the log says it was blocked.
+- **Red Card itself burns** when it is discarded, so it is spent after it fires.
+- Marking a card and playing Red Card takes two turns: play Yellow Card, then draw and play Red Card. If the round ends first, the mark is wasted.
 
 ## Advantage
 

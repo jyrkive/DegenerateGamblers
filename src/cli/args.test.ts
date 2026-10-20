@@ -316,9 +316,24 @@ describe("parseCliArgs memory", () => {
     expect(() => parseCliArgs(["memory", "view", "extra"])).toThrow(/unknown option/);
   });
 
+  it("parses memory delete with one or more paths", () => {
+    expect(parseCliArgs(["memory", "delete", "events/trade_offer"])).toEqual({
+      kind: "memory-delete",
+      paths: ["events/trade_offer"],
+    });
+    expect(parseCliArgs(["memory", "delete", "cards/gold_card", "cards/trump_card"])).toEqual({
+      kind: "memory-delete",
+      paths: ["cards/gold_card", "cards/trump_card"],
+    });
+  });
+
+  it("rejects memory delete without a path, and with an option", () => {
+    expect(() => parseCliArgs(["memory", "delete"])).toThrow(/needs at least one memory path/);
+    expect(() => parseCliArgs(["memory", "delete", "--all"])).toThrow(/unknown option/);
+  });
+
   it("rejects a memory command without a known action, and extra arguments", () => {
     expect(() => parseCliArgs(["memory"])).toThrow(/memory needs an action/);
-    expect(() => parseCliArgs(["memory", "delete"])).toThrow(/memory needs an action/);
     expect(() => parseCliArgs(["memory", "list", "extra"])).toThrow(/takes no arguments/);
   });
 });

@@ -49,6 +49,12 @@ var _deck: Array = []
 var _deck_known := false
 var _side_values: Dictionary = {}
 var _cards: Dictionary = {}
+# The cards in each side's burn pile, by instance id, with whether they are still in the run deck. A burned card
+# that is still in deck_storage is gone for the encounter only; one that is not was shredded and is gone for good.
+var _burns: Dictionary = {}
+# The card that was played into a play pile in this act, with the side that played it. It is the only sound guess
+# at the cause of a burn, because the game records no cause of its own.
+var _played: Dictionary = {}
 # The card moves whose text is still open, until their card settles at its destination.
 var _moves: Array[Dictionary] = []
 var _encounter_known := false
@@ -110,6 +116,8 @@ func finish_act(act_log: Array[Dictionary]) -> Array[Dictionary]:
 			continue
 		entries.append(_public_entry(entry))
 	_open.clear()
+	# The card played in this act may only be the cause of a burn in this act, so the guess does not outlive it.
+	_played.clear()
 	return entries
 
 
@@ -135,6 +143,8 @@ func _forget_encounter() -> void:
 	_encounter_known = false
 	_swords = {}
 	_charms = {}
+	_burns = {}
+	_played = {}
 
 
 func _in_encounter(controller: Node) -> bool:
@@ -191,6 +201,8 @@ func _track_encounter(controller: Node, entries: Array[Dictionary]) -> void:
 	var cards: Dictionary = {}
 	_collect_cards(player, true, cards)
 	_collect_cards(opponent, false, cards)
+	_collect_burns(player)
+	_collect_burns(opponent)
 	if _encounter_known:
 		_compare_side(entries, "you", YOU, _side_values["you"], values["you"])
 		_compare_side(entries, "foe", FOE, _side_values["foe"], values["foe"])
@@ -466,6 +478,24 @@ func _collect_cards(side: Node, is_player: bool, out: Dictionary) -> void:
 			}
 
 
+# The cards in a side's burn pile, with whether they are still in the run deck. The game appends a card to burn_pile
+# when it burns it (DeckController.gd:703) and, for a shred only, also erases it from deck_storage
+# (DeckController.gd:700-701). A card still in deck_storage is gone for the encounter only; one that is not was
+# shredded and is gone from the run deck for good.
+func _collect_burns(side: Node) -> void:
+	if not is_instance_valid(side):
+		return
+	var burned: Variant = side.get("burn_pile")
+	if typeof(burned) != TYPE_ARRAY:
+		return
+	var storage: Variant = side.get("deck_storage")
+	var in_deck: Array = storage if typeof(storage) == TYPE_ARRAY else []
+	for card in burned:
+		if not is_instance_valid(card):
+			continue
+		_burns[card.get_instance_id()] = {"shredded": not in_deck.has(card)}
+
+
 # A card's name as the screen shows it in its pile, or "" when the screen hides it there. The observation hides shrouded
 # and face-down cards, the foe's hand, and the draw pile under moon shroud. Draw-pile cards are off the tree, so only the
 # card's id is read.
@@ -527,6 +557,47 @@ func _visible_name(shown_name: String) -> String:
 	return shown_name if shown_name != "" else HIDDEN_CARD
 
 
+# The burn record of a card instance, or an empty dictionary when the card was not burned.
+func _burn_of(id: int) -> Dictionary:
+	return _burns.get(id, {})
+
+
+# What the log says about a card that was burned. A burn takes the card out of the encounter; a shred takes it out
+# of the run deck for good, which is the difference the agent has to know. The cause is named when it can be
+# established: the game records no cause of its own, so the bridge credits the card that was played in this act
+# when that card was played by the other side and the burned card was in that side's play pile.
+func _burn_text(gone: Dictionary, burn: Dictionary) -> String:
+	var who: String = gone["who"]
+	var name := _visible_name(gone["name"])
+	var shredded: bool = bool(burn.get("shredded", false))
+	var verb := "shredded" if shredded else "burned"
+	var cause := _burn_cause(gone)
+	var text := "%s: %s" % [who, cause]
+	if cause == "":
+		text = "%s: %s was %s" % [who, name, verb]
+	else:
+		text = "%s: %s %s %s" % [who, cause, verb, name]
+	if shredded:
+		text += " (gone from your deck for good)"
+	else:
+		text += " (gone for this encounter)"
+	return text
+
+
+# The card that caused the burn, or "" when the cause is not known. The game keeps no cause of its own, so the only
+# sound inference is temporal: the card played in this act, and only when the burned card was in the other side's
+# play pile, which is what a card that burns another's played card targets. A wrong cause is worse than none.
+func _burn_cause(gone: Dictionary) -> String:
+	if _played.is_empty():
+		return ""
+	var played: Dictionary = _played
+	if bool(played.get("is_player", false)) == bool(gone.get("is_player", false)):
+		return ""
+	if str(gone.get("pile", "")) != PILE_PLAY:
+		return ""
+	return _visible_name(str(played.get("name", "")))
+
+
 func _compare_cards(previous: Dictionary, current: Dictionary, entries: Array[Dictionary]) -> void:
 	for id in current:
 		var now: Dictionary = current[id]
@@ -541,12 +612,24 @@ func _compare_cards(previous: Dictionary, current: Dictionary, entries: Array[Di
 				"who": now["who"], "from": previous[id]["pile"], "to": now["pile"],
 				"from_name": previous[id]["name"], "frames": 0, "position": Vector2.ZERO,
 			})
+			# A card played into a play pile is the only sound guess at the cause of a burn in the same act.
+			if now["pile"] == PILE_PLAY:
+				_played = {
+					"name": now["name"],
+					"is_player": now["is_player"],
+					"from": previous[id]["pile"],
+				}
 		if previous.has(id) and bool(previous[id]["locked"]) != bool(now["locked"]):
 			entries.append(_entry("card", "%s: %s %s" % [now["who"], _visible_name(now["name"]), "locked" if now["locked"] else "unlocked"]))
 	for id in previous:
 		if not current.has(id):
 			var gone: Dictionary = previous[id]
-			entries.append(_entry("card", "%s: %s leaves %s" % [gone["who"], _visible_name(gone["name"]), gone["pile"]]))
+			# A card that left a pile for the burn pile is reported as a burn or a shred, not as a plain move.
+			var burn := _burn_of(int(id))
+			if burn.is_empty():
+				entries.append(_entry("card", "%s: %s leaves %s" % [gone["who"], _visible_name(gone["name"]), gone["pile"]]))
+			else:
+				entries.append(_entry("card", _burn_text(gone, burn)))
 
 
 # Error bubbles are found by polling: a Card's own label, and the labels Utilities.show_custom_error adds to a parent (in
