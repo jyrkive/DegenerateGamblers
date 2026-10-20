@@ -62,7 +62,7 @@ A blackjack is a score exactly equal to the max score ("Score is equal to max sc
 
 ## Yellow Card and Red Card
 
-- **Yellow Card** (worth 1) picks one of the foe's played cards and marks it with a small yellow icon. It puts a **Red Card** into your draw pile.
+- **Yellow Card** (worth 1) picks one of the foe's played cards and marks it with a small yellow icon. It puts a **Red Card** into your draw pile. A marked card carries the `marked` flag, so you can see which card the Red Card will burn.
 - **Red Card** (worth 2) burns every marked card in the foe's play pile. It is a way to delete the foe's biggest scoring card. With nothing marked, it does nothing and the log says it was blocked.
 - **Red Card itself burns** when it is discarded, so it is spent after it fires.
 - A card's text ends with "Created by ..." when another card made it. The Red Card in your draw pile reads "Created by Yellow Card.", which tells you a Yellow Card was played to get it there.

@@ -92,6 +92,8 @@ func card_view(card, reveal_masked: bool) -> Dictionary:
 	var flags: Array[String] = []
 	if bool(_prop(card, "card_locked", false)):
 		flags.append("locked")
+	if bool(_prop(card, "yellow_carded", false)):
+		flags.append("marked")
 	return {
 		"id": str(card.card_id),
 		"name": card.get_card_name(),
@@ -104,18 +106,16 @@ func card_view(card, reveal_masked: bool) -> Dictionary:
 	}
 
 
-# A card's text as the game shows it, with the Origin keyword resolved. The game shows the origin in the card's
-# keyword bubble as "Created by {card_name}." (KeywordBubbleController.gd), which is how a player knows that the
-# Red Card in their draw pile came from the Yellow Card. The bubble is not part of the card's own description, so
-# the bridge adds it to the text.
+# A card's text as the game shows it, with the Origin keyword and the Yellow Card's mark resolved. The game shows
+# the origin in the card's keyword bubble as "Created by {card_name}." (KeywordBubbleController.gd), which is how a
+# player knows that the Red Card in their draw pile came from the Yellow Card. The bubble is not part of the card's
+# own description, so the bridge adds it to the text.
 func card_text(card) -> String:
 	var text := plain_text(card_description(card))
 	var origin := origin_text(card)
-	if origin == "":
-		return text
-	if text.is_empty():
-		return origin
-	return text + "\n" + origin
+	if origin != "":
+		text = origin if text.is_empty() else text + "\n" + origin
+	return text
 
 
 # The Origin keyword of a card as a line of text, or "" when the card has no origin. The origin is the card that
