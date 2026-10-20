@@ -1,11 +1,16 @@
 {
-  "backend": "deepseek",
-  "model": "deepseek-flash",
+  "backend": "openrouter",
+  "model": "minimax/minimax-m3.1-flash:free",
   "reasoningEffort": "high",
   "maxOutputTokens": 65536,
   "temperature": null,
-  "providerRouting": {},
-  "apiKeyEnv": "DEEPSEEK_API_KEY",
+  "providerRouting": {
+    "require_parameters": true,
+    "ignore": [
+      "DeepInfra"
+    ]
+  },
+  "apiKeyEnv": "OPENROUTER_API_KEY",
   "envFile": ".env",
   "summarizeAtTokens": 262144,
   "summaryMaxOutputTokens": 16384,
@@ -14,7 +19,7 @@
   "finalTurnPromptFile": "prompts/final-turn.md",
   "structuredOutput": "auto",
   "stream": true,
-  "includeReasoningInHistory": false,
+  "includeReasoningInHistory": true,
   "maxInvalidRetries": 3,
   "maxConsecutiveRejections": 5,
   "maxDecisions": 3000,
