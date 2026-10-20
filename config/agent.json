@@ -1,7 +1,7 @@
 {
   "backend": "openrouter",
   "model": "minimax/minimax-m3.1-flash:free",
-  "reasoningEffort": "high",
+  "reasoningEffort": "max",
   "maxOutputTokens": 65536,
   "temperature": null,
   "providerRouting": {
@@ -17,7 +17,7 @@
   "summaryPromptFile": "prompts/summarize.md",
   "summaryMemoryPromptFile": "prompts/summarize-memory.md",
   "finalTurnPromptFile": "prompts/final-turn.md",
-  "structuredOutput": "auto",
+  "structuredOutput": false,
   "stream": true,
   "includeReasoningInHistory": true,
   "maxInvalidRetries": 3,
@@ -37,7 +37,8 @@
   "unlockAll": false,
   "startingDeck": {
     "mode": "model",
-    "difficulty": 0
+    "difficulty": 0,
+    "priority": []
   },
   "timeScale": 1,
   "animationSpeed": null,
