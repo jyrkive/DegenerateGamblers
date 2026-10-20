@@ -228,7 +228,7 @@ interface CardView {
   suit: string | null; value: number | null; x: number | null;
   foil: boolean;
   text: string;                 // rendered description (§5.5 H)
-  flags: string[];              // e.g. "locked", "clickable", "distressed", "grimy", "counterfeit"
+  flags: string[];              // e.g. "locked", "marked" (the Yellow Card marked it), "clickable", "distressed", "grimy", "counterfeit"
 }
 interface HiddenCard { hidden: true }  // face-down or shrouded card: identity not exposed
 
