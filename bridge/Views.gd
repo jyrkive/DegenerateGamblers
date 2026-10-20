@@ -99,9 +99,33 @@ func card_view(card, reveal_masked: bool) -> Dictionary:
 		"value": int(card.card_value),
 		"x": int(card.x_value),
 		"foil": bool(card.is_foil),
-		"text": plain_text(card_description(card)),
+		"text": card_text(card),
 		"flags": flags,
 	}
+
+
+# A card's text as the game shows it, with the Origin keyword resolved. The game shows the origin in the card's
+# keyword bubble as "Created by {card_name}." (KeywordBubbleController.gd), which is how a player knows that the
+# Red Card in their draw pile came from the Yellow Card. The bubble is not part of the card's own description, so
+# the bridge adds it to the text.
+func card_text(card) -> String:
+	var text := plain_text(card_description(card))
+	var origin := origin_text(card)
+	if origin == "":
+		return text
+	if text.is_empty():
+		return origin
+	return text + "\n" + origin
+
+
+# The Origin keyword of a card as a line of text, or "" when the card has no origin. The origin is the card that
+# created this one: "189" (Yellow Card) for the Red Card it puts into the draw pile. The game's own bubble names
+# the difficulty chips, the Dealer and the charms by their own names; those are not cards, so they are left out.
+func origin_text(card) -> String:
+	var origin_id := str(_prop(card, "origin_card_id", ""))
+	if origin_id.is_empty() or not CardList.CARD_DICTIONARY.has(origin_id):
+		return ""
+	return "Created by %s." % str(CardList.get_loc_card_name(origin_id))
 
 
 # Card.get_card_description() dereferences get_parent() unconditionally, which

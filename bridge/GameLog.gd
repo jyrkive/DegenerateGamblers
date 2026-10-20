@@ -99,7 +99,7 @@ func track(ctx: Dictionary) -> Array[Dictionary]:
 		if entered_discard:
 			_log_stays(controller, entries)
 		_track_attributions(controller, entries)
-		_track_encounter(controller, entries)
+		_track_encounter(controller, entries, _run_deck_ids(macro))
 	else:
 		_forget_encounter()
 	_track_bubbles(macro, encounter, entries)
@@ -190,7 +190,7 @@ func _compare_deck(previous: Array, current: Array, entries: Array[Dictionary]) 
 		entries.append(_entry("deck", "Deck: added %s (%d -> %d cards)" % [_card_name(card_id), size - 1, size]))
 
 
-func _track_encounter(controller: Node, entries: Array[Dictionary]) -> void:
+func _track_encounter(controller: Node, entries: Array[Dictionary], run_deck: Array) -> void:
 	_settle_moves(false)
 	var player: Node = _views.valid_object(controller, "player") as Node
 	var opponent: Node = _views.valid_object(controller, "opponent") as Node
@@ -201,8 +201,8 @@ func _track_encounter(controller: Node, entries: Array[Dictionary]) -> void:
 	var cards: Dictionary = {}
 	_collect_cards(player, true, cards)
 	_collect_cards(opponent, false, cards)
-	_collect_burns(player)
-	_collect_burns(opponent)
+	_collect_burns(player, run_deck)
+	_collect_burns(opponent, run_deck)
 	if _encounter_known:
 		_compare_side(entries, "you", YOU, _side_values["you"], values["you"])
 		_compare_side(entries, "foe", FOE, _side_values["foe"], values["foe"])
@@ -478,11 +478,26 @@ func _collect_cards(side: Node, is_player: bool, out: Dictionary) -> void:
 			}
 
 
-# The cards in a side's burn pile, with whether they are still in the run deck. The game appends a card to burn_pile
-# when it burns it (DeckController.gd:703) and, for a shred only, also erases it from deck_storage
-# (DeckController.gd:700-701). A card still in deck_storage is gone for the encounter only; one that is not was
-# shredded and is gone from the run deck for good.
-func _collect_burns(side: Node) -> void:
+# The ids of the run's cards. A card the game created during the encounter is not among them, so a burn of one of
+# those is never reported as a shred: only a card that was in the run deck can have been taken out of it.
+func _run_deck_ids(macro: Node) -> Array:
+	var ids: Array = []
+	if not is_instance_valid(macro):
+		return ids
+	var deck: Variant = macro.get("player_deck")
+	if typeof(deck) != TYPE_ARRAY:
+		return ids
+	for card_id in deck:
+		ids.append(str(card_id))
+	return ids
+
+
+# The cards in a side's burn pile, with whether they were shredded. The game appends a card to burn_pile when it
+# burns it (DeckController.gd:703) and, for a shred only, also erases it from deck_storage (DeckController.gd:700-701).
+# A card still in deck_storage is gone for the encounter only; one that is not was shredded and is gone from the run
+# deck for good. A card that was never in the run deck at all (one the game created during the encounter) was only
+# burned, so the run deck's ids say which cards the shred could apply to.
+func _collect_burns(side: Node, run_deck: Array) -> void:
 	if not is_instance_valid(side):
 		return
 	var burned: Variant = side.get("burn_pile")
@@ -493,7 +508,8 @@ func _collect_burns(side: Node) -> void:
 	for card in burned:
 		if not is_instance_valid(card):
 			continue
-		_burns[card.get_instance_id()] = {"shredded": not in_deck.has(card)}
+		var was_in_deck: bool = in_deck.has(card) or run_deck.has(str(card.get("card_id")))
+		_burns[card.get_instance_id()] = {"shredded": was_in_deck and not in_deck.has(card)}
 
 
 # A card's name as the screen shows it in its pile, or "" when the screen hides it there. The observation hides shrouded
