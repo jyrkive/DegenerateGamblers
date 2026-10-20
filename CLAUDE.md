@@ -58,6 +58,7 @@ Room ids for `event-test` come from the bridge's `dev_list_rooms`. `--stub-model
 ## GDScript pitfalls (none of these are caught by lint, typecheck or tests)
 
 - The npm gates never parse GDScript. A bridge file that fails to parse is skipped silently, and its handler or the whole bridge just goes missing. Every bridge change needs a live run (`event-test` or `smoke`).
+- A syntax-only GDScript parse check is not a substitute for that run. `gdparse` (gdtoolkit) exits 0 on a file with a **duplicate function** and on one that calls an **undefined method** — both are parse errors the engine reports, and both break the whole bridge. A live run is the only check that catches them: the launcher fails the handshake on the `SCRIPT ERROR` in the game log.
 - Runtime script errors print nothing in this release build. A clean grep for `SCRIPT ERROR` only proves the scripts parsed. A method call on a null or freed object, or on a card with no parent, kills the game silently (exit `0xC0000005`). Guard every access with `is_instance_valid`, prefer plain `get("var")` reads over Card methods, and skip nodes that are not inside the tree or are queued for deletion. Draw-pile cards are off-tree.
 - Typed `:=` on a Variant expression is a parse error. Use `var x: bool = ...`.
 - Never call game functions with side effects to compute a preview. For example, `Utilities.get_damage_with_adders` plays charm animations.
