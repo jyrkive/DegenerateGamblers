@@ -104,7 +104,7 @@ func track(ctx: Dictionary) -> Array[Dictionary]:
 		_track_encounter(controller, entries, _run_deck_ids(macro))
 	else:
 		_forget_encounter()
-	_track_bubbles(macro, encounter, entries)
+	_track_bubbles(macro, controller, encounter, entries)
 	return entries
 
 
@@ -150,6 +150,9 @@ func _forget_run() -> void:
 
 func _forget_encounter() -> void:
 	_settle_moves(true)
+	# The burns whose text was still open are written before they are dropped, or the entry would reach the agent
+	# with no text at all. The encounter ending is the usual end of an act, so this is not a rare path.
+	_settle_burns()
 	_side_values = {}
 	_cards = {}
 	_encounter_known = false
@@ -489,17 +492,27 @@ func _collect_cards(side: Node, is_player: bool, out: Dictionary) -> void:
 				"is_player": is_player,
 				"moon": moon,
 				"locked": card.get("card_locked") == true,
+				"marked": card.get("yellow_carded") == true,
 			}
 
 
-# Whether the game burns this card when it is discarded. The game marks such a card with "burns" in its dictionary
-# (CardList.CARD_DICTIONARY) and burns it in DeckController._burn_discarding_cards, so a card that leaves the play
-# pile with the flag was burned by the game itself and no other card caused it.
-func _burns_itself(card_id: String) -> bool:
-	if card_id.is_empty() or not CardList.CARD_DICTIONARY.has(card_id):
+# Whether the game burns this card when it is discarded, so that no other card caused the burn. Two mechanisms do
+# it: the game's "burns" flag in CardList.CARD_DICTIONARY, which DeckController._burn_discarding_cards acts on, and
+# a discard effect of the card's own (CardEffect070 burns itself, CardEffect182 shreds itself). A card with either
+# was burned by the game, so the log names no cause for it.
+func _burns_itself(card) -> bool:
+	var card_id := str(_prop(card, "card_id", ""))
+	if not card_id.is_empty() and CardList.CARD_DICTIONARY.has(card_id):
+		var entry: Dictionary = CardList.CARD_DICTIONARY[card_id]
+		if bool(entry.get("burns", false)):
+			return true
+	var resource: Variant = _prop(card, "card_effect_resource", null)
+	if not is_instance_valid(resource):
 		return false
-	var entry: Dictionary = CardList.CARD_DICTIONARY[card_id]
-	return bool(entry.get("burns", false))
+	var effects: Variant = resource.get("effects_list")
+	if typeof(effects) != TYPE_ARRAY:
+		return false
+	return effects.has(CardParameters.CARD_EFFECT_DISCARD)
 
 
 # The run's cards by id, with how many of each there are. A card the game created during the encounter is not one of
@@ -540,7 +553,9 @@ func _collect_burns(side: Node, run_deck: Dictionary) -> void:
 		var card_id := str(card.get("card_id"))
 		var was_in_deck: bool = in_deck.has(card) or int(run_deck.get(card_id, 0)) > 0
 		var shredded: bool = was_in_deck and not in_deck.has(card)
-		_burns[card.get_instance_id()] = {"shredded": shredded}
+		# The card's node is kept so the log can tell whether the game burned it on discard, which needs the card's
+		# own effect resource. The node is freed after the burn animation, so it may be gone by the time it is read.
+		_burns[card.get_instance_id()] = {"shredded": shredded, "card": card}
 		if shredded:
 			# The card has left the run deck, so a card of the same id that is burned later is a created one.
 			run_deck[card_id] = maxi(0, int(run_deck.get(card_id, 0)) - 1)
@@ -621,7 +636,7 @@ func _burn_text(gone: Dictionary, burn: Dictionary) -> String:
 	var name := _visible_name(gone["name"])
 	var shredded: bool = bool(burn.get("shredded", false))
 	var verb := "shredded" if shredded else "burned"
-	var cause := _burn_cause(gone)
+	var cause := _burn_cause(gone, burn)
 	var text := "%s: %s" % [who, cause]
 	if cause == "":
 		text = "%s: %s was %s" % [who, name, verb]
@@ -639,11 +654,11 @@ func _burn_text(gone: Dictionary, burn: Dictionary) -> String:
 # play pile, which is what a card that burns another's played card targets. A wrong cause is worse than none, and so
 # is a cause the agent cannot see: a card played face down is named as "a hidden card", which says nothing, so the
 # cause is left out in that case.
-func _burn_cause(gone: Dictionary) -> String:
+func _burn_cause(gone: Dictionary, burn: Dictionary) -> String:
 	if str(gone.get("pile", "")) != PILE_PLAY:
 		return ""
-	# A card the game burns on discard (the game's own "burns" flag) was burned by the game, not by another card.
-	if _burns_itself(str(gone.get("id", ""))):
+	# A card the game burns on discard was burned by the game, not by another card.
+	if _burns_itself(burn.get("card", null)):
 		return ""
 	# The cause is a card the other side played in this act.
 	var other := FOE if bool(gone.get("is_player", false)) else YOU
@@ -704,13 +719,20 @@ func _compare_cards(previous: Dictionary, current: Dictionary, entries: Array[Di
 
 # Error bubbles are found by polling: a Card's own label, and the labels Utilities.show_custom_error adds to a parent (in
 # the error_label group). A bubble is one entry each time it appears; it stays on screen for its own time.
-func _track_bubbles(macro: Node, encounter: bool, entries: Array[Dictionary]) -> void:
+func _track_bubbles(macro: Node, controller: Node, encounter: bool, entries: Array[Dictionary]) -> void:
 	if not macro.is_inside_tree():
 		return
 	var shown: Dictionary = {}
 	# The card bubbles are card tracking, so they are looked for only in an encounter. The group's labels are not.
 	if encounter:
 		_collect_card_bubbles(macro, shown)
+		# A Red Card that was blocked says only "No valid target!", which does not say whether a card was marked at
+		# all. The marked cards are named, so the agent can tell the two apart.
+		var marked := _marked_cards(controller)
+		if marked != "":
+			for id in shown.keys():
+				if str(shown[id]).begins_with("Red Card blocked:"):
+					shown[id] = "%s; the marked card was %s" % [str(shown[id]), marked]
 	for label in macro.get_tree().get_nodes_in_group(ERROR_GROUP):
 		if label is Label and label.is_visible_in_tree():
 			shown[label.get_instance_id()] = "Blocked: %s" % str(label.text).strip_edges()
@@ -727,6 +749,46 @@ func _collect_card_bubbles(node: Node, shown: Dictionary) -> void:
 			shown[label.get_instance_id()] = "%s blocked: %s" % [_card_name(node.get("card_id")), str(label.text).strip_edges()]
 	for child in node.get_children():
 		_collect_card_bubbles(child, shown)
+
+
+# The names of the cards the Yellow Card has marked on the other side, or "" when there are none. A Red Card that
+# was blocked has no target, and the agent can only see that because the marked card carries the "marked" flag; this
+# says which card it was, so a blocked Red Card is not the same as a Red Card played with nothing marked.
+func _marked_cards(controller: Node) -> String:
+	var opponent := _views.valid_object(controller, "opponent") as Node
+	if opponent == null:
+		return ""
+	var play_pile: Variant = opponent.get("play_pile")
+	if typeof(play_pile) != TYPE_ARRAY:
+		return ""
+	var names: Array[String] = []
+	for card in play_pile:
+		if not is_instance_valid(card) or not bool(card.get("yellow_carded")):
+			continue
+		names.append(_card_name(card.get("card_id")))
+	if names.is_empty():
+		return ""
+	return ", ".join(names)
+
+
+# The names of the cards the Yellow Card has marked on the other side, or "" when there are none. A Red Card that
+# was blocked has no target, and the agent can only see that because the marked card carries the "marked" flag; this
+# says which card it was, so a blocked Red Card is not the same as a Red Card played with nothing marked.
+func _marked_cards(controller: Node) -> String:
+	var opponent := _views.valid_object(controller, "opponent") as Node
+	if opponent == null:
+		return ""
+	var play_pile: Variant = opponent.get("play_pile")
+	if typeof(play_pile) != TYPE_ARRAY:
+		return ""
+	var names: Array[String] = []
+	for card in play_pile:
+		if not is_instance_valid(card) or not bool(card.get("yellow_carded")):
+			continue
+		names.append(_card_name(card.get("card_id")))
+	if names.is_empty():
+		return ""
+	return ", ".join(names)
 
 
 # The encounter's GameController, resolved from its instance id each time it is needed. Null when it has been freed.
