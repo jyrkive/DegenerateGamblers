@@ -501,12 +501,12 @@ func _collect_cards(side: Node, is_player: bool, out: Dictionary) -> void:
 # a discard effect of the card's own (CardEffect070 burns itself, CardEffect182 shreds itself). A card with either
 # was burned by the game, so the log names no cause for it.
 func _burns_itself(card) -> bool:
-	var card_id := str(_prop(card, "card_id", ""))
+	var card_id := str(_views._prop(card, "card_id", ""))
 	if not card_id.is_empty() and CardList.CARD_DICTIONARY.has(card_id):
 		var entry: Dictionary = CardList.CARD_DICTIONARY[card_id]
 		if bool(entry.get("burns", false)):
 			return true
-	var resource: Variant = _prop(card, "card_effect_resource", null)
+	var resource: Variant = _views._prop(card, "card_effect_resource", null)
 	if not is_instance_valid(resource):
 		return false
 	var effects: Variant = resource.get("effects_list")
@@ -749,26 +749,6 @@ func _collect_card_bubbles(node: Node, shown: Dictionary) -> void:
 			shown[label.get_instance_id()] = "%s blocked: %s" % [_card_name(node.get("card_id")), str(label.text).strip_edges()]
 	for child in node.get_children():
 		_collect_card_bubbles(child, shown)
-
-
-# The names of the cards the Yellow Card has marked on the other side, or "" when there are none. A Red Card that
-# was blocked has no target, and the agent can only see that because the marked card carries the "marked" flag; this
-# says which card it was, so a blocked Red Card is not the same as a Red Card played with nothing marked.
-func _marked_cards(controller: Node) -> String:
-	var opponent := _views.valid_object(controller, "opponent") as Node
-	if opponent == null:
-		return ""
-	var play_pile: Variant = opponent.get("play_pile")
-	if typeof(play_pile) != TYPE_ARRAY:
-		return ""
-	var names: Array[String] = []
-	for card in play_pile:
-		if not is_instance_valid(card) or not bool(card.get("yellow_carded")):
-			continue
-		names.append(_card_name(card.get("card_id")))
-	if names.is_empty():
-		return ""
-	return ", ".join(names)
 
 
 # The names of the cards the Yellow Card has marked on the other side, or "" when there are none. A Red Card that
