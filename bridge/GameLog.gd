@@ -190,7 +190,7 @@ func _compare_deck(previous: Array, current: Array, entries: Array[Dictionary]) 
 		entries.append(_entry("deck", "Deck: added %s (%d -> %d cards)" % [_card_name(card_id), size - 1, size]))
 
 
-func _track_encounter(controller: Node, entries: Array[Dictionary], run_deck: Array) -> void:
+func _track_encounter(controller: Node, entries: Array[Dictionary], run_deck: Dictionary) -> void:
 	_settle_moves(false)
 	var player: Node = _views.valid_object(controller, "player") as Node
 	var opponent: Node = _views.valid_object(controller, "opponent") as Node
@@ -478,17 +478,19 @@ func _collect_cards(side: Node, is_player: bool, out: Dictionary) -> void:
 			}
 
 
-# The ids of the run's cards. A card the game created during the encounter is not among them, so a burn of one of
-# those is never reported as a shred: only a card that was in the run deck can have been taken out of it.
-func _run_deck_ids(macro: Node) -> Array:
-	var ids: Array = []
+# The run's cards by id, with how many of each there are. A card the game created during the encounter is not one of
+# them, so a burn of one of those is never reported as a shred: only a card that was in the run deck can have been
+# taken out of it.
+func _run_deck_ids(macro: Node) -> Dictionary:
+	var ids: Dictionary = {}
 	if not is_instance_valid(macro):
 		return ids
 	var deck: Variant = macro.get("player_deck")
 	if typeof(deck) != TYPE_ARRAY:
 		return ids
 	for card_id in deck:
-		ids.append(str(card_id))
+		var key := str(card_id)
+		ids[key] = int(ids.get(key, 0)) + 1
 	return ids
 
 
@@ -497,7 +499,7 @@ func _run_deck_ids(macro: Node) -> Array:
 # A card still in deck_storage is gone for the encounter only; one that is not was shredded and is gone from the run
 # deck for good. A card that was never in the run deck at all (one the game created during the encounter) was only
 # burned, so the run deck's ids say which cards the shred could apply to.
-func _collect_burns(side: Node, run_deck: Array) -> void:
+func _collect_burns(side: Node, run_deck: Dictionary) -> void:
 	if not is_instance_valid(side):
 		return
 	var burned: Variant = side.get("burn_pile")
@@ -508,8 +510,16 @@ func _collect_burns(side: Node, run_deck: Array) -> void:
 	for card in burned:
 		if not is_instance_valid(card):
 			continue
-		var was_in_deck: bool = in_deck.has(card) or run_deck.has(str(card.get("card_id")))
-		_burns[card.get_instance_id()] = {"shredded": was_in_deck and not in_deck.has(card)}
+		# The card was in the run deck if it is still in deck_storage, or if the run deck still holds a card of its id
+		# that the game has not taken. The count matters: the game can create a card whose id the run deck also has
+		# (CardEffect125 creates an Ace of Hearts), and that card was never in the deck.
+		var card_id := str(card.get("card_id"))
+		var was_in_deck: bool = in_deck.has(card) or int(run_deck.get(card_id, 0)) > 0
+		var shredded: bool = was_in_deck and not in_deck.has(card)
+		_burns[card.get_instance_id()] = {"shredded": shredded}
+		if shredded:
+			# The card has left the run deck, so a card of the same id that is burned later is a created one.
+			run_deck[card_id] = maxi(0, int(run_deck.get(card_id, 0)) - 1)
 
 
 # A card's name as the screen shows it in its pile, or "" when the screen hides it there. The observation hides shrouded
