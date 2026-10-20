@@ -36,17 +36,7 @@
   "freshProfile": false,
   "unlockAll": false,
   "startingDeck": {
-    "mode": "harness",
-    "priority": [
-      "glitched_signature",
-      "glitched",
-      "random",
-      "wizard",
-      "fortune_teller",
-      "giant_rat",
-      "birthday",
-      "nothings"
-    ],
+    "mode": "model",
     "difficulty": 0
   },
   "timeScale": 1,
