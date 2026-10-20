@@ -55,6 +55,8 @@ var _burns: Dictionary = {}
 # The card that was played into a play pile in this act, with the side that played it. It is the only sound guess
 # at the cause of a burn, because the game records no cause of its own.
 var _played: Dictionary = {}
+# The burns whose text is still open, until the act ends and every card played in it is known.
+var _pending_burns: Array[Dictionary] = []
 # The card moves whose text is still open, until their card settles at its destination.
 var _moves: Array[Dictionary] = []
 var _encounter_known := false
@@ -110,6 +112,7 @@ func track(ctx: Dictionary) -> Array[Dictionary]:
 # and the open values are forgotten, so the next act starts its own entries.
 func finish_act(act_log: Array[Dictionary]) -> Array[Dictionary]:
 	_settle_moves(true)
+	_settle_burns()
 	var entries: Array[Dictionary] = []
 	for entry in act_log:
 		if bool(entry.get("_unchanged", false)):
@@ -119,6 +122,15 @@ func finish_act(act_log: Array[Dictionary]) -> Array[Dictionary]:
 	# The card played in this act may only be the cause of a burn in this act, so the guess does not outlive it.
 	_played.clear()
 	return entries
+
+
+# Writes the text of the burns whose cause was not known when they were seen. The cause is a card the other side
+# played in this act, and by the end of the act every card played in it is known.
+func _settle_burns() -> void:
+	for pending in _pending_burns:
+		var entry: Dictionary = pending["entry"]
+		entry["text"] = _burn_text(pending["gone"], pending["burn"])
+	_pending_burns.clear()
 
 
 func _public_entry(entry: Dictionary) -> Dictionary:
@@ -145,6 +157,7 @@ func _forget_encounter() -> void:
 	_charms = {}
 	_burns = {}
 	_played = {}
+	_pending_burns = []
 
 
 func _in_encounter(controller: Node) -> bool:
@@ -471,11 +484,22 @@ func _collect_cards(side: Node, is_player: bool, out: Dictionary) -> void:
 			out[card.get_instance_id()] = {
 				"who": who,
 				"name": _shown_card_name(card, is_player, pile_name, moon),
+				"id": str(card.get("card_id")),
 				"pile": pile_name,
 				"is_player": is_player,
 				"moon": moon,
 				"locked": card.get("card_locked") == true,
 			}
+
+
+# Whether the game burns this card when it is discarded. The game marks such a card with "burns" in its dictionary
+# (CardList.CARD_DICTIONARY) and burns it in DeckController._burn_discarding_cards, so a card that leaves the play
+# pile with the flag was burned by the game itself and no other card caused it.
+func _burns_itself(card_id: String) -> bool:
+	if card_id.is_empty() or not CardList.CARD_DICTIONARY.has(card_id):
+		return false
+	var entry: Dictionary = CardList.CARD_DICTIONARY[card_id]
+	return bool(entry.get("burns", false))
 
 
 # The run's cards by id, with how many of each there are. A card the game created during the encounter is not one of
@@ -612,16 +636,29 @@ func _burn_text(gone: Dictionary, burn: Dictionary) -> String:
 
 # The card that caused the burn, or "" when the cause is not known. The game keeps no cause of its own, so the only
 # sound inference is temporal: the card played in this act, and only when the burned card was in the other side's
-# play pile, which is what a card that burns another's played card targets. A wrong cause is worse than none.
+# play pile, which is what a card that burns another's played card targets. A wrong cause is worse than none, and so
+# is a cause the agent cannot see: a card played face down is named as "a hidden card", which says nothing, so the
+# cause is left out in that case.
 func _burn_cause(gone: Dictionary) -> String:
-	if _played.is_empty():
-		return ""
-	var played: Dictionary = _played
-	if bool(played.get("is_player", false)) == bool(gone.get("is_player", false)):
-		return ""
 	if str(gone.get("pile", "")) != PILE_PLAY:
 		return ""
-	return _visible_name(str(played.get("name", "")))
+	# A card the game burns on discard (the game's own "burns" flag) was burned by the game, not by another card.
+	if _burns_itself(str(gone.get("id", ""))):
+		return ""
+	# The cause is a card the other side played in this act.
+	var other := FOE if bool(gone.get("is_player", false)) else YOU
+	if not _played.has(other):
+		return ""
+	var played: Dictionary = _played[other]
+	# The card's name is read now, not when it was played: a card drawn from the draw pile is still face down at
+	# that moment, and only later shows its face.
+	var node := instance_from_id(int(played.get("id", 0)))
+	if not is_instance_valid(node):
+		return ""
+	var name := _shown_card_name(node, bool(played.get("is_player", false)), PILE_PLAY, false)
+	if name == "":
+		return ""
+	return name
 
 
 func _compare_cards(previous: Dictionary, current: Dictionary, entries: Array[Dictionary]) -> void:
@@ -638,12 +675,14 @@ func _compare_cards(previous: Dictionary, current: Dictionary, entries: Array[Di
 				"who": now["who"], "from": previous[id]["pile"], "to": now["pile"],
 				"from_name": previous[id]["name"], "frames": 0, "position": Vector2.ZERO,
 			})
-			# A card played into a play pile is the only sound guess at the cause of a burn in the same act.
+			# A card played into a play pile is the only sound guess at the cause of a burn in the same act. It is
+			# kept per side: a card of one side is burned by a card the other side played. The card's name is not
+			# known yet (a card drawn from the draw pile is still face down), so the instance is kept and the name
+			# is read when the burn is reported, by which time the card has turned face up.
 			if now["pile"] == PILE_PLAY:
-				_played = {
-					"name": now["name"],
+				_played[now["who"]] = {
+					"id": int(id),
 					"is_player": now["is_player"],
-					"from": previous[id]["pile"],
 				}
 		if previous.has(id) and bool(previous[id]["locked"]) != bool(now["locked"]):
 			entries.append(_entry("card", "%s: %s %s" % [now["who"], _visible_name(now["name"]), "locked" if now["locked"] else "unlocked"]))
@@ -655,7 +694,12 @@ func _compare_cards(previous: Dictionary, current: Dictionary, entries: Array[Di
 			if burn.is_empty():
 				entries.append(_entry("card", "%s: %s leaves %s" % [gone["who"], _visible_name(gone["name"]), gone["pile"]]))
 			else:
-				entries.append(_entry("card", _burn_text(gone, burn)))
+				# The text waits for the end of the act: the card that caused the burn is played in the same act, but
+				# the game fires the effect a frame or two before the card's move shows up in the play pile, so the
+				# cause is not known yet when the burn is first seen.
+				var entry := _entry("card", "")
+				entries.append(entry)
+				_pending_burns.append({"entry": entry, "gone": gone, "burn": burn})
 
 
 # Error bubbles are found by polling: a Card's own label, and the labels Utilities.show_custom_error adds to a parent (in

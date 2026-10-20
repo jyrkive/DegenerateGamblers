@@ -25,6 +25,7 @@ Long runs don't fit in one conversation. When the conversation gets long, I'll a
 - `run` is your run: HP, max HP, chips, floor, deck, relics and lucky charms. It is null outside a run.
 - `encounter` is the current card battle. It has both sides' HP, shields, scores, max scores, advantage, play piles, discard piles and draw-pile contents (sorted, not in draw order). It also has the opponent's full deck and the score at which the opponent stands.
 - Cards have `text` describing their effect. A `{"hidden": true}` card is face down or shrouded, and you can't know what it is.
+- A card also has `name`, `suit`, `value`, `x` (the counter some cards count with), `foil` (a rare, stronger copy) and `flags`. The flags are `locked` (the card cannot be played or discarded) and `marked` (the Yellow Card has marked this card, so a Red Card will burn it).
 - `dialogue` is text that stays on screen while you decide, e.g. a question you must answer.
 - `eventState` holds the state of the current special event, e.g. which cards are face up in a memory game.
 - `realtime` holds values that keep changing **while you think**, e.g. a price that moves every 0.2 seconds. The game does not pause for you. The observation shows the moment it was taken, and time keeps passing while you reason. If the game moves on before your answer arrives, your move is refused and you get a fresh observation.
