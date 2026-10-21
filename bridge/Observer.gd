@@ -86,11 +86,20 @@ func build_run_state(scene: Node, game_controller: Node) -> Variant:
 	var deck_ids: Array = _prop(scene, "player_deck", [])
 	var x_values: Array = _prop(scene, "player_x_values", [])
 	var foil_flags: Array = _prop(scene, "player_foil_cards", [])
+	# During an encounter the run's x values are the ones the deck had when it started: the game rewrites them from
+	# the live cards only at the encounter's end (MacroController.gd:941-957). A card whose counter grows mid-encounter
+	# (Loyalty Card's stamps) would then show two different x values in one observation, so the live card's x is
+	# used instead where the card can be found.
+	var live_x := _live_deck_x(game_controller, deck_ids, foil_flags)
 	for index in deck_ids.size():
+		var x: Variant = _at(x_values, index, null)
+		var live: Variant = live_x.get(int(index))
+		if live != null:
+			x = live
 		deck.append(_views.card_view_from_id(
 			str(deck_ids[index]),
 			bool(_at(foil_flags, index, false)),
-			_at(x_values, index, null),
+			x,
 		))
 	var relics: Array[Dictionary] = []
 	for relic_id in _prop(scene, "player_relics", []):
@@ -434,6 +443,53 @@ func _prop(obj: Object, prop: String, fallback: Variant) -> Variant:
 		return fallback
 	var value: Variant = obj.get(prop)
 	return fallback if value == null else value
+
+
+# The x value of each card of the run's deck, taken from the live card nodes during an encounter, by deck index.
+# The player's DeckController.deck_storage holds one card node per entry of macro.player_deck, in the same order
+# (DeckController.build_draw_pile_from_deck), and those nodes are the ones whose counters change during the
+# encounter. A card that is not there (one the game created during the encounter) leaves its index out, so the
+# run-level value is used for it.
+func _live_deck_x(game_controller: Node, deck_ids: Array, foil_flags: Array) -> Dictionary:
+	var values: Dictionary = {}
+	var player := _views.valid_object(game_controller, "player") as Node
+	if player == null:
+		return values
+	var storage: Variant = player.get("deck_storage")
+	if typeof(storage) != TYPE_ARRAY:
+		return values
+	# The deck's own order is the storage's order, so a card that was taken out mid-encounter (a shred) is matched by
+	# what is left of it rather than by its index.
+	var index := 0
+	for card in storage:
+		if not is_instance_valid(card):
+			continue
+		if index >= deck_ids.size():
+			break
+		if str(card.get("card_id")) != str(deck_ids[index]):
+			# The card at this index is not the one the storage holds, so the storage's order has shifted: find the
+			# deck entry this card belongs to instead of assuming the index.
+			index = _deck_index_of(card, deck_ids, foil_flags, index)
+			if index < 0:
+				continue
+		values[int(index)] = int(card.get("x_value"))
+		index += 1
+	return values
+
+
+# The index in the run's deck of the card the given node is, or -1 when it is not one of the deck's cards. A card is
+# matched by its id and foil, and only among the entries at or after the given index, so a repeated card is taken in
+# the order the deck holds it.
+func _deck_index_of(card, deck_ids: Array, foil_flags: Array, from_index: int) -> int:
+	var card_id := str(card.get("card_id"))
+	var is_foil := bool(card.get("is_foil"))
+	for index in range(from_index, deck_ids.size()):
+		if str(deck_ids[index]) != card_id:
+			continue
+		if bool(_at(foil_flags, index, false)) != is_foil:
+			continue
+		return index
+	return -1
 
 
 func _call(obj: Object, method: String, fallback: Variant) -> Variant:
