@@ -788,7 +788,8 @@ func _track_bubbles(macro: Node, controller: Node, encounter: bool, entries: Arr
 	if encounter:
 		_collect_card_bubbles(macro, shown)
 		# A Red Card that was blocked says only "No valid target!", which does not say whether a card was marked at
-		# all. The marked cards are named, so the agent can tell the two apart.
+		# all. The marked cards are named, with the pile each is in, so the agent can tell the two apart and can see
+		# that a mark was lost because the card left the play pile.
 		var marked := _marked_cards(controller)
 		if marked != "":
 			for id in shown.keys():
@@ -812,24 +813,38 @@ func _collect_card_bubbles(node: Node, shown: Dictionary) -> void:
 		_collect_card_bubbles(child, shown)
 
 
-# The names of the cards the Yellow Card has marked on the other side, or "" when there are none. A Red Card that
-# was blocked has no target, and the agent can only see that because the marked card carries the "marked" flag; this
-# says which card it was, so a blocked Red Card is not the same as a Red Card played with nothing marked.
+# The cards the Yellow Card has marked on the other side and the pile each is in, or "" when there are none. A Red
+# Card that was blocked has no target, and the agent can only see that because the marked card carries the "marked"
+# flag; this says which card it was, so a blocked Red Card is not the same as a Red Card played with nothing marked.
+#
+# The game only burns a marked card that is still in the foe's play pile (CardEffect190.gd:16-30 scans the foe's play
+# pile), and the Yellow Card marks a card that is in the foe's play pile when it is played. A marked card that has
+# since left the play pile is a mark the Red Card cannot use, and the game gives no feedback that the mark was lost,
+# so the harness says which card was marked and where it went. The mark is on the card itself, so it is read from the
+# card wherever it now is.
 func _marked_cards(controller: Node) -> String:
 	var opponent := _views.valid_object(controller, "opponent") as Node
 	if opponent == null:
 		return ""
-	var play_pile: Variant = opponent.get("play_pile")
-	if typeof(play_pile) != TYPE_ARRAY:
-		return ""
-	var names: Array[String] = []
-	for card in play_pile:
-		if not is_instance_valid(card) or not bool(card.get("yellow_carded")):
+	var piles: Array = [
+		[PILE_PLAY, opponent.get("play_pile")],
+		[PILE_DISCARD, opponent.get("discard_pile")],
+		[PILE_DRAW, opponent.get("draw_pile")],
+		[PILE_HAND, opponent.get("sleeve_pile")],
+	]
+	var parts: Array[String] = []
+	for pile in piles:
+		var pile_name: String = pile[0]
+		var cards: Variant = pile[1]
+		if typeof(cards) != TYPE_ARRAY:
 			continue
-		names.append(_card_name(card.get("card_id")))
-	if names.is_empty():
+		for card in cards:
+			if not is_instance_valid(card) or not bool(card.get("yellow_carded")):
+				continue
+			parts.append("%s (in the foe's %s)" % [_card_name(card.get("card_id")), pile_name])
+	if parts.is_empty():
 		return ""
-	return ", ".join(names)
+	return ", ".join(parts)
 
 
 # The encounter's GameController, resolved from its instance id each time it is needed. Null when it has been freed.
