@@ -575,7 +575,8 @@ func _collect_burns(side: Node, run_deck: Dictionary) -> void:
 		var shredded: bool = was_in_deck and not in_deck.has(card)
 		# The card's node is kept so the log can tell whether the game burned it on discard, which needs the card's
 		# own effect resource. The node is freed after the burn animation, so it may be gone by the time it is read.
-		_burns[card.get_instance_id()] = {"shredded": shredded, "card": card}
+		# The deck's size is kept so a shred can say how many cards the run's deck has left.
+		_burns[card.get_instance_id()] = {"shredded": shredded, "card": card, "deck_left": in_deck.size()}
 		if shredded:
 			# The card has left that deck, so a card of the same id that is burned later is a created one.
 			run_deck[card_id] = maxi(0, int(run_deck.get(card_id, 0)) - 1)
@@ -663,7 +664,13 @@ func _burn_text(gone: Dictionary, burn: Dictionary) -> String:
 	else:
 		text = "%s: %s %s %s" % [who, cause, verb, name]
 	if shredded:
-		text += " (gone from your deck for good)"
+		# The count is given because the run's deck is now one card shorter, and the run deck is only diffed outside
+		# an encounter (the game rewrites macro.player_deck at the encounter's end, so the diff cannot see this).
+		var left := int(burn.get("deck_left", -1))
+		if left >= 0:
+			text += " (gone from your deck for good, %d cards left)" % left
+		else:
+			text += " (gone from your deck for good)"
 	else:
 		text += " (gone for this encounter)"
 	return text
