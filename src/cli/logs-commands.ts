@@ -1,3 +1,5 @@
+import type { Dirent } from "node:fs";
+import { readdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadAgentConfig } from "../agent/config.js";
@@ -9,8 +11,6 @@ import { LogStore, type RunListItem } from "../logs/store.js";
 import type { CliCommand } from "./args.js";
 
 const REPO_ROOT = fileURLToPath(new URL("../../", import.meta.url));
-// The agent configs that name an API key. Their keys are scrubbed from the legacy files as they are imported.
-const AGENT_CONFIG_PATHS = [join(REPO_ROOT, "config", "agent.json"), join(REPO_ROOT, "config", "agent.openrouter.json")];
 
 export type LogsCommand = Extract<CliCommand, { kind: "runs-list" | "runs-export" | "import-logs" }>;
 
@@ -58,7 +58,7 @@ async function exportToFolder(runId: string, outDir: string | undefined): Promis
 }
 
 async function importFromFolders(): Promise<number> {
-  const store = LogStore.open(LOGS_DB_PATH, await configuredSecrets());
+  const store = LogStore.open(LOGS_DB_PATH, await configuredSecrets(join(REPO_ROOT, "config")));
   try {
     const report = await importLogs(store, {
       agentRunsDir: AGENT_RUNS_DIR,
@@ -72,11 +72,12 @@ async function importFromFolders(): Promise<number> {
   }
 }
 
-// The API keys the agent configs name, read from the env file and the environment. A config that does not load adds
-// no key.
-async function configuredSecrets(): Promise<string[]> {
+// The API keys the agent configs in configDir name, read from the env file and the environment. Every *.json file in
+// the folder is tried as an agent config, so a config added later is covered without a change here. A file that is not
+// an agent config, or one whose key is not set, adds no key.
+export async function configuredSecrets(configDir: string): Promise<string[]> {
   const secrets: string[] = [];
-  for (const path of AGENT_CONFIG_PATHS) {
+  for (const path of await agentConfigPaths(configDir)) {
     try {
       const config = await loadAgentConfig(path);
       loadEnvFileIfPresent(join(REPO_ROOT, config.envFile));
@@ -89,6 +90,21 @@ async function configuredSecrets(): Promise<string[]> {
     }
   }
   return secrets;
+}
+
+// The *.json files of a folder, sorted so the order does not depend on the file system.
+async function agentConfigPaths(configDir: string): Promise<string[]> {
+  let entries: Dirent[];
+  try {
+    entries = await readdir(configDir, { withFileTypes: true });
+  } catch {
+    // No config folder: no keys.
+    return [];
+  }
+  return entries
+    .filter((entry) => entry.isFile() && entry.name.endsWith(".json"))
+    .map((entry) => join(configDir, entry.name))
+    .sort();
 }
 
 function reportText(report: ImportReport, dbPath: string): string {

@@ -52,6 +52,11 @@ var _cards: Dictionary = {}
 # The cards in each side's burn pile, by instance id, with whether they are still in the run deck. A burned card
 # that is still in deck_storage is gone for the encounter only; one that is not was shredded and is gone for good.
 var _burns: Dictionary = {}
+# The card nodes each side's deck_storage held when the encounter began, by instance id. The game only ever adds to
+# deck_storage when it builds the deck (DeckController.gd:216), and only ever removes from it when a card is
+# shredded (DeckController.gd:737), so a card that was in there and is not any more was shredded. A card the game
+# created during the encounter was never in there, so it cannot be mistaken for one.
+var _deck_cards: Dictionary = {}
 # The card that was played into a play pile in this act, with the side that played it. It is the only sound guess
 # at the cause of a burn, because the game records no cause of its own.
 var _played: Dictionary = {}
@@ -161,6 +166,8 @@ func _forget_encounter() -> void:
 	_burns = {}
 	_played = {}
 	_pending_burns = []
+	# The next encounter's deck is a different set of cards, so what each side's deck held is forgotten with this one.
+	_deck_cards = {}
 
 
 func _in_encounter(controller: Node) -> bool:
@@ -554,8 +561,13 @@ func _side_deck_ids(side: Node) -> Dictionary:
 # The cards in a side's burn pile, with whether they were shredded. The game appends a card to burn_pile when it
 # burns it (DeckController.gd:703) and, for a shred only, also erases it from deck_storage (DeckController.gd:700-701).
 # A card still in deck_storage is gone for the encounter only; one that is not was shredded and is gone from the run
-# deck for good. A card that was never in the run deck at all (one the game created during the encounter) was only
-# burned, so the run deck's ids say which cards the shred could apply to.
+# deck for good.
+#
+# The test is the card's own membership of the side's deck_storage, remembered from the start of the encounter: the
+# game adds a card to deck_storage only when it builds the deck and removes one only when it is shredded, so a card
+# that was in the deck and is not any more was shredded. An earlier version counted the deck's cards by id instead,
+# which cannot tell a card the game created during the encounter from a deck card of the same id (CardEffect125
+# creates an Ace of Hearts, and the Hearts deck holds one), and so reported a created card as shredded.
 func _collect_burns(side: Node, run_deck: Dictionary) -> void:
 	if not is_instance_valid(side):
 		return
@@ -564,22 +576,39 @@ func _collect_burns(side: Node, run_deck: Dictionary) -> void:
 		return
 	var storage: Variant = side.get("deck_storage")
 	var in_deck: Array = storage if typeof(storage) == TYPE_ARRAY else []
+	var known: Dictionary = _side_deck_cards(side)
 	for card in burned:
 		if not is_instance_valid(card):
 			continue
-		# The card was in the side's deck if it is still in deck_storage, or if that deck still holds a card of its id
-		# that the game has not taken. The count matters: the game can create a card whose id the deck also has
-		# (CardEffect125 creates an Ace of Hearts), and that card was never in the deck.
-		var card_id := str(card.get("card_id"))
-		var was_in_deck: bool = in_deck.has(card) or int(run_deck.get(card_id, 0)) > 0
-		var shredded: bool = was_in_deck and not in_deck.has(card)
+		# A card that was in the side's deck when the encounter began and is not in it now was shredded. A card the
+		# game created during the encounter was never in the deck, so it was only burned.
+		var shredded: bool = known.has(card.get_instance_id()) and not in_deck.has(card)
 		# The card's node is kept so the log can tell whether the game burned it on discard, which needs the card's
 		# own effect resource. The node is freed after the burn animation, so it may be gone by the time it is read.
-		# The deck's size is kept so a shred can say how many cards the run's deck has left.
+		# The deck's size is kept so a shred can say how many cards the deck has left.
 		_burns[card.get_instance_id()] = {"shredded": shredded, "card": card, "deck_left": in_deck.size()}
 		if shredded:
 			# The card has left that deck, so a card of the same id that is burned later is a created one.
+			var card_id := str(card.get("card_id"))
 			run_deck[card_id] = maxi(0, int(run_deck.get(card_id, 0)) - 1)
+
+
+# The card nodes a side's deck_storage holds, by instance id. The set is remembered from the start of the encounter,
+# because a shredded card is no longer in deck_storage and the bridge has to tell a shred from a plain burn.
+func _side_deck_cards(side: Node) -> Dictionary:
+	if not is_instance_valid(side):
+		return {}
+	var key := side.get_instance_id()
+	if _deck_cards.has(key):
+		return _deck_cards[key]
+	var cards: Dictionary = {}
+	var storage: Variant = side.get("deck_storage")
+	if typeof(storage) == TYPE_ARRAY:
+		for card in storage:
+			if is_instance_valid(card):
+				cards[card.get_instance_id()] = true
+	_deck_cards[key] = cards
+	return cards
 
 
 # A card's name as the screen shows it in its pile, or "" when the screen hides it there. The observation hides shrouded
@@ -664,13 +693,15 @@ func _burn_text(gone: Dictionary, burn: Dictionary) -> String:
 	else:
 		text = "%s: %s %s %s" % [who, cause, verb, name]
 	if shredded:
-		# The count is given because the run's deck is now one card shorter, and the run deck is only diffed outside
-		# an encounter (the game rewrites macro.player_deck at the encounter's end, so the diff cannot see this).
+		# The count is given because the deck is now one card shorter, and the run deck is only diffed outside an
+		# encounter (the game rewrites macro.player_deck at the encounter's end, so the diff cannot see this). The
+		# foe's deck is its own, so the count and the wording belong to the side the card was in.
 		var left := int(burn.get("deck_left", -1))
+		var whose := "your deck" if bool(gone.get("is_player", false)) else "the foe's deck"
 		if left >= 0:
-			text += " (gone from your deck for good, %d cards left)" % left
+			text += " (gone from %s for good, %d cards left)" % [whose, left]
 		else:
-			text += " (gone from your deck for good)"
+			text += " (gone from %s for good)" % whose
 	else:
 		text += " (gone for this encounter)"
 	return text

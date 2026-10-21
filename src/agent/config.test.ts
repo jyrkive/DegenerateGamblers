@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { loadAgentConfig, loadManualViewerConfig } from "./config.js";
+import { loadAgentConfig, loadManualViewerConfig, REASONING_EFFORTS } from "./config.js";
 
 const REPO_ROOT = fileURLToPath(new URL("../../", import.meta.url));
 
@@ -18,20 +18,20 @@ afterEach(async () => {
 });
 
 describe("loadAgentConfig", () => {
-  it("loads the committed config/agent.json with the DeepSeek backend and agreed defaults", async () => {
+  // The user changes the model of the default config often, so this test only checks what does not change with it.
+  it("loads the committed config/agent.json with a backend that matches its key and the agreed defaults", async () => {
     const config = await loadAgentConfig(join(REPO_ROOT, "config", "agent.json"));
-    expect(config.backend).toBe("deepseek");
-    expect(config.model).toBe("deepseek-flash");
-    expect(config.apiKeyEnv).toBe("DEEPSEEK_API_KEY");
-    expect(config.reasoningEffort).toBe("high");
+    expect(["openrouter", "deepseek"]).toContain(config.backend);
+    expect(config.apiKeyEnv).toBe(config.backend === "openrouter" ? "OPENROUTER_API_KEY" : "DEEPSEEK_API_KEY");
+    expect(config.model.length).toBeGreaterThan(0);
+    expect(REASONING_EFFORTS).toContain(config.reasoningEffort);
+    expect([true, false, "auto"]).toContain(config.structuredOutput);
     expect(config.envFile).toBe(".env");
     expect(config.summarizeAtTokens).toBe(262144);
     expect(config.summaryMaxOutputTokens).toBe(16384);
     expect(config.summaryPromptFile).toBe("prompts/summarize.md");
     expect(config.summaryMemoryPromptFile).toBe("prompts/summarize-memory.md");
-    expect(config.structuredOutput).toBe("auto");
     expect(config.stream).toBe(true);
-    expect(config.includeReasoningInHistory).toBe(false);
   });
 
   it("loads config/agent.openrouter.json with the OpenRouter backend", async () => {
@@ -39,7 +39,22 @@ describe("loadAgentConfig", () => {
     expect(config.backend).toBe("openrouter");
     expect(config.model).toBe("xiaomi/mimo-v2.6-flash");
     expect(config.apiKeyEnv).toBe("OPENROUTER_API_KEY");
+    expect(config.reasoningEffort).toBe("high");
+    expect(config.structuredOutput).toBe("auto");
     expect(config.includeReasoningInHistory).toBe(true);
+  });
+
+  it("loads config/agent.memtest.json with the DeepSeek backend", async () => {
+    const config = await loadAgentConfig(join(REPO_ROOT, "config", "agent.memtest.json"));
+    expect(config.backend).toBe("deepseek");
+    expect(config.model).toBe("deepseek-flash");
+    expect(config.apiKeyEnv).toBe("DEEPSEEK_API_KEY");
+    expect(config.reasoningEffort).toBe("high");
+    expect(config.structuredOutput).toBe("auto");
+    expect(config.includeReasoningInHistory).toBe(false);
+    expect(config.profile).toBe("memtest");
+    expect(config.unlockAll).toBe(true);
+    expect(config.memory.database).toBe("data/memory-test.sqlite");
   });
 
   it("rejects an unknown or missing backend", async () => {
