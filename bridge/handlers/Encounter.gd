@@ -266,7 +266,12 @@ func _emit_play_pile(ctx: Dictionary, side: Variant, index: int) -> bool:
 	if side == null or index < 0 or index >= side.play_pile.size() or not is_instance_valid(side.play_pile[index]):
 		return false
 	var card = side.play_pile[index]
-	return _emit_click(card, _can_activate(ctx, card))
+	var legal := _can_activate(ctx, card)
+	if legal:
+		# The bridge's own Exploit. The game does not say which effect ran, and the bridge cannot watch the click
+		# completion signal, so the cause of a value change from it is recorded here.
+		_note_own_click(ctx, card, side == _player(ctx))
+	return _emit_click(card, legal)
 
 
 # Mirrors PlayerAwaitInput._on_PlayPile_Card_clicked. The effective resource (card 166 copies another card)
@@ -313,8 +318,22 @@ func _emit_charm(ctx: Dictionary, index: int) -> bool:
 	var charms := _clickable_charms(ctx)
 	if index < 0 or index >= charms.size():
 		return false
+	# The bridge's own charm click. The game does not say which effect ran, so the cause of a value change from
+	# it is recorded here.
+	_note_own_click(ctx, charms[index], true)
 	charms[index].lucky_charm_clicked.emit()
 	return true
+
+
+# Records with the game log that the bridge enacted this card's or charm's effect, so that a value change it
+# causes can be attributed to it.
+func _note_own_click(ctx: Dictionary, card_or_charm: Object, is_player: bool) -> void:
+	var game_log = ctx.get("game_log", null)
+	if game_log == null or not is_instance_valid(game_log):
+		return
+	if not game_log.has_method("note_own_click"):
+		return
+	game_log.note_own_click(card_or_charm, is_player)
 
 
 # Player charms in the order of the controller's list, filtered to the clickable ones. Empty when the

@@ -85,6 +85,16 @@ describe("move messages", () => {
     expect(renderLogEntry({ kind: "game", event: "hp", text: "Foe HP 45 -> 37 (-8)" })).toBe("Foe HP 45 -> 37 (-8)");
   });
 
+  it("renders a card value change as a game entry", () => {
+    expect(
+      renderLogEntry({
+        kind: "game",
+        event: "value",
+        text: "You: The Victim Card raised the value of the foe's Jack of Diamonds 10 -> 11",
+      }),
+    ).toBe("You: The Victim Card raised the value of the foe's Jack of Diamonds 10 -> 11");
+  });
+
   it("indents the continuation lines of a multi-line entry under its bullet", () => {
     const lines = [
       renderLogEntry({ kind: "dialogue", text: "You beat me...\nPick a card as your reward." } as never),

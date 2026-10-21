@@ -342,7 +342,7 @@ describe("protocol schemas", () => {
   });
 
   it("accepts a game log entry with one of the game events", () => {
-    for (const event of ["card", "stand", "bust", "round", "hp", "shield", "chips", "advantage", "score", "deck", "damage", "charm", "lock", "effect_blocked"]) {
+    for (const event of ["card", "stand", "bust", "round", "hp", "shield", "chips", "advantage", "score", "deck", "damage", "charm", "lock", "effect_blocked", "value"]) {
       expect(logEntrySchema.safeParse({ kind: "game", event, text: "text" }).success).toBe(true);
     }
   });

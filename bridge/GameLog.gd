@@ -37,6 +37,32 @@ const ORIGIN_TOLERANCE := 6.0
 # frames after the move, and at most MOVE_MAX_FRAMES, after which it reads the view it has.
 const MOVE_MIN_FRAMES := 2
 const MOVE_MAX_FRAMES := 30
+# How long a value change may still be attributed to the effect that caused it, in frames. The game's effect chains
+# run one effect at a time, with awaits between them, so a cause stays the best explanation for a short while. The
+# window is short on purpose: a cause that is too old is a wrong cause, and a wrong cause is worse than none.
+const CAUSE_FRESH_FRAMES := 12
+# The effect types whose completion signal the bridge connects to, and which can change a card's value. The game
+# reads the connection count of play_effect_completed and clicked_effect_completed to decide whether another card is
+# enacting its play effect (CardEffect239.gd:54, CardEffect301.gd:43,48, CardEffect304.gd:26), so the bridge must
+# not connect to those two. The play effect is found by the card joining the play pile instead, and the click effect
+# by the bridge's own click. The start-of-encounter and start-of-turn effects are left out: they run when the
+# encounter begins, long before any card is in play, and a cause from then would be a wrong one.
+const TRACKED_EFFECTS := [
+	"stand_effect",
+	"hit_effect",
+	"on_damage_taken_effect",
+	"another_card_drawn_effect",
+	"discard_effect",
+	"start_of_round_effect",
+	"sleeve_effect",
+	"on_heal_effect",
+	"bust_limit_exceeded_effect",
+	"lethal_effect",
+	"round_won_effect",
+	"round_lost_effect",
+	"tie_effect",
+	"blackjack_modification_effect",
+]
 
 var _views: Variant
 var _observer: Variant
@@ -76,6 +102,15 @@ var _swords: Dictionary = {}
 var _charms: Dictionary = {}
 # The game's state as the last frame saw it, so the entry into the discard phase is seen once.
 var _game_state: String = ""
+# The effect that most recently ran, which is the best explanation for a value change: what it was (a card or a
+# charm), whose it was, the effect type and the frame it was seen in. The game records no cause of its own, so this
+# is how the bridge knows a card changed value because of the Victim Card.
+var _cause: Dictionary = {}
+# The frame the bridge last saw, so a cause can be aged.
+var _frame := 0
+# The previous frame's card values, by card instance id. A card that is not in it has no baseline, so its first
+# frame adds no entry.
+var _values: Dictionary = {}
 
 
 func setup(views: Variant, observer: Variant) -> void:
@@ -107,6 +142,7 @@ func track(ctx: Dictionary) -> Array[Dictionary]:
 			_log_stays(controller, entries)
 		_track_attributions(controller, entries)
 		_track_encounter(controller, entries, _run_deck_ids(macro))
+		_track_values(controller, entries)
 	else:
 		_forget_encounter()
 	_track_bubbles(macro, controller, encounter, entries)
@@ -168,6 +204,9 @@ func _forget_encounter() -> void:
 	_pending_burns = []
 	# The next encounter's deck is a different set of cards, so what each side's deck held is forgotten with this one.
 	_deck_cards = {}
+	# The cause of a value change belongs to the encounter it happened in, and the cards it named are gone.
+	_cause = {}
+	_values = {}
 
 
 func _in_encounter(controller: Node) -> bool:
@@ -236,6 +275,144 @@ func _track_encounter(controller: Node, entries: Array[Dictionary], run_deck: Di
 	_side_values = values
 	_cards = cards
 	_encounter_known = true
+
+
+# The value of every card of both sides, diffed against the last frame. A card's value can change without the
+# piles changing at all: the Victim Card raises every card of the other side's play pile, and a card's own play
+# effect can raise its value. The score diff shows only the sum, so the agent could not see which card changed or
+# why. Each change is one entry.
+#
+# The draw pile is not read: its cards are off the tree, and no effect changes a draw-pile card's value except card
+# 279's full reset, which is reported when the card next appears in a pile that is read.
+func _track_values(controller: Node, entries: Array[Dictionary]) -> void:
+	_frame += 1
+	var player: Node = _views.valid_object(controller, "player") as Node
+	var opponent: Node = _views.valid_object(controller, "opponent") as Node
+	var current: Dictionary = {}
+	_collect_values(player, true, current)
+	_collect_values(opponent, false, current)
+	if _values.is_empty():
+		# The first frame has no baseline, so it adds no entries.
+		_values = current
+		return
+	# The cause is found before the values are compared, because a card's own play effect changes its value in the
+	# same frame the card lands, and the cause has to be known by then. A card that has just landed is the cause of
+	# its own play effect; otherwise the cause is the effect the game has running.
+	_note_new_play_piles(current)
+	_track_causes(controller)
+	for id in current:
+		var now: Dictionary = current[id]
+		if not _values.has(id):
+			continue
+		var before: int = int(_values[id]["value"])
+		var after: int = int(now["value"])
+		if before == after:
+			continue
+		entries.append(_value_entry(before, after, now))
+	_values = current
+
+
+# The cause of a value change by a card's own play effect is that card. The card is found by the pile it has just
+# joined: a card in the play pile that was not there in the last frame was just played, and its play effect runs
+# right after it lands. This is a fallback for the case where the running effect cannot be read, because the game
+# enacts the play effect in the same frame the card lands, before the bridge can see the effect's connection.
+func _note_new_play_piles(current: Dictionary) -> void:
+	for id in current:
+		if _values.has(id):
+			continue
+		var now: Dictionary = current[id]
+		if str(now["pile"]) != PILE_PLAY:
+			continue
+		_set_cause_by_id(int(id), bool(now["is_player"]), "play_effect")
+		# The card that has just landed is the cause of its own play effect. It is known more exactly than the
+		# running effect the game has, so it is not overwritten by it.
+		_cause["just_played"] = true
+
+
+# The cards of a side whose value is read, by instance id, with the value and how the card is shown. The play,
+# sleeve and discard piles are read: the discard pile is read because card 279 resets every card of both sides in
+# every pile. A card that is not in the tree, or is queued for deletion, is skipped.
+func _collect_values(side: Node, is_player: bool, out: Dictionary) -> void:
+	if not is_instance_valid(side):
+		return
+	var moon: bool = side.get("moon_shroud_effect_active") == true
+	var piles := [
+		[PILE_HAND, side.get("sleeve_pile")],
+		[PILE_PLAY, side.get("play_pile")],
+		[PILE_DISCARD, side.get("discard_pile")],
+	]
+	for pile in piles:
+		var pile_name: String = pile[0]
+		var cards: Variant = pile[1]
+		if typeof(cards) != TYPE_ARRAY:
+			continue
+		for card in cards:
+			if not is_instance_valid(card):
+				continue
+			if not card.is_inside_tree() or card.is_queued_for_deletion():
+				continue
+			out[card.get_instance_id()] = {
+				"id": card.get_instance_id(),
+				"value": int(card.get("card_value")),
+				"name": _shown_card_name(card, is_player, pile_name, moon),
+				"is_player": is_player,
+				"pile": pile_name,
+				"flexible": card.get("is_flexible") == true,
+				"flexible_low": int(card.get("flexible_low_value")),
+				"flexible_high": int(card.get("flexible_high_value")),
+			}
+
+
+# One value change, as an entry. The cause is named when the bridge knows it: the game records no cause, so the
+# bridge uses the effect that most recently ran. A cause the agent cannot see is named as a hidden card.
+func _value_entry(before: int, after: int, card: Dictionary) -> Dictionary:
+	var target := _visible_name(card["name"])
+	var who := YOU if bool(card["is_player"]) else FOE
+	# The game moves a flexible card to its low value to avoid a bust, and back to its high value when the score
+	# allows it (ScoreCard.check_for_bust_and_change_flexible_values, ScoreCard.gd:342-391). Neither has a card
+	# cause: the card that happened to run last had nothing to do with it. So this is checked before the cause, and
+	# a flexible card that lands on either of its two values is reported as the game's own doing.
+	#
+	# The two values are the only ones it can take, so a card that lands on one of them may also have been put
+	# there by an effect. The game's adjustment is the likelier explanation, because it runs on every score update
+	# and no card effect sets a flexible card to exactly its low or high value.
+	if bool(card["flexible"]) and after != before and (after == int(card["flexible_low"]) or after == int(card["flexible_high"])):
+		return _entry("value", "%s: %s changed value %d -> %d (flexible card, adjusted to avoid busting)" % [who, target, before, after])
+	var cause := _cause_of(card)
+	if cause.is_empty():
+		return _entry("value", "%s: %s changed value %d -> %d" % [who, target, before, after])
+	var cause_name := _visible_name(_cause_name_now(cause))
+	var cause_is_player: bool = bool(cause["is_player"])
+	if int(cause["id"]) == int(card["id"]):
+		# The card changed its own value: its own effect did it.
+		return _entry("value", "%s: %s raised its own value %d -> %d" % [who, cause_name, before, after])
+	# The cause is another card. "You" and "Foe" name whose card it was, as everywhere else in the log.
+	var cause_who := YOU if cause_is_player else FOE
+	var target_whose := "your" if bool(card["is_player"]) else "the foe's"
+	return _entry("value", "%s: %s raised the value of %s %s %d -> %d" % [cause_who, cause_name, target_whose, target, before, after])
+
+
+# The effect that most recently ran, if it is still a likely explanation for a value change. The cause is dropped
+# once it is too old, so a change with no cause near it is reported without one.
+func _cause_of(card: Dictionary) -> Dictionary:
+	if _cause.is_empty():
+		return {}
+	if _frame - int(_cause["frame"]) > CAUSE_FRESH_FRAMES:
+		# The cause is too old to be an explanation any more, and it stops being the just-played card, so the
+		# running effect the game has can take its place.
+		_cause = {}
+		return {}
+	return _cause
+
+
+# Whether the cause is the card that has just landed, and so is the cause of its own play effect. It is so only in
+# the frame the card lands: the effect runs then, and after that the cause is the effect the game has running.
+func _cause_is_just_played() -> bool:
+	if not _cause.has("just_played"):
+		return false
+	if _frame - int(_cause["frame"]) > 0:
+		return false
+	return true
 
 
 func _side_snapshot(side: Node) -> Dictionary:
@@ -335,6 +512,141 @@ func _track_attributions(controller: Node, entries: Array[Dictionary]) -> void:
 			continue
 		_track_sword(side, player, opponent, entries)
 		_track_charms(side, entries)
+
+
+# The effect that most recently ran, which is the cause a value change is attributed to. The game records no cause
+# of its own, so the bridge watches the effect completion signals: each card effect resource declares one signal
+# per effect type it implements (stand_effect_completed, on_damage_taken_effect_completed, and so on), and the
+# card or charm that owns the resource is the effect's cause.
+#
+# The game connects to a card's or a charm's completion signal BEFORE it enacts the effect, and disconnects it when
+# the effect is done (DeckController.gd:1009, 2430, 2594; states/InputHit.gd:62; states/InputSleeve.gd:62;
+# states/InputPlayPile.gd:23; states/DiscardPhase.gd:112). So a signal that is connected right now belongs to the
+# effect that is running right now. The bridge reads that instead of guessing: it looks at the cards and charms of
+# both sides and finds the one whose effect signal the game has connected.
+#
+# The bridge never connects to these signals itself. The game reads the connection count of play_effect_completed
+# and clicked_effect_completed to decide whether another card is enacting its play effect (CardEffect239.gd:54,
+# CardEffect301.gd:43,48, CardEffect304.gd:26), and a bridge connection would change the game. Reading the
+# connections the game made changes nothing.
+func _track_causes(controller: Node) -> void:
+	var player := _views.valid_object(controller, "player") as Node
+	var opponent := _views.valid_object(controller, "opponent") as Node
+	var found := _running_effect(player, true)
+	if found.is_empty():
+		found = _running_effect(opponent, false)
+	if found.is_empty():
+		return
+	# A card that has just landed is the cause of its own play effect, and that is known more exactly than the
+	# running effect, so it is kept.
+	if _cause_is_just_played():
+		return
+	_cause = found
+
+
+# The card or charm of a side whose effect is running now, with the effect type. The game connects to the effect's
+# completion signal before it enacts the effect, so the connected signal names the effect that is running.
+func _running_effect(side: Node, is_player: bool) -> Dictionary:
+	if not is_instance_valid(side):
+		return {}
+	for card in _side_cards(side):
+		if not is_instance_valid(card):
+			continue
+		var resource: Variant = Utilities.get_effective_card_effect_resource(card)
+		if not is_instance_valid(resource):
+			continue
+		var effect_type := _connected_effect(resource)
+		if effect_type == "":
+			continue
+		return {
+			"id": int(card.get_instance_id()),
+			"is_player": is_player,
+			"name": _cause_name_of(card),
+			"effect_type": effect_type,
+			"frame": _frame,
+			"just_played": false,
+		}
+	for charm in _charm_list(side):
+		if not is_instance_valid(charm):
+			continue
+		var effect_type := _connected_effect(charm)
+		if effect_type == "":
+			continue
+		return {
+			"id": int(charm.get_instance_id()),
+			"is_player": is_player,
+			"name": _cause_name_of(charm),
+			"effect_type": effect_type,
+			"frame": _frame,
+			"just_played": false,
+		}
+	return {}
+
+
+# The effect type whose completion signal the game has connected on this resource, or "" when it has connected
+# none. The effect types that can change a card's value are the ones looked for.
+func _connected_effect(resource: Object) -> String:
+	for effect_type in TRACKED_EFFECTS:
+		var signal_name: String = str(effect_type) + "_completed"
+		if not resource.has_signal(signal_name):
+			continue
+		if resource.get_signal_connection_list(signal_name).is_empty():
+			continue
+		return str(effect_type)
+	return ""
+
+
+# The effect that is now the cause. The card's name is read now, and not when the effect ran: a card drawn from
+# the draw pile is still face down at that moment and only shows its face later.
+func _set_cause(card_or_charm: Object, is_player: bool, effect_type: String) -> void:
+	if not is_instance_valid(card_or_charm):
+		return
+	_cause = {
+		"id": int(card_or_charm.get_instance_id()),
+		"is_player": is_player,
+		"name": _cause_name_of(card_or_charm),
+		"effect_type": effect_type,
+		"frame": _frame,
+		"just_played": false,
+	}
+
+
+# The cause of a value change by a card that has just been played. The card is found by its instance id, which the
+# value diff has already looked up.
+func _set_cause_by_id(id: int, is_player: bool, effect_type: String) -> void:
+	var card: Object = instance_from_id(id)
+	if not is_instance_valid(card):
+		return
+	_set_cause(card, is_player, effect_type)
+
+
+# The name of the card or charm that is the cause, as the screen shows it. A card that is face down or shrouded
+# has no name the agent can see, so it has none here either.
+#
+# The name is read when the cause is set, and the card is often still face down then: a card drawn from the draw
+# pile is face down until it lands. So the name is read again when the entry is written, by which time the card has
+# turned face up. The name is kept in the cause, and the entry reads the card's own view when it can.
+func _cause_name_of(card_or_charm: Object) -> String:
+	if not (card_or_charm is Node):
+		return ""
+	var node: Node = card_or_charm as Node
+	if node.has_signal("lucky_charm_clicked"):
+		# A lucky charm: its name is on the node.
+		return tr(str(node.get("charm_name")))
+	if "card_id" in node:
+		if bool(node.get("card_shrouded")) or bool(node.get("card_facedown")):
+			return ""
+		return _card_name(node.get("card_id"))
+	return ""
+
+
+# The cause's name as it reads now, when the card has turned face up. The cause keeps the card's instance id, so
+# the card is looked up again; a card that is gone has no name to give.
+func _cause_name_now(cause: Dictionary) -> String:
+	var card: Object = instance_from_id(int(cause["id"]))
+	if not is_instance_valid(card):
+		return str(cause["name"])
+	return _cause_name_of(card)
 
 
 # The sword of a side's ID card is shown once per damage instance, at the instance's origin, and sweeps to the card. A
@@ -441,6 +753,22 @@ func _charm_list(side: Node) -> Array:
 		return []
 	var charm_list: Variant = charm_controller.get("lucky_charm_list")
 	return charm_list if typeof(charm_list) == TYPE_ARRAY else []
+
+
+# Every card of a side, in the piles the bridge reads. The draw pile is left out: its cards are off the tree.
+func _side_cards(side: Node) -> Array:
+	var cards: Array = []
+	for pile in [
+		[PILE_HAND, side.get("sleeve_pile")],
+		[PILE_PLAY, side.get("play_pile")],
+		[PILE_DISCARD, side.get("discard_pile")],
+	]:
+		var list: Variant = pile[1]
+		if typeof(list) != TYPE_ARRAY:
+			continue
+		for card in list:
+			cards.append(card)
+	return cards
 
 
 # A lucky charm's activation plays "back" (and "front") once and returns to "default" when it ends. An activation is the
@@ -885,6 +1213,14 @@ func begin_player_stand(controller: Variant) -> Dictionary:
 
 func end_player_stand() -> void:
 	_player_stand_open = false
+
+
+# The bridge performed an action that enacts a card's or a charm's effect: an Exploit (a click on a card already in
+# play) or a lucky charm click. The game does not say which effect ran, and the bridge cannot watch the play and
+# click completion signals, because the game reads their connection count (CardEffect239.gd:54, CardEffect301.gd:43,
+# 48, CardEffect304.gd:26). The bridge knows it did the click, so it records the cause itself.
+func note_own_click(card_or_charm: Object, is_player: bool) -> void:
+	_set_cause(card_or_charm, is_player, "clicked_effect")
 
 
 func _on_has_stood(current_player: Object, other_player: Object) -> void:

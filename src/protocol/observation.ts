@@ -208,6 +208,7 @@ export type RealtimeView = z.infer<typeof realtimeViewSchema>;
 // activation, a lock change, or an effect the game blocked.
 export const gameLogEventSchema = z.enum([
   "card", "stand", "bust", "round", "hp", "shield", "chips", "advantage", "score", "deck", "damage", "charm", "lock", "effect_blocked",
+  "value",
 ]);
 export type GameLogEvent = z.infer<typeof gameLogEventSchema>;
 

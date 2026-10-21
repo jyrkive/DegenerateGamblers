@@ -919,6 +919,7 @@ func _build_ctx() -> Dictionary:
 		"game_controller": game_controller,
 		"views": _views,
 		"observer": _observer,
+		"game_log": _game_log,
 		"deck_idle": deck_idle,
 		# Quiet means idle with the game PLAYING and no dialogue showing (clearable or not). Fallback timers count only
 		# quiet frames, so a dialogue wait before an animation never counts toward a fallback.
