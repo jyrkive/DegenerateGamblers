@@ -217,8 +217,11 @@ func _track_encounter(controller: Node, entries: Array[Dictionary], run_deck: Di
 	var cards: Dictionary = {}
 	_collect_cards(player, true, cards)
 	_collect_cards(opponent, false, cards)
+	# Each side has its own deck: the player's is the run's deck, the foe's is the deck it was dealt. A card of the
+	# foe's is never in the run's deck, so the two counts must not be shared: a foe's card whose id the run's deck
+	# happens to hold would otherwise be reported as shredded from the run's deck.
 	_collect_burns(player, run_deck)
-	_collect_burns(opponent, run_deck)
+	_collect_burns(opponent, _side_deck_ids(opponent))
 	if _encounter_known:
 		_compare_side(entries, "you", YOU, _side_values["you"], values["you"])
 		_compare_side(entries, "foe", FOE, _side_values["foe"], values["foe"])
@@ -531,6 +534,23 @@ func _run_deck_ids(macro: Node) -> Dictionary:
 	return ids
 
 
+# The ids of a side's own deck, with how many of each there are. The foe's deck is the one it was dealt, which is
+# not the run's deck: the foe's cards are never in the run's deck, and the two must not be counted together.
+func _side_deck_ids(side: Node) -> Dictionary:
+	var ids: Dictionary = {}
+	if not is_instance_valid(side):
+		return ids
+	var storage: Variant = side.get("deck_storage")
+	if typeof(storage) != TYPE_ARRAY:
+		return ids
+	for card in storage:
+		if not is_instance_valid(card):
+			continue
+		var key := str(card.get("card_id"))
+		ids[key] = int(ids.get(key, 0)) + 1
+	return ids
+
+
 # The cards in a side's burn pile, with whether they were shredded. The game appends a card to burn_pile when it
 # burns it (DeckController.gd:703) and, for a shred only, also erases it from deck_storage (DeckController.gd:700-701).
 # A card still in deck_storage is gone for the encounter only; one that is not was shredded and is gone from the run
@@ -547,8 +567,8 @@ func _collect_burns(side: Node, run_deck: Dictionary) -> void:
 	for card in burned:
 		if not is_instance_valid(card):
 			continue
-		# The card was in the run deck if it is still in deck_storage, or if the run deck still holds a card of its id
-		# that the game has not taken. The count matters: the game can create a card whose id the run deck also has
+		# The card was in the side's deck if it is still in deck_storage, or if that deck still holds a card of its id
+		# that the game has not taken. The count matters: the game can create a card whose id the deck also has
 		# (CardEffect125 creates an Ace of Hearts), and that card was never in the deck.
 		var card_id := str(card.get("card_id"))
 		var was_in_deck: bool = in_deck.has(card) or int(run_deck.get(card_id, 0)) > 0
@@ -557,7 +577,7 @@ func _collect_burns(side: Node, run_deck: Dictionary) -> void:
 		# own effect resource. The node is freed after the burn animation, so it may be gone by the time it is read.
 		_burns[card.get_instance_id()] = {"shredded": shredded, "card": card}
 		if shredded:
-			# The card has left the run deck, so a card of the same id that is burned later is a created one.
+			# The card has left that deck, so a card of the same id that is burned later is a created one.
 			run_deck[card_id] = maxi(0, int(run_deck.get(card_id, 0)) - 1)
 
 
