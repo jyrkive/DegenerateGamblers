@@ -52,10 +52,10 @@ var _cards: Dictionary = {}
 # The cards in each side's burn pile, by instance id, with whether they are still in the run deck. A burned card
 # that is still in deck_storage is gone for the encounter only; one that is not was shredded and is gone for good.
 var _burns: Dictionary = {}
-# The card nodes each side's deck_storage held when the encounter began, by instance id. The game only ever adds to
-# deck_storage when it builds the deck (DeckController.gd:216), and only ever removes from it when a card is
-# shredded (DeckController.gd:737), so a card that was in there and is not any more was shredded. A card the game
-# created during the encounter was never in there, so it cannot be mistaken for one.
+# The card nodes each side's deck_storage has held during this encounter, by instance id. The game only ever removes
+# a card from deck_storage when it is shredded (DeckController.gd:737, called only from the shred branch of
+# burn_card), so a card that was in there and is not any more was shredded. A card the game created during the
+# encounter was never in there, so it cannot be mistaken for one.
 var _deck_cards: Dictionary = {}
 # The card that was played into a play pile in this act, with the side that played it. It is the only sound guess
 # at the cause of a burn, because the game records no cause of its own.
@@ -563,11 +563,11 @@ func _side_deck_ids(side: Node) -> Dictionary:
 # A card still in deck_storage is gone for the encounter only; one that is not was shredded and is gone from the run
 # deck for good.
 #
-# The test is the card's own membership of the side's deck_storage, remembered from the start of the encounter: the
-# game adds a card to deck_storage only when it builds the deck and removes one only when it is shredded, so a card
-# that was in the deck and is not any more was shredded. An earlier version counted the deck's cards by id instead,
-# which cannot tell a card the game created during the encounter from a deck card of the same id (CardEffect125
-# creates an Ace of Hearts, and the Hearts deck holds one), and so reported a created card as shredded.
+# The test is the card's own membership of the side's deck_storage: the game adds a card to deck_storage only when it
+# builds the deck (or when the Baseball Card puts its new cards there) and removes one only when it is shredded, so a
+# card that was in the deck and is not any more was shredded. An earlier version counted the deck's cards by id
+# instead, which cannot tell a card the game created during the encounter from a deck card of the same id
+# (CardEffect125 creates an Ace of Hearts, and the Hearts deck holds one), and so reported a created card as shredded.
 func _collect_burns(side: Node, run_deck: Dictionary) -> void:
 	if not is_instance_valid(side):
 		return
@@ -580,8 +580,8 @@ func _collect_burns(side: Node, run_deck: Dictionary) -> void:
 	for card in burned:
 		if not is_instance_valid(card):
 			continue
-		# A card that was in the side's deck when the encounter began and is not in it now was shredded. A card the
-		# game created during the encounter was never in the deck, so it was only burned.
+		# A card that was in the side's deck during this encounter and is not in it now was shredded. A card the game
+		# created during the encounter was never in the deck, so it was only burned.
 		var shredded: bool = known.has(card.get_instance_id()) and not in_deck.has(card)
 		# The card's node is kept so the log can tell whether the game burned it on discard, which needs the card's
 		# own effect resource. The node is freed after the burn animation, so it may be gone by the time it is read.
@@ -593,21 +593,24 @@ func _collect_burns(side: Node, run_deck: Dictionary) -> void:
 			run_deck[card_id] = maxi(0, int(run_deck.get(card_id, 0)) - 1)
 
 
-# The card nodes a side's deck_storage holds, by instance id. The set is remembered from the start of the encounter,
-# because a shredded card is no longer in deck_storage and the bridge has to tell a shred from a plain burn.
+# The card nodes a side's deck_storage has held during this encounter, by instance id. The set grows rather than being
+# taken once, because a card can join the deck during the encounter: the Baseball Card shreds itself and puts a Card
+# Sleeve and an Old Baseball Card into deck_storage (CardEffect182.gd:53, 66), and those really do join the run deck
+# (MacroController.gd:954 rewrites the run deck from deck_storage). The set is kept because a shredded card is no
+# longer in deck_storage, and the bridge has to tell a shred from a plain burn. A card the game created is never in
+# deck_storage, so it never enters the set.
 func _side_deck_cards(side: Node) -> Dictionary:
 	if not is_instance_valid(side):
 		return {}
 	var key := side.get_instance_id()
-	if _deck_cards.has(key):
-		return _deck_cards[key]
-	var cards: Dictionary = {}
+	if not _deck_cards.has(key):
+		_deck_cards[key] = {}
+	var cards: Dictionary = _deck_cards[key]
 	var storage: Variant = side.get("deck_storage")
 	if typeof(storage) == TYPE_ARRAY:
 		for card in storage:
 			if is_instance_valid(card):
 				cards[card.get_instance_id()] = true
-	_deck_cards[key] = cards
 	return cards
 
 
