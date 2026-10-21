@@ -30,10 +30,14 @@ func suit_word(raw_suit: String) -> Variant:
 	return raw_suit
 
 
-func card_view_from_id(card_id: String, foil: bool, x_value: Variant) -> Dictionary:
+func card_view_from_id(card_id: String, foil: bool, x_value: Variant, value_override: Variant = null) -> Dictionary:
 	var entry: Dictionary = CardList.CARD_DICTIONARY.get(card_id, {})
 	var suit: Variant = entry.get("suit", null)
 	var value: Variant = entry.get("value", null)
+	if value_override != null:
+		# A card's live value can differ from its printed one: a hit fires the card's play effect, and a card that is
+		# not flexible keeps the value it gained when it is shuffled back into the draw pile.
+		value = value_override
 	return {
 		"id": card_id,
 		"name": CardList.get_loc_card_name(card_id) if CardList.CARD_DICTIONARY.has(card_id) else card_id,

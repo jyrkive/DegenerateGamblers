@@ -89,17 +89,22 @@ func build_run_state(scene: Node, game_controller: Node) -> Variant:
 	# During an encounter the run's x values are the ones the deck had when it started: the game rewrites them from
 	# the live cards only at the encounter's end (MacroController.gd:941-957). A card whose counter grows mid-encounter
 	# (Loyalty Card's stamps) would then show two different x values in one observation, so the live card's x is
-	# used instead where the card can be found.
-	var live_x := _live_deck_x(game_controller, deck_ids, foil_flags)
+	# used instead where the card can be found. The same goes for a card's value: a card that gained value during the
+	# encounter (5 of Swords is worth 5 after a hit, not its printed 0) is worth the live value, and the score counts
+	# that one, so the deck shows it too.
+	var live_cards := _live_deck_cards(game_controller, deck_ids, foil_flags)
 	for index in deck_ids.size():
 		var x: Variant = _at(x_values, index, null)
-		var live: Variant = live_x.get(int(index))
+		var value: Variant = null
+		var live: Variant = live_cards.get(int(index))
 		if live != null:
-			x = live
+			x = live["x"]
+			value = live["value"]
 		deck.append(_views.card_view_from_id(
 			str(deck_ids[index]),
 			bool(_at(foil_flags, index, false)),
 			x,
+			value,
 		))
 	var relics: Array[Dictionary] = []
 	for relic_id in _prop(scene, "player_relics", []):
@@ -445,12 +450,18 @@ func _prop(obj: Object, prop: String, fallback: Variant) -> Variant:
 	return fallback if value == null else value
 
 
-# The x value of each card of the run's deck, taken from the live card nodes during an encounter, by deck index.
-# The player's DeckController.deck_storage holds one card node per entry of macro.player_deck, in the same order
-# (DeckController.build_draw_pile_from_deck), and those nodes are the ones whose counters change during the
-# encounter. A card that is not there (one the game created during the encounter) leaves its index out, so the
-# run-level value is used for it.
-func _live_deck_x(game_controller: Node, deck_ids: Array, foil_flags: Array) -> Dictionary:
+# The x value and the live value of each card of the run's deck, taken from the live card nodes during an encounter,
+# by deck index. The player's DeckController.deck_storage holds one card node per entry of macro.player_deck, in the
+# same order (DeckController.build_draw_pile_from_deck), and those nodes are the ones whose counters and values change
+# during the encounter. A card that is not there (one the game created during the encounter) leaves its index out, so
+# the run-level value is used for it.
+#
+# The two are read in one pass because they come from the same nodes. The value is the live one, not the printed one:
+# a hit fires the card's play effect (states/InputHit.gd:161), so a card whose text reads "On play: +5 value" is worth
+# 5 after a hit, and a card that is not flexible keeps that value when it is shuffled back into the draw pile
+# (DeckController.gd:479), so a second hit adds 5 to the value it already has. The score counts the live value, so
+# the deck has to show it too.
+func _live_deck_cards(game_controller: Node, deck_ids: Array, foil_flags: Array) -> Dictionary:
 	var values: Dictionary = {}
 	var player := _views.valid_object(game_controller, "player") as Node
 	if player == null:
@@ -472,7 +483,7 @@ func _live_deck_x(game_controller: Node, deck_ids: Array, foil_flags: Array) -> 
 			index = _deck_index_of(card, deck_ids, foil_flags, index)
 			if index < 0:
 				continue
-		values[int(index)] = int(card.get("x_value"))
+		values[int(index)] = {"x": int(card.get("x_value")), "value": int(card.get("card_value"))}
 		index += 1
 	return values
 
