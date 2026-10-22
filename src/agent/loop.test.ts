@@ -1612,6 +1612,22 @@ describe("runAgentRun: choice history", () => {
       { runId: "r1", kind: "charm", name: "Shooting Star", id: "41", offered: true, taken: true, actionId: "charm:1" },
     ]);
   });
+
+  it("shows the choice history again after a summary replaced the history", async () => {
+    // A long run summarises, and the history is replaced. The choice history must still be there afterwards.
+    const out = await run({
+      config: { summarizeAtTokens: 100, summaryMaxOutputTokens: 777 },
+      waits: [charmScreen(1), charmScreen(2)],
+      acts: [actOk(charmScreen(2)), actOk(terminal(3, "run_won"))],
+      replies: [reply('{"actionId":"charm:0"}', 0, 150), reply("A SUMMARY", 0, 9000), reply('{"actionId":"charm:0"}')],
+      choices: HISTORY,
+    });
+    const last = String(messagesAt(out.model, out.model.requests.length - 1).at(-1)?.content);
+    expect(last).toContain("## Choice history (Lucky Charm)");
+    // The run's own two screens are counted too: Dream Catcher was offered 6 times and taken 5 before, and the run
+    // offered it twice more and took it once.
+    expect(last).toContain("- Dream Catcher: offered 10 times, taken 7 times");
+  });
 });
 
 describe("prompt token estimate", () => {
