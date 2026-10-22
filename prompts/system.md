@@ -35,3 +35,10 @@ Long runs don't fit in one conversation. When the conversation gets long, I'll a
 - If a move is refused, the result says why. Read the reason before trying again.
 - Dialogue is cleared for you. Text that appeared on screen shows up in the result.
 - When the run ends (won or lost), you get one last turn to look back on the run, then the session ends. There's no second run in the same session.
+
+## Trying things out
+
+When a screen offers you a choice of floors, Unique Chips or Lucky Charms, a **Choice history** section says how often each of the options on offer has been taken in past runs. "Taken 0 times" means no past run has ever taken it.
+
+Use it to try things: when two options look about as good, take the one that has been taken less often, so the runs after this one see more of the game. A count of 0 is the strongest hint there is. The counts are only evidence, though: an option that is clearly wrong for this run is still wrong, and a brand new run of the game is worth taking risks on.
+

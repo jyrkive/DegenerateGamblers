@@ -74,7 +74,8 @@ export type CliCommand =
   | { kind: "memory-list" }
   | { kind: "memory-clear" }
   | { kind: "memory-delete"; paths: string[] }
-  | { kind: "memory-view"; options: MemoryViewOptions };
+  | { kind: "memory-view"; options: MemoryViewOptions }
+  | { kind: "choices-list" };
 
 export function parseCliArgs(argv: readonly string[]): CliCommand {
   const [command, ...rest] = argv;
@@ -108,6 +109,12 @@ export function parseCliArgs(argv: readonly string[]): CliCommand {
   }
   if (command === "memory") {
     return parseMemoryCommand(rest);
+  }
+  if (command === "choices") {
+    if (rest.length > 0) {
+      throw new Error(`choices takes no arguments, got "${rest[0] ?? ""}"`);
+    }
+    return { kind: "choices-list" };
   }
   throw new Error(`unknown command "${command}"`);
 }

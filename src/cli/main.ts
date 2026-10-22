@@ -38,6 +38,7 @@ const USAGE = `usage:
   npm run cli -- memory view [--port <n>]
   npm run cli -- memory delete <path> [<path> ...]
   npm run cli -- memory clear
+  npm run cli -- choices
 
 REPL commands:
   observe                              print the current observation
@@ -96,6 +97,11 @@ async function main(): Promise<void> {
   if (command.kind === "memory-list" || command.kind === "memory-clear" || command.kind === "memory-delete") {
     const { runMemoryCommand } = await import("./memory-commands.js");
     process.exitCode = await runMemoryCommand(command);
+    return;
+  }
+  if (command.kind === "choices-list") {
+    const { runChoicesCommand } = await import("./choices-commands.js");
+    process.exitCode = runChoicesCommand();
     return;
   }
   process.exitCode = await runLaunch(command.options, command.viewer);

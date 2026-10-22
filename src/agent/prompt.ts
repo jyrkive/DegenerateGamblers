@@ -19,14 +19,16 @@ export function observationSection(observation: Observation): string {
 }
 
 // The user message that asks for a move: the result of the previous move (if any), the setup the harness did (if any),
-// the memories auto-loaded for this move (if any), then the observation.
+// the memories auto-loaded for this move (if any), the choice history (when the screen offers a tracked choice), then
+// the observation.
 export function moveMessage(
   observation: Observation,
   previousResult: string | null,
   memories: string | null = null,
   setup: string | null = null,
+  choices: string | null = null,
 ): string {
-  const parts = [previousResult, setup, memories, observationSection(observation)];
+  const parts = [previousResult, setup, memories, choices, observationSection(observation)];
   return parts.filter((part): part is string => part !== null).join("\n\n");
 }
 

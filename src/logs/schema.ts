@@ -69,4 +69,24 @@ export const LOG_MIGRATIONS: readonly Migration[] = [
       )`,
     ],
   },
+  {
+    version: 2,
+    statements: [
+      // How often each offered choice was taken, per run (architecture.md section 5.10). The name is the identity,
+      // because it is the one thing every run records; the id is the bridge's stable id, when the run had offers.
+      `CREATE TABLE choice_picks (
+        run_id TEXT NOT NULL REFERENCES runs (id) ON DELETE CASCADE,
+        kind TEXT NOT NULL,
+        name TEXT NOT NULL,
+        id TEXT NOT NULL DEFAULT '',
+        offered INTEGER NOT NULL DEFAULT 0,
+        taken INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (run_id, kind, name)
+      )`,
+      // The runs whose choices are already counted, so they are not counted twice.
+      `CREATE TABLE choice_scans (
+        run_id TEXT PRIMARY KEY REFERENCES runs (id) ON DELETE CASCADE
+      )`,
+    ],
+  },
 ];

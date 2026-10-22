@@ -35,6 +35,7 @@ src/
   openrouter/            OpenRouter chat-completions client over fetch
   deepseek/              DeepSeek chat-completions client over fetch (§5.6)
   viewer/                live viewer and replay server (§5.2-5.4); web/ is the browser page
+  choices/               the choice history: resolver, counts and prompt section (§5.10)
 config/agent.json        agent loop configuration, the default (§5.1)
 config/agent.openrouter.json  the OpenRouter variant of the same configuration
 config/agent.memtest.json     the DeepSeek variant, for scratch runs (§5.6)
@@ -755,6 +756,17 @@ With `startingDeck.mode = "harness"` (agent config), the model is never asked ab
 
 Unlocks: the decks and their conditions are in `singletons/DeckList.gd` (`get_deck_unlocked_status`). A fresh profile only has Hearts (and no difficulty chips). The three other suits unlock once a Hearts run has been started, and the rest need wins (Nothing: any suit; Glitched: Nothing; Random and Signature Glitched: Glitched). The default priority runs from the most chaotic deck down: `glitched_signature` (13 Glitched Cards, each of which becomes a random obtainable card when played), `glitched` (4 of them plus Nothing cards), `random` (13 random cards), then the odd small decks (`wizard`, `fortune_teller`, `giant_rat`, `birthday`) and `nothings`. `unlockAll: true` makes the launcher set `unlock_all=true` under `[Settings]` in the harness profile's `player_settings.cfg` before the game starts, which unlocks every deck, High Stakes and all five difficulty chips. It is meant for scratch profiles (`config/agent.memtest.json`); it only ever touches `%APPDATA%\DnDG_harness_*`.
 
+### 5.10 Choice history (milestone 10)
+
+User request (2026-10-22): more variety in the streams. When the agent is offered a floor to enter, a Unique Chip or a Lucky Charm, it is told how often each option has been taken in past runs, and asked to experiment and prefer the rarely taken ones. The rest is a harness ruling.
+
+- **The tracked screens.** Three kinds of choice, each recognised by the action prefix the bridge uses on it: `floor` (`land:<i>`, the `land_card_choice` screen), `chip` (`relic:<i>`, the Unique Chip reward) and `charm` (`charm:<i>`, the Lucky Charm reward). A screen with no such action is not tracked, and the agent is asked about it as before. The action's index points into `decision.options` (§3.1), and `decision.offers` carries the bridge's stable id for each option.
+- **The resolver** (`src/choices/choices.ts`) reads a decision and gives up (returns null) when the offers of the tracked kind do not line up with the tracked actions, because an id could then land on the wrong option. The Lucky Charm screen also offers the Unique Chip that its swap gives; that chip is left out, so the three charms keep their ids. The name is the identity of a choice, because every run records it; the id is the stable one, which only the runs with offers record.
+- **The history** (`src/choices/history.ts`) is built from the log database. The tables are `choice_picks` (run, kind, name, id, offered, taken) and `choice_scans` (the runs already counted). A run is scanned once: its stored `observation` events say what was on offer, the `answer` that followed says what was chosen, and only an accepted `act_result` counts as taken. The scans of the runs that have not been counted yet happen when an agent run starts, and the run's own picks are written when it ends, so the counts grow with the runs. A scan of the 49 stored runs takes about 0.8 s.
+- **What the agent sees.** A `## Choice history` section in the move message, before the observation, when the screen offers a tracked choice: one line per option with how many times it was offered and taken, and a request to experiment. The counts of the run now playing are added to the history as it goes, so the agent sees its own picks later in the run. The system prompt (`prompts/system.md`, "Trying things out") explains the section once for the whole run.
+- **Wording.** The counts are evidence, not a rule: the section says so, and the system prompt says an option that is clearly wrong for this run is still wrong.
+- **The CLI.** `npm run cli -- choices` lists the history, counting the runs that have not been counted yet first.
+
 ## 6. Milestones
 
 1. **Scaffold and observation.** Repo tooling, protocol types and schemas, BridgeClient, launcher, and Bridge.gd with `hello`, `observe` (phase detection plus run state) and `configure`. Done when the CLI launches the game and shows `phase:"title"`.
@@ -766,6 +778,7 @@ Unlocks: the decks and their conditions are in `singletons/DeckList.gd` (`get_de
 7. **Fixes from the first full run** (§5.5): correct run HP, no stale shop or deck data, shops ready only when stocked, the game log, and the paused, faster frame stream. Done in three batches: A–D, E, F.
 8. **DeepSeek backend** (§5.6): the shared `src/chat/` layer, a DeepSeek client, DeepSeek as the default backend, and the viewer without a cost tile.
 9. **Memory and log database** (§5.7, §5.8). Done in three batches: A the log database, B the bridge ids the conditions need (`offers`, `encounter.player.relics`, §3.1), C the memory system.
+10. **Choice history** (§5.10): how often each offered floor, Unique Chip and Lucky Charm has been taken in past runs, and the prompt that asks the agent to experiment.
 
 ## 7. Milestone 2b deviations and decisions
 

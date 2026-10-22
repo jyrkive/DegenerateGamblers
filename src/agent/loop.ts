@@ -11,6 +11,10 @@ import {
 import { activeConditions, conditionsHold, isAlwaysMemory } from "../memory/conditions.js";
 import type { MemoryStore } from "../memory/store.js";
 import type { Memory, MemoryOpLog, MemoryOpOutcome, MemoryOpParse, MemoryRef } from "../memory/types.js";
+import { trackedDecisionChoices } from "../choices/choices.js";
+import { countPick, type ChoiceHistory } from "../choices/history.js";
+import type { ChoicePick } from "../logs/store.js";
+import { choiceHistorySection } from "../choices/prompt.js";
 import { parseAnswer } from "./answer.js";
 import type { AgentConfig } from "./config.js";
 import type { EndedOutcome, RunOutcome, TurnKind } from "./outcome.js";
@@ -152,6 +156,14 @@ export interface AgentLoopDeps {
   viewer?: ViewerSink;
   // Null when memory is off: no index, no auto-load, and the ops in an answer are ignored.
   memory: AgentMemory | null;
+  // How often each offered choice was taken in past runs. Null when the choice history is off: the agent is then
+  // asked without the counts, and nothing is said about experimenting.
+  choices: ChoiceHistory | null;
+  // Called with the choices the run made, so they can be stored for the runs to come. Optional: without it the run's
+  // own picks are counted in the history it is shown, but not kept.
+  onChoicePicks?: (picks: ChoicePick[]) => void;
+  // The id of the run, recorded with its choice picks.
+  runId?: string | null;
 }
 
 export function runAgentRun(deps: AgentLoopDeps): Promise<RunSummary> {
@@ -261,6 +273,10 @@ class AgentRun {
   private setupActions = 0;
   // The labels of the setup actions the model has not been shown yet. The first move after setup opens with them.
   private pendingSetup: string[] = [];
+  // How many past runs the choice history covers.
+  private readonly choiceRuns: number;
+  // The choices the run has made, kept so they can be stored when the run ends.
+  private readonly picks: ChoicePick[] = [];
 
   constructor(deps: AgentLoopDeps) {
     this.deps = deps;
@@ -268,11 +284,27 @@ class AgentRun {
     this.systemMessage = { role: "system", content: deps.systemPrompt };
     this.history = [this.systemMessage];
     this.indexAtStart = deps.memory === null ? null : memoryIndexSection(deps.memory.store.list());
+    this.choiceRuns = deps.choices?.runs ?? 0;
   }
 
   async run(): Promise<RunSummary> {
     const stop = await this.play();
+    this.flushPicks();
     return this.summarize(stop);
+  }
+
+  // Hands the run's own picks to the sink, so the runs to come count this one too. A failure is logged and swallowed:
+  // losing the counts costs the next run its history, never this run.
+  private flushPicks(): void {
+    const sink = this.deps.onChoicePicks;
+    if (sink === undefined || this.picks.length === 0) {
+      return;
+    }
+    try {
+      sink(this.picks);
+    } catch (error: unknown) {
+      this.deps.log(`the run's choice picks could not be stored: ${describe(error)}`);
+    }
   }
 
   // A log line that also goes to the viewer.
@@ -371,6 +403,7 @@ class AgentRun {
     const actOutcome = await this.act(actionId);
     switch (actOutcome.kind) {
       case "ok":
+        this.countChoice(decision, actionId);
         return this.acceptedMove(reply, actionId, label, actOutcome, memory);
       case "refused":
         return this.refusedMove(reply, actionId, actOutcome, memory);
@@ -386,6 +419,33 @@ class AgentRun {
         await this.deps.artifacts.appendTurn(answeredTurn(reply, actionId, null, { result: "error", error: message }, memory));
         return { ok: false, stop: { outcome: "bridge_error", message } };
       }
+    }
+  }
+
+  // Counts the choices of the screen the run just answered, so the agent sees its own picks in the counts it is shown
+  // later in the run. The choices of the screen are all counted as offered, and the one that was taken as taken. A
+  // refused action changed nothing, so it is not counted at all.
+  private countChoice(decision: Decision, actionId: string): void {
+    const history = this.deps.choices;
+    if (history === null) {
+      return;
+    }
+    const choices = trackedDecisionChoices(decision);
+    if (choices === null) {
+      return;
+    }
+    for (const choice of choices) {
+      const pick: ChoicePick = {
+        runId: this.deps.runId ?? "",
+        kind: choice.kind,
+        name: choice.name,
+        id: choice.id,
+        offered: true,
+        taken: choice.actionId === actionId,
+        actionId: choice.actionId,
+      };
+      countPick(history, pick);
+      this.picks.push(pick);
     }
   }
 
@@ -632,14 +692,16 @@ class AgentRun {
     return mode === true || (mode === "auto" && this.schemaEnabled);
   }
 
-  // Opens the next move in the history with the pending result, the memories auto-loaded for it and the observation.
-  // When a summary is due, the history is replaced first, and the same message opens the new history.
+  // Opens the next move in the history with the pending result, the memories auto-loaded for it, the choice history
+  // and the observation. When a summary is due, the history is replaced first, and the same message opens the new
+  // history.
   private async openMove(observation: Observation): Promise<Step<{ message: ChatMessage; loaded: string[] }>> {
     const previous = this.takePendingResult();
     const setup = this.takePendingSetup();
+    const choices = this.choiceSection(observation);
     if (!this.summarizeDue) {
       const direct = this.recall(observation);
-      const opening: ChatMessage = { role: "user", content: moveMessage(observation, previous, direct.text, setup) };
+      const opening: ChatMessage = { role: "user", content: moveMessage(observation, previous, direct.text, setup, choices) };
       this.history.push(opening);
       return { ok: true, value: { message: opening, loaded: direct.paths } };
     }
@@ -650,7 +712,7 @@ class AgentRun {
     // The summary replaces the history, so the memories loaded in it are out of view and may load again.
     this.memoryLoaded.clear();
     const recalled = this.recall(observation);
-    const pending = moveMessage(observation, previous, recalled.text, setup);
+    const pending = moveMessage(observation, previous, recalled.text, setup, choices);
     const memory = memoryResultSection(summary.value.memory);
     const reset: ChatMessage = {
       role: "user",
@@ -682,6 +744,20 @@ class AgentRun {
     const section = setupSection(this.pendingSetup);
     this.pendingSetup = [];
     return section;
+  }
+
+  // The choice history section for a move: how often each offered choice has been taken in past runs. Null when the
+  // screen offers no tracked choice, or when the choice history is off.
+  private choiceSection(observation: Observation): string | null {
+    const history = this.deps.choices;
+    if (history === null) {
+      return null;
+    }
+    const choices = trackedDecisionChoices(observation.decision);
+    if (choices === null) {
+      return null;
+    }
+    return choiceHistorySection({ choices, history, runs: this.choiceRuns });
   }
 
   // The memories due before a move: those whose conditions hold now, that are not loaded yet, and that are not always

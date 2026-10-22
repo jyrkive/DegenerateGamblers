@@ -11,6 +11,7 @@ import { StubModel, type StubKind } from "../chat/stub.js";
 import type { ChatModel } from "../chat/types.js";
 import { isAlwaysMemory } from "../memory/conditions.js";
 import { MemoryStore } from "../memory/store.js";
+import { historyFromRows, scanChoiceHistory, type ChoiceHistory } from "../choices/history.js";
 import { RunViewer } from "../viewer/run-viewer.js";
 import { ViewerHub, forwardGameEvent } from "../viewer/hub.js";
 import { startViewerServer, type ViewerServer } from "../viewer/server.js";
@@ -71,6 +72,7 @@ export async function runAgent(options: AgentOptions): Promise<number> {
   }
 
   const memory = openMemory(setup.config);
+  const choices = openChoiceHistory(logs);
   const controller = new AbortController();
   const current: { game: GameLaunch | undefined } = { game: undefined };
   const onInterrupt = (): void => {
@@ -89,7 +91,7 @@ export async function runAgent(options: AgentOptions): Promise<number> {
   try {
     let exitCode = 0;
     for (let runIndex = 1; runIndex <= setup.runs; runIndex += 1) {
-      const outcome = await runOnce(setup, logs, memory, runIndex, controller.signal, hub, (game) => {
+      const outcome = await runOnce(setup, logs, memory, choices, runIndex, controller.signal, hub, (game) => {
         current.game = game;
       });
       exitCode = Math.max(exitCode, exitCodeOf(outcome));
@@ -115,6 +117,23 @@ function openMemory(config: AgentConfig): MemoryStore | null {
     return null;
   }
   return MemoryStore.open(resolve(REPO_ROOT, config.memory.database), { maxTextChars: config.memory.maxTextChars });
+}
+
+// The choice history of the past runs: how often each offered floor, Unique Chip and Lucky Charm was taken.
+//
+// The runs in the log database that have not been counted yet are counted now, so the counts grow as runs happen. A
+// failure to read the history costs the run its counts, never the run itself.
+function openChoiceHistory(logs: LogStore): ChoiceHistory | null {
+  try {
+    const scan = scanChoiceHistory(logs);
+    logs.writeChoicePicks(scan.runIds, scan.picks);
+    const history = historyFromRows(logs.readChoicePicks(), logs.listAgentRuns().length);
+    console.log(`choice history: ${String(history.runs)} past runs, ${String(scan.picks.length)} choices counted`);
+    return history;
+  } catch (error: unknown) {
+    console.log(`choice history unavailable: ${errorText(error)}; the agent is asked without the counts`);
+    return null;
+  }
 }
 
 // The memory part of the system prompt, after the prompt files: the index of every memory, then the full text of the
@@ -170,6 +189,7 @@ async function runOnce(
   setup: AgentSetup,
   logs: LogStore,
   memory: MemoryStore | null,
+  choices: ChoiceHistory | null,
   runIndex: number,
   signal: AbortSignal,
   hub: ViewerHub,
@@ -271,6 +291,11 @@ async function runOnce(
         },
         viewer: sink,
         memory: memory === null ? null : { store: memory, runId: artifacts.id },
+        choices,
+        runId: artifacts.id,
+        onChoicePicks: (picks) => {
+          logs.writeChoicePicks([artifacts.id], picks);
+        },
       });
     } catch (error: unknown) {
       if (!isBridgeFailure(error)) {

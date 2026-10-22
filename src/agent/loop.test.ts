@@ -14,6 +14,8 @@ import {
 } from "./loop.js";
 import type { ViewerEventBody } from "../viewer/events.js";
 import { MemoryStore } from "../memory/store.js";
+import type { ChoiceHistory } from "../choices/history.js";
+import type { ChoicePick } from "../logs/store.js";
 import {
   FakeBridge,
   MemoryRecorder,
@@ -44,6 +46,12 @@ interface Script {
   finalTurn?: string | null;
   // The memory store and run id of the run. Off unless a test sets it.
   memory?: AgentMemory;
+  // The choice history of the past runs. Off unless a test sets it.
+  choices?: ChoiceHistory;
+  // Called with the choices the run made. Off unless a test sets it.
+  onChoicePicks?: (picks: ChoicePick[]) => void;
+  // The id of the run, recorded with its choice picks.
+  runId?: string;
 }
 
 interface Outcome {
@@ -72,6 +80,9 @@ async function run(script: Script, model?: ChatModel): Promise<Outcome> {
     finalTurnPrompt: script.finalTurn ?? null,
     artifacts: recorder,
     memory: script.memory ?? null,
+    choices: script.choices ?? null,
+    runId: script.runId ?? "r1",
+    ...(script.onChoicePicks === undefined ? {} : { onChoicePicks: script.onChoicePicks }),
     signal: script.signal ?? new AbortController().signal,
     log: (line: string) => {
       logs.push(line);
@@ -1498,6 +1509,95 @@ describe("runAgentRun: starting deck", () => {
     expect(out.model.requests).toHaveLength(1);
     expect(eventsOf(out, "setup")).toEqual([]);
     expect(String(messagesAt(out.model, 0).at(-1)?.content)).not.toContain("## Setup");
+  });
+});
+
+describe("runAgentRun: choice history", () => {
+  // An observation on a lucky charm reward screen, offering two charms.
+  function charmScreen(seq: number): Observation {
+    return makeObservation(seq, ["charm:0", "charm:1"], {
+      phase: "event",
+      decision: {
+        phase: "event",
+        prompt: "Choose a lucky charm.",
+        actions: [
+          { id: "charm:0", label: "Take Dream Catcher" },
+          { id: "charm:1", label: "Take Shooting Star" },
+        ],
+        options: [
+          { name: "Dream Catcher", text: "" },
+          { name: "Shooting Star", text: "" },
+        ],
+        offers: [
+          { kind: "charm", id: "4", name: "Dream Catcher" },
+          { kind: "charm", id: "41", name: "Shooting Star" },
+        ],
+      },
+    });
+  }
+
+  const HISTORY: ChoiceHistory = {
+    runs: 4,
+    stats: new Map([
+      [
+        "charm",
+        new Map([
+          ["Dream Catcher", { kind: "charm", name: "Dream Catcher", id: "4", offered: 6, taken: 5 }],
+          ["Shooting Star", { kind: "charm", name: "Shooting Star", id: "41", offered: 2, taken: 0 }],
+        ]),
+      ],
+    ]),
+  };
+
+  it("tells the model how often each choice was taken, and asks it to experiment", async () => {
+    const out = await run({
+      waits: [charmScreen(1)],
+      acts: [actOk(terminal(2, "run_won"))],
+      replies: [reply('{"actionId":"charm:0"}')],
+      choices: HISTORY,
+    });
+    const message = String(messagesAt(out.model, 0).at(-1)?.content);
+    expect(message).toContain("## Choice history (Lucky Charm)");
+    expect(message).toContain("- Dream Catcher: offered 6 times, taken 5 times");
+    expect(message).toContain("- Shooting Star: offered 2 times, never taken");
+    expect(message).toContain("Experiment: prefer an option that has been taken rarely, or never.");
+  });
+
+  it("says nothing about the choices on a screen that offers none", async () => {
+    const out = await run({
+      waits: [makeObservation(1, ["hit", "stand"])],
+      acts: [actOk(terminal(2, "run_won"))],
+      replies: [reply('{"actionId":"hit"}')],
+      choices: HISTORY,
+    });
+    expect(String(messagesAt(out.model, 0).at(-1)?.content)).not.toContain("## Choice history");
+  });
+
+  it("counts the run's own picks, so the model sees them later in the run", async () => {
+    const history: ChoiceHistory = { runs: 4, stats: new Map() };
+    await run({
+      waits: [charmScreen(1), charmScreen(2)],
+      acts: [actOk(charmScreen(2)), actOk(terminal(3, "run_won"))],
+      replies: [reply('{"actionId":"charm:0"}'), reply('{"actionId":"charm:0"}')],
+      choices: history,
+    });
+    expect(history.stats.get("charm")?.get("Dream Catcher")).toMatchObject({ offered: 2, taken: 2 });
+    expect(history.stats.get("charm")?.get("Shooting Star")).toMatchObject({ offered: 2, taken: 0 });
+  });
+
+  it("hands the run's picks to the sink, so the runs to come count this one", async () => {
+    const picked: ChoicePick[] = [];
+    await run({
+      waits: [charmScreen(1)],
+      acts: [actOk(terminal(2, "run_won"))],
+      replies: [reply('{"actionId":"charm:1"}')],
+      choices: HISTORY,
+      onChoicePicks: (picks) => picked.push(...picks),
+    });
+    expect(picked).toEqual([
+      { runId: "r1", kind: "charm", name: "Dream Catcher", id: "4", offered: true, taken: false, actionId: "charm:0" },
+      { runId: "r1", kind: "charm", name: "Shooting Star", id: "41", offered: true, taken: true, actionId: "charm:1" },
+    ]);
   });
 });
 

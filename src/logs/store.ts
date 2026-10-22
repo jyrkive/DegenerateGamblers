@@ -1,5 +1,7 @@
 import type { DatabaseSync, StatementSync } from "node:sqlite";
 import type { TurnRecord } from "../agent/loop.js";
+import type { ChoiceKind } from "../choices/choices.js";
+import { observationSchema, type Observation } from "../protocol/observation.js";
 import { compressText, decompressJson, decompressText, stringifyJson } from "../db/compress.js";
 import { openDatabase, withTransaction } from "../db/database.js";
 import type { GameLogStream, GameLogWriter } from "../launcher/game-log.js";
@@ -56,6 +58,75 @@ export interface GameLogImport {
   text: string;
   // Unix milliseconds for the imported text's chunk.
   at: number;
+}
+
+// One offered choice of one run: how often it was on offer, and how often it was taken. The name is the identity; the
+// id is the bridge's stable id, empty when the run had no offers.
+export interface ChoicePick {
+  runId: string;
+  kind: ChoiceKind;
+  name: string;
+  id: string;
+  offered: boolean;
+  taken: boolean;
+  // The action that takes the choice. It is what the run's own counting matches the take against, and it is not
+  // stored.
+  actionId?: string;
+}
+
+// A choice pick as the database holds it.
+export interface ChoicePickRow {
+  kind: string;
+  name: string;
+  id: string;
+  offered: number;
+  taken: number;
+}
+
+// The events of a run that the choice scan reads: the observation that offered the choices, the answer that picked
+// one, and the result of the act that took it.
+export type ChoiceScanEvent =
+  | { type: "observation"; seq: number; observation: Observation }
+  | { type: "answer"; seq: number; actionId: string | null; invalid: string | null }
+  | { type: "act_result"; seq: number; accepted: boolean };
+
+// A stored event of the scan's three kinds, or null when the row is not one of them.
+function parseStoredEvent(text: string): ChoiceScanEvent | null {
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (typeof value !== "object" || value === null) {
+    return null;
+  }
+  const event = value as Record<string, unknown>;
+  const seq = typeof event.seq === "number" ? event.seq : null;
+  if (seq === null) {
+    return null;
+  }
+  switch (event.type) {
+    case "observation": {
+      const parsed = observationSchema.safeParse(event.observation);
+      return parsed.success ? { type: "observation", seq, observation: parsed.data } : null;
+    }
+    case "answer": {
+      const actionId = event.actionId;
+      const invalid = event.invalid;
+      return {
+        type: "answer",
+        seq,
+        actionId: typeof actionId === "string" ? actionId : null,
+        invalid: typeof invalid === "string" ? invalid : null,
+      };
+    }
+    case "act_result": {
+      return { type: "act_result", seq, accepted: event.accepted === true };
+    }
+    default:
+      return null;
+  }
 }
 
 // Rows as the queries alias their columns (see the SELECT statements below).
@@ -308,6 +379,91 @@ export class LogStore {
       "INSERT INTO game_log_chunks (log_id, n, t, stream, text) SELECT ?, COALESCE(MAX(n), 0) + 1, ?, ?, ? FROM game_log_chunks WHERE log_id = ?",
     ).run(logId, at, stream, this.scrub(text), logId);
   }
+
+  // The choice picks of every run, as `kind name id offered taken`. Each row is one run's count of one choice.
+  readChoicePicks(): ChoicePickRow[] {
+    const rows = this.prepare(
+      `SELECT kind AS kind, name AS name, id AS id, offered AS offered, taken AS taken
+         FROM choice_picks ORDER BY kind, name`,
+    ).all() as unknown as ChoicePickRow[];
+    return rows;
+  }
+
+  // The ids of the agent runs, oldest first.
+  listAgentRuns(): { id: string }[] {
+    return this.prepare("SELECT id FROM runs WHERE kind = 'agent' ORDER BY started_at").all() as { id: string }[];
+  }
+
+  // Whether a run's choices have already been counted.
+  hasScannedChoices(runId: string): boolean {
+    return this.prepare("SELECT 1 FROM choice_scans WHERE run_id = ?").get(runId) !== undefined;
+  }
+
+  // The events of a run that the choice scan needs: the observations, the answers and the act results, in order.
+  readRunChoiceEvents(runId: string): ChoiceScanEvent[] {
+    const rows = this.prepare(
+      "SELECT type, body FROM events WHERE run_id = ? AND type IN ('observation', 'answer', 'act_result') ORDER BY n",
+    ).all(runId) as { type: string; body: Uint8Array }[];
+    const events: ChoiceScanEvent[] = [];
+    for (const row of rows) {
+      const event = parseStoredEvent(decompressText(row.body));
+      if (event !== null) {
+        events.push(event);
+      }
+    }
+    return events;
+  }
+
+  // Replaces the choice picks of the runs that are not counted yet. The rows of one run are written in a transaction,
+  // so a run is never half counted.
+  //
+  // The picks of a run are added up per choice, because the same choice can come up more than once in a run (the
+  // Lucky Charm screen is on every floor). The row of a run is replaced, so writing a run's picks twice counts it
+  // once.
+  writeChoicePicks(runIds: readonly string[], picks: readonly ChoicePick[]): void {
+    if (runIds.length === 0) {
+      return;
+    }
+    const totals = new Map<string, { runId: string; kind: string; name: string; id: string; offered: number; taken: number }>();
+    for (const pick of picks) {
+      const key = `${pick.runId} ${pick.kind} ${pick.name}`;
+      const total = totals.get(key);
+      if (total === undefined) {
+        totals.set(key, {
+          runId: pick.runId,
+          kind: pick.kind,
+          name: pick.name,
+          id: pick.id,
+          offered: pick.offered ? 1 : 0,
+          taken: pick.taken ? 1 : 0,
+        });
+        continue;
+      }
+      if (pick.offered) {
+        total.offered += 1;
+      }
+      if (pick.taken) {
+        total.taken += 1;
+      }
+      // A later pick may know the id of a choice an earlier one did not.
+      if (total.id === "" && pick.id !== "") {
+        total.id = pick.id;
+      }
+    }
+    this.transaction(() => {
+      const insert = this.prepare(
+        "INSERT OR REPLACE INTO choice_picks (run_id, kind, name, id, offered, taken) VALUES (?, ?, ?, ?, ?, ?)",
+      );
+      for (const total of totals.values()) {
+        insert.run(total.runId, total.kind, total.name, total.id, total.offered, total.taken);
+      }
+      const scan = this.prepare("INSERT OR IGNORE INTO choice_scans (run_id) VALUES (?)");
+      for (const runId of runIds) {
+        scan.run(runId);
+      }
+    });
+  }
+
 
   private readBodies(sql: string, runId: string): string[] {
     const rows = this.prepare(sql).all(runId) as { body: Uint8Array }[];
