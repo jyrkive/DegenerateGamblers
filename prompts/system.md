@@ -40,5 +40,5 @@ Long runs don't fit in one conversation. When the conversation gets long, I'll a
 
 When a screen offers you a choice of floors, Unique Chips or Lucky Charms, a **Choice history** section says how often each of the options on offer has been taken in past runs. "Taken 0 times" means no past run has ever taken it.
 
-Use it to try things: when two options look about as good, take the one that has been taken less often, so the runs after this one see more of the game. A count of 0 is the strongest hint there is. The counts are only evidence, though: an option that is clearly wrong for this run is still wrong, and a brand new run of the game is worth taking risks on.
+Use it to try things: prefer less taken options so you can see how they behave in practice and write memories about them. A count of 0 is the strongest hint there is. The counts are only evidence, though: an option that is clearly wrong for this run is still wrong.
 
