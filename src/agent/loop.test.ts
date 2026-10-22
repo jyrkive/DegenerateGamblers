@@ -1558,8 +1558,9 @@ describe("runAgentRun: choice history", () => {
     });
     const message = String(messagesAt(out.model, 0).at(-1)?.content);
     expect(message).toContain("## Choice history (Lucky Charm)");
-    expect(message).toContain("- Dream Catcher: offered 6 times, taken 5 times");
-    expect(message).toContain("- Shooting Star: offered 2 times, never taken");
+    // The run's own screen is one of the offers, so Dream Catcher is offered 7 times now.
+    expect(message).toContain("- Dream Catcher: offered 7 times, taken 5 times");
+    expect(message).toContain("- Shooting Star: offered 3 times, never taken");
     expect(message).toContain("Experiment: prefer an option that has been taken rarely, or never.");
   });
 
@@ -1583,6 +1584,18 @@ describe("runAgentRun: choice history", () => {
     });
     expect(history.stats.get("charm")?.get("Dream Catcher")).toMatchObject({ offered: 2, taken: 2 });
     expect(history.stats.get("charm")?.get("Shooting Star")).toMatchObject({ offered: 2, taken: 0 });
+  });
+
+  it("counts a refused choice as offered but not taken, as the scan of a past run does", async () => {
+    const history: ChoiceHistory = { runs: 4, stats: new Map() };
+    await run({
+      waits: [charmScreen(1)],
+      acts: [bridgeError("action_rejected", "no")],
+      replies: [reply('{"actionId":"charm:0"}')],
+      choices: history,
+    });
+    expect(history.stats.get("charm")?.get("Dream Catcher")).toMatchObject({ offered: 1, taken: 0 });
+    expect(history.stats.get("charm")?.get("Shooting Star")).toMatchObject({ offered: 1, taken: 0 });
   });
 
   it("hands the run's picks to the sink, so the runs to come count this one", async () => {

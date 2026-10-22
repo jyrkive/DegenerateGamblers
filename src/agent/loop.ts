@@ -393,6 +393,8 @@ class AgentRun {
 
   // One decision: ask the model for its answer, then act on the chosen id. Returns the observation to continue from.
   private async decide(observation: Observation, decision: Decision): Promise<Step<Observation>> {
+    // The choices of the screen are on offer from here on, whether or not the model's answer is accepted.
+    this.countOffered(decision);
     const asked = await this.answer(observation, decision, "move");
     if (!asked.ok) {
       return asked;
@@ -403,7 +405,7 @@ class AgentRun {
     const actOutcome = await this.act(actionId);
     switch (actOutcome.kind) {
       case "ok":
-        this.countChoice(decision, actionId);
+        this.countTaken(actionId);
         return this.acceptedMove(reply, actionId, label, actOutcome, memory);
       case "refused":
         return this.refusedMove(reply, actionId, actOutcome, memory);
@@ -422,10 +424,9 @@ class AgentRun {
     }
   }
 
-  // Counts the choices of the screen the run just answered, so the agent sees its own picks in the counts it is shown
-  // later in the run. The choices of the screen are all counted as offered, and the one that was taken as taken. A
-  // refused action changed nothing, so it is not counted at all.
-  private countChoice(decision: Decision, actionId: string): void {
+  // Counts the choices of the screen the run is answering, so the agent sees its own picks in the counts it is shown
+  // later in the run. The choices of the screen are all counted as offered, whether or not the model answers.
+  private countOffered(decision: Decision): void {
     const history = this.deps.choices;
     if (history === null) {
       return;
@@ -441,11 +442,25 @@ class AgentRun {
         name: choice.name,
         id: choice.id,
         offered: true,
-        taken: choice.actionId === actionId,
+        taken: false,
         actionId: choice.actionId,
       };
       countPick(history, pick);
       this.picks.push(pick);
+    }
+  }
+
+  // Counts the choice the run just took. A refused action took nothing, so it is not counted.
+  private countTaken(actionId: string): void {
+    const history = this.deps.choices;
+    if (history === null) {
+      return;
+    }
+    for (const pick of this.picks) {
+      if (pick.actionId === actionId && !pick.taken) {
+        pick.taken = true;
+        countPick(history, { ...pick, offered: false });
+      }
     }
   }
 
