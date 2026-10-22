@@ -1,10 +1,17 @@
-import { CHOICE_NAMES, type ChoiceKind, type TrackedChoice } from "./choices.js";
+import { CHOICE_NAMES, type TrackedChoice } from "./choices.js";
 import type { ChoiceHistory, ChoiceStats } from "./history.js";
 
 // The section of the move message that tells the agent how often each offered choice has been taken before.
 //
 // The agent is told the counts and asked to experiment: a choice nobody has taken is worth trying, and a choice taken
 // every time is worth trying less. The counts are of past runs, so they are evidence, not a rule.
+
+// How each kind of choice is named in the sentence that introduces the counts.
+const CHOICE_PHRASES: Record<TrackedChoice["kind"], string> = {
+  floor: "floors",
+  chip: "Unique Chips",
+  charm: "Lucky Charms",
+};
 
 export interface ChoicePromptOptions {
   // The choices on offer now, as the resolver read them.
@@ -29,9 +36,7 @@ export function choiceHistorySection(options: ChoicePromptOptions): string | nul
     lines.push("No past runs to learn from yet. This is the first one.");
     return lines.join("\n");
   }
-  lines.push(
-    `Past runs took these ${CHOICE_NAMES[kind].toLowerCase()}s this often. "Taken" counts the times a run picked it:`,
-  );
+  lines.push(`Past runs took these ${CHOICE_PHRASES[kind]} this often. "Taken" counts the times a run picked it:`);
   for (const choice of choices) {
     lines.push(`- ${choice.name}: ${describe(statsOf(history, choice))}`);
   }
@@ -64,9 +69,4 @@ export function statsOf(history: ChoiceHistory, choice: TrackedChoice): ChoiceSt
     return null;
   }
   return byName.get(choice.name) ?? null;
-}
-
-// The kinds of choice the history covers, for the summary the agent reads.
-export function kindsOf(history: ChoiceHistory): ChoiceKind[] {
-  return [...history.stats.keys()];
 }
