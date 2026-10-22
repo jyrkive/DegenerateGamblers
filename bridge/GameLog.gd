@@ -304,6 +304,12 @@ func _track_values(controller: Node, entries: Array[Dictionary]) -> void:
 		var now: Dictionary = current[id]
 		if not _values.has(id):
 			continue
+		# A card the agent cannot see has no value to report. The name is empty exactly for those: a face-down or
+		# shrouded card, the foe's hand, and the draw pile under the moon effect. A card that has just been drawn
+		# is face down for the length of its flip animation, and its play effect changes its value in that time, so
+		# this is the ordinary case rather than a rare one.
+		if str(now["name"]) == "":
+			continue
 		var before: int = int(_values[id]["value"])
 		var after: int = int(now["value"])
 		if before == after:
@@ -364,9 +370,10 @@ func _collect_values(side: Node, is_player: bool, out: Dictionary) -> void:
 
 
 # One value change, as an entry. The cause is named when the bridge knows it: the game records no cause, so the
-# bridge uses the effect that most recently ran. A cause the agent cannot see is named as a hidden card.
+# bridge uses the effect that most recently ran. A cause the agent cannot see is named as a hidden card. The card
+# whose value changed is always one the agent can see: the ones it cannot are not logged at all.
 func _value_entry(before: int, after: int, card: Dictionary) -> Dictionary:
-	var target := _visible_name(card["name"])
+	var target := str(card["name"])
 	var who := YOU if bool(card["is_player"]) else FOE
 	# The game moves a flexible card to its low value to avoid a bust, and back to its high value when the score
 	# allows it (ScoreCard.check_for_bust_and_change_flexible_values, ScoreCard.gd:342-391). Neither has a card
