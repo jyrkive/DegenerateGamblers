@@ -407,7 +407,7 @@ User decisions (2026-10-16): the model is Xiaomi MiMo V2.6 Flash (`xiaomi/mimo-v
   | `profile` | `"agent"` | launcher profile (`DnDG_harness_<profile>`) |
   | `freshProfile` | `false` | delete the profile before each run (via the launcher's guarded delete) |
   | `unlockAll` | `false` | set `unlock_all` in the profile's player settings before the game starts, which unlocks every deck, High Stakes and all five difficulty chips. It only ever touches `%APPDATA%\DnDG_harness_*` (§5.9) |
-  | `startingDeck` | `{ "mode": "model", "priority": [], "difficulty": 0 }` | how the starting deck is chosen (§5.9). `mode: "model"` leaves the deck selection to the model; `mode: "harness"` makes the loop choose, and then `priority` must not be empty |
+  | `startingDeck` | `{ "mode": "weighted", "priority": [], "difficulty": 0 }` | how the starting deck is chosen (§5.9). `mode: "model"` leaves the deck selection to the model; `mode: "harness"` makes the loop choose by `priority`, which must not be empty; `mode: "weighted"` draws a deck at random, favouring the decks taken least before |
   | `timeScale`, `animationSpeed` | `1`, `null` | passed to `configure`; null leaves the game setting alone |
   | `windowed` | `true` | |
 
@@ -751,6 +751,8 @@ With `startingDeck.mode = "harness"` (agent config), the model is never asked ab
 1. Click the first deck of `startingDeck.priority` that the screen offers as `deck:<id>`. If none is offered, take `random_deck`, else the first `deck:` action. Only unlocked decks are ever offered.
 2. After the next settle (the deck has splayed): `difficulty:<n>` for `startingDeck.difficulty` if that chip is offered, else the lowest offered chip (a `null` difficulty means that too), else `confirm_deck` (a profile with no difficulty chips yet shows a confirm button instead). `back` is never used. More than 6 automatic actions in a row fail the run (`agent_error`).
 3. The model's first message after this carries a `## Setup` line naming the chosen deck and difficulty. A viewer event `setup` `{seq, actionId, label, reason}` is stored with the other events and shows as a small row in the feed. These actions are not counted in `maxDecisions`.
+
+**Mode `weighted`** (user request 2026-10-22, now the default in `config/agent.json`): the same two steps and the same `setup` event, but step 1 draws the deck at random from the `deck:<id>` actions the screen offers, each weighted `1 / (1 + n)` where `n` is how often the harness took that deck before (`chooseWeightedDeck`, `src/agent/setup.ts`). `priority` is ignored and may be empty. The counts come from `LogStore.readDeckCounts()`: the `setup` events of `agent` runs in the log database whose `actionId` is `deck:<id>`, read each time a deck is chosen, so a `--runs n` session sees its own earlier picks. Decks the model chose itself (mode `model`) left no `setup` event, so `readDeckCounts()` adds a hardcoded table of them (`MANUAL_DECK_PICKS`, counted on 2026-10-22 from the accepted `deck:<id>` answers: `hearts` 23, `hearts_signature` 9); the model no longer picks, so it never changes. `random_deck` is never taken. The game's own per-deck counter is not used (it lives in the encrypted profile and a profile wipe resets it).
 
 `mode = "model"` is the old behaviour. A profile with a saved run offers `continue` on the title and never reaches deck selection, so nothing happens there.
 

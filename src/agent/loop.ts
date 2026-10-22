@@ -34,7 +34,7 @@ import {
   summaryMessage,
   summaryRequestText,
 } from "./prompt.js";
-import { chooseDeck, chooseDifficulty } from "./setup.js";
+import { chooseDeck, chooseDifficulty, chooseWeightedDeck, type SetupChoice } from "./setup.js";
 import { parseSummaryReply } from "./summary.js";
 
 // Waits after a timed-out act or wait before the run gives up on the bridge.
@@ -164,6 +164,11 @@ export interface AgentLoopDeps {
   onChoicePicks?: (picks: ChoicePick[]) => void;
   // The id of the run, recorded with its choice picks.
   runId?: string | null;
+  // How many times each deck (by id) was taken in past runs, for startingDeck mode weighted. Read when the deck is
+  // chosen. Optional: without it every deck counts as never taken.
+  deckCounts?: () => ReadonlyMap<string, number>;
+  // A random number in [0, 1), for startingDeck mode weighted. Defaults to Math.random.
+  random?: () => number;
 }
 
 export function runAgentRun(deps: AgentLoopDeps): Promise<RunSummary> {
@@ -358,7 +363,7 @@ class AgentRun {
       if (decision.actions.length === 0) {
         return this.dumpAndStop("the settled decision offers no actions", observation);
       }
-      if (observation.phase === "deck_selection" && this.deps.config.startingDeck.mode === "harness") {
+      if (observation.phase === "deck_selection" && this.deps.config.startingDeck.mode !== "model") {
         const setup = await this.chooseSetup(observation, decision);
         if (!setup.ok) {
           return setup.stop;
@@ -464,14 +469,24 @@ class AgentRun {
     }
   }
 
-  // One starting-screen action with startingDeck mode harness (architecture.md section 4). The model is not asked and the
+  // The deck to take: by priority in mode harness, or at random weighted towards the least taken decks in mode weighted.
+  private chooseStartingDeck(actions: Decision["actions"]): SetupChoice | null {
+    const { startingDeck } = this.deps.config;
+    if (startingDeck.mode === "weighted") {
+      const counts = this.deps.deckCounts?.() ?? new Map<string, number>();
+      return chooseWeightedDeck(actions, counts, this.deps.random ?? Math.random);
+    }
+    return chooseDeck(actions, startingDeck.priority);
+  }
+
+  // One starting-screen action with startingDeck mode harness or weighted (architecture.md section 4). The model is not asked and the
   // history does not change: the action is taken, shown to the viewer as a setup event, and the observation it returns
   // is the next one to continue from. The deck comes first, then the difficulty (or confirm_deck) on the next screen.
   private async chooseSetup(observation: Observation, decision: Decision): Promise<Step<Observation>> {
     const { startingDeck } = this.deps.config;
     const choice =
       this.setupStage === "deck"
-        ? chooseDeck(decision.actions, startingDeck.priority)
+        ? this.chooseStartingDeck(decision.actions)
         : chooseDifficulty(decision.actions, startingDeck.difficulty);
     if (choice === null) {
       const wanted = this.setupStage === "deck" ? "deck" : "difficulty or confirm_deck";

@@ -52,6 +52,9 @@ interface Script {
   onChoicePicks?: (picks: ChoicePick[]) => void;
   // The id of the run, recorded with its choice picks.
   runId?: string;
+  // The past deck counts and the random source for startingDeck mode weighted.
+  deckCounts?: () => ReadonlyMap<string, number>;
+  random?: () => number;
 }
 
 interface Outcome {
@@ -83,6 +86,8 @@ async function run(script: Script, model?: ChatModel): Promise<Outcome> {
     choices: script.choices ?? null,
     runId: script.runId ?? "r1",
     ...(script.onChoicePicks === undefined ? {} : { onChoicePicks: script.onChoicePicks }),
+    ...(script.deckCounts === undefined ? {} : { deckCounts: script.deckCounts }),
+    ...(script.random === undefined ? {} : { random: script.random }),
     signal: script.signal ?? new AbortController().signal,
     log: (line: string) => {
       logs.push(line);
@@ -1353,6 +1358,24 @@ describe("runAgentRun: starting deck", () => {
       { type: "setup", seq: 1, actionId: "deck:glitched", label: "label deck:glitched", reason: "first offered priority deck" },
       { type: "setup", seq: 2, actionId: "difficulty:0", label: "label difficulty:0", reason: "configured difficulty" },
     ]);
+  });
+
+  it("in mode weighted draws the deck from the past counts and never asks the model", async () => {
+    const out = await run({
+      waits: [deckScreen(1, ["deck:hearts", "deck:glitched", "back"])],
+      acts: [actOk(deckScreen(2, ["difficulty:0"])), actOk(makeObservation(3, ["a"])), actOk(terminal(4, "run_won"))],
+      replies: [reply(ANSWER_A)],
+      config: { startingDeck: { mode: "weighted", priority: [], difficulty: 0 } },
+      deckCounts: () => new Map([["hearts", 9]]),
+      random: () => 0.5,
+    });
+    expect(out.summary.outcome).toBe("won");
+    expect(out.bridge.acts).toEqual(["deck:glitched", "difficulty:0", "a"]);
+    expect(out.model.requests).toHaveLength(1);
+    expect(eventsOf(out, "setup")[0]).toMatchObject({
+      actionId: "deck:glitched",
+      reason: "weighted random deck (taken 0 times before, 2 decks offered)",
+    });
   });
 
   it("puts the setup section before the observation of the first model message only", async () => {

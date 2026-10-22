@@ -36,7 +36,7 @@
   "freshProfile": false,
   "unlockAll": false,
   "startingDeck": {
-    "mode": "model",
+    "mode": "weighted",
     "difficulty": 0,
     "priority": []
   },

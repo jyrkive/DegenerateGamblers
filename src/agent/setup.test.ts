@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { chooseDeck, chooseDifficulty, difficultyLevelOf, type LegalAction } from "./setup.js";
+import { chooseDeck, chooseDifficulty, chooseWeightedDeck, difficultyLevelOf, type LegalAction } from "./setup.js";
 
 function actions(...ids: string[]): LegalAction[] {
   return ids.map((id) => ({ id, label: `label ${id}` }));
@@ -33,6 +33,29 @@ describe("chooseDeck", () => {
   it("never takes back, and returns null when no deck is offered", () => {
     expect(chooseDeck(actions("back"), ["back", "glitched"])).toBeNull();
     expect(chooseDeck([], ["glitched"])).toBeNull();
+  });
+});
+
+describe("chooseWeightedDeck", () => {
+  const offered = actions("deck:hearts", "deck:clubs", "random_deck", "back");
+
+  it("weights each deck 1 / (1 + times taken), walking the offered decks in order", () => {
+    const counts = new Map([["hearts", 3]]);
+    // weights: hearts 0.25, clubs 1; total 1.25. 0.19 * 1.25 = 0.2375 falls in hearts; 0.21 * 1.25 = 0.2625 in clubs.
+    expect(chooseWeightedDeck(offered, counts, () => 0.19)?.action.id).toBe("deck:hearts");
+    expect(chooseWeightedDeck(offered, counts, () => 0.21)?.action.id).toBe("deck:clubs");
+    expect(chooseWeightedDeck(offered, counts, () => 0.999999)?.action.id).toBe("deck:clubs");
+  });
+
+  it("treats a deck with no count as never taken, and ignores non-deck actions", () => {
+    const choice = chooseWeightedDeck(offered, new Map(), () => 0.5);
+    expect(choice?.action.id).toBe("deck:clubs");
+    expect(choice?.reason).toBe("weighted random deck (taken 0 times before, 2 decks offered)");
+  });
+
+  it("returns null when no deck is offered", () => {
+    expect(chooseWeightedDeck(actions("random_deck", "back"), new Map(), () => 0)).toBeNull();
+    expect(chooseWeightedDeck([], new Map(), () => 0)).toBeNull();
   });
 });
 

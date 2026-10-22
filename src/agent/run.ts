@@ -293,6 +293,7 @@ async function runOnce(
         memory: memory === null ? null : { store: memory, runId: artifacts.id },
         choices,
         runId: artifacts.id,
+        deckCounts: () => logs.readDeckCounts(),
         onChoicePicks: (picks) => {
           logs.writeChoicePicks([artifacts.id], picks);
         },

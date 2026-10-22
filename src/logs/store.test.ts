@@ -79,6 +79,27 @@ describe("LogStore runs", () => {
     store.close();
   });
 
+  it("counts the decks taken by setup events of agent runs only, on top of the manual picks", () => {
+    const store = openStore();
+    store.createRun({ id: "agent-1", kind: "agent", startedAt: START, model: "m", framesDir: null });
+    store.createRun({ id: "agent-2", kind: "agent", startedAt: START, model: "m", framesDir: null });
+    store.createRun({ id: "smoke-1", kind: "smoke", startedAt: START, model: null, framesDir: null });
+    const setup = (actionId: string): ViewerEvent => ({ type: "setup", seq: 1, actionId, label: actionId, reason: "r", t: 1 });
+    store.appendEvent("agent-1", setup("deck:hearts"));
+    store.appendEvent("agent-1", setup("difficulty:0"));
+    store.appendEvent("agent-2", setup("deck:hearts"));
+    store.appendEvent("agent-2", setup("deck:clubs"));
+    store.appendEvent("smoke-1", setup("deck:clubs"));
+    expect(store.readDeckCounts()).toEqual(
+      new Map([
+        ["hearts", 25],
+        ["hearts_signature", 9],
+        ["clubs", 1],
+      ]),
+    );
+    store.close();
+  });
+
   it("keeps turn, event and record lines in append order, exactly as written", () => {
     const store = openStore();
     store.createRun({ id: "agent-1", kind: "agent", startedAt: START, model: "m", framesDir: null });

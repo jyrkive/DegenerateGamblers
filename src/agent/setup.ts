@@ -31,6 +31,40 @@ export function chooseDeck(actions: readonly LegalAction[], priority: readonly s
   return null;
 }
 
+// The deck the harness takes in mode "weighted": drawn at random from the offered decks, each weighted 1 / (1 + times it
+// was taken before), so the less used decks come up more often. counts is keyed by deck id; a deck missing from it was
+// never taken. random returns a number in [0, 1). Null when the screen offers no deck at all.
+export function chooseWeightedDeck(
+  actions: readonly LegalAction[],
+  counts: ReadonlyMap<string, number>,
+  random: () => number,
+): SetupChoice | null {
+  const decks = actions.flatMap((action): { action: LegalAction; taken: number; weight: number }[] => {
+    if (!action.id.startsWith("deck:")) {
+      return [];
+    }
+    const taken = counts.get(action.id.slice("deck:".length)) ?? 0;
+    return [{ action, taken, weight: 1 / (1 + taken) }];
+  });
+  if (decks.length === 0) {
+    return null;
+  }
+  const total = decks.reduce((sum, deck) => sum + deck.weight, 0);
+  let remaining = random() * total;
+  for (const deck of decks) {
+    remaining -= deck.weight;
+    if (remaining < 0) {
+      return { action: deck.action, reason: weightedReason(deck.taken, decks.length) };
+    }
+  }
+  const last = decks[decks.length - 1];
+  return last === undefined ? null : { action: last.action, reason: weightedReason(last.taken, decks.length) };
+}
+
+function weightedReason(taken: number, offered: number): string {
+  return `weighted random deck (taken ${String(taken)} times before, ${String(offered)} decks offered)`;
+}
+
 // The difficulty the harness takes, on the screen after the deck: the configured level if offered, else the lowest
 // level offered. With no chips, confirm_deck. Null when neither is offered.
 export function chooseDifficulty(actions: readonly LegalAction[], difficulty: number | null): SetupChoice | null {

@@ -195,6 +195,11 @@ describe("loadAgentConfig startingDeck and unlockAll", () => {
     }
   });
 
+  it("accepts mode weighted with an empty priority list", async () => {
+    const path = await configWith({ startingDeck: { mode: "weighted", priority: [], difficulty: 0 } });
+    expect((await loadAgentConfig(path)).startingDeck).toEqual({ mode: "weighted", priority: [], difficulty: 0 });
+  });
+
   it("rejects mode harness with an empty priority list", async () => {
     const path = await configWith({ startingDeck: { mode: "harness", priority: [], difficulty: 0 } });
     await expect(loadAgentConfig(path)).rejects.toThrow(/priority/);

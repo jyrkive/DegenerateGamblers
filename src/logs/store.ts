@@ -90,6 +90,23 @@ export type ChoiceScanEvent =
   | { type: "answer"; seq: number; actionId: string | null; invalid: string | null }
   | { type: "act_result"; seq: number; accepted: boolean };
 
+// How often the model picked each deck itself (startingDeck mode model), counted from the accepted `deck:<id>` answers
+// stored on 2026-10-22. Fixed: the model no longer picks the deck, so these never grow.
+const MANUAL_DECK_PICKS: readonly (readonly [string, number])[] = [
+  ["hearts", 23],
+  ["hearts_signature", 9],
+];
+
+// The action id of a stored `setup` event, or null when the text is not one.
+function setupActionId(text: string): string | null {
+  try {
+    const value = JSON.parse(text) as { actionId?: unknown } | null;
+    return typeof value?.actionId === "string" ? value.actionId : null;
+  } catch {
+    return null;
+  }
+}
+
 // A stored event of the scan's three kinds, or null when the row is not one of them.
 function parseStoredEvent(text: string): ChoiceScanEvent | null {
   let value: unknown;
@@ -392,6 +409,24 @@ export class LogStore {
   // The ids of the agent runs, oldest first.
   listAgentRuns(): { id: string }[] {
     return this.prepare("SELECT id FROM runs WHERE kind = 'agent' ORDER BY started_at").all() as { id: string }[];
+  }
+
+  // How many times each starting deck was taken in agent runs, by deck id. A deck counts once per `setup` event that took
+  // `deck:<id>` (startingDeck modes harness and weighted), plus MANUAL_DECK_PICKS: the decks the model chose itself in
+  // the runs before the harness chose them, which left no `setup` event.
+  readDeckCounts(): Map<string, number> {
+    const rows = this.prepare(
+      "SELECT e.body AS body FROM events e JOIN runs r ON r.id = e.run_id WHERE e.type = 'setup' AND r.kind = 'agent'",
+    ).all() as { body: Uint8Array }[];
+    const counts = new Map<string, number>(MANUAL_DECK_PICKS);
+    for (const row of rows) {
+      const actionId = setupActionId(decompressText(row.body));
+      if (actionId?.startsWith("deck:") === true) {
+        const deckId = actionId.slice("deck:".length);
+        counts.set(deckId, (counts.get(deckId) ?? 0) + 1);
+      }
+    }
+    return counts;
   }
 
   // Whether a run's choices have already been counted.
