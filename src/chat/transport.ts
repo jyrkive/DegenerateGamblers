@@ -100,6 +100,42 @@ export async function* ssePayloads(body: ReadableStream<Uint8Array> | null): Asy
   }
 }
 
+// Each non-empty line of a newline-delimited body, in order. A trailing "\r" is dropped and a whitespace-only line is
+// skipped. The bytes are decoded as they arrive, so a character split across chunks is decoded whole. When the body
+// ends, an unterminated last line still counts as a line.
+export async function* ndjsonLines(body: ReadableStream<Uint8Array> | null): AsyncGenerator<string> {
+  if (body === null) {
+    return;
+  }
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let rest = "";
+  try {
+    for (;;) {
+      const chunk = await reader.read();
+      rest += chunk.done ? decoder.decode() : decoder.decode(chunk.value, { stream: true });
+      const lines = rest.split("\n");
+      rest = lines.pop() ?? "";
+      if (chunk.done) {
+        // An unterminated last line ends here.
+        lines.push(rest);
+        rest = "";
+      }
+      for (const raw of lines) {
+        const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
+        if (line.trim() !== "") {
+          yield line;
+        }
+      }
+      if (chunk.done) {
+        return;
+      }
+    }
+  } finally {
+    await reader.cancel().catch(() => undefined);
+  }
+}
+
 // Retry-After is either a number of seconds or an HTTP date. Returns undefined when absent or unusable.
 export function parseRetryAfter(value: string | null, now: number = Date.now()): number | undefined {
   if (value === null || value.trim() === "") {

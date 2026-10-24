@@ -6,6 +6,7 @@ import { launchGame, type GameLaunch } from "../launcher/index.js";
 import { AGENT_RUNS_DIR, LOGS_DB_PATH } from "../logs/paths.js";
 import { LogStore } from "../logs/store.js";
 import { DeepSeekClient } from "../deepseek/client.js";
+import { OllamaClient } from "../ollama/client.js";
 import { OpenRouterClient } from "../openrouter/client.js";
 import { StubModel, type StubKind } from "../chat/stub.js";
 import type { ChatModel } from "../chat/types.js";
@@ -352,6 +353,8 @@ function backendLabel(backend: AgentConfig["backend"]): string {
       return "OpenRouter";
     case "deepseek":
       return "DeepSeek";
+    case "ollama":
+      return "Ollama";
   }
 }
 
@@ -369,6 +372,8 @@ function createModel(setup: AgentSetup, seed: number | undefined): ChatModel {
       return new OpenRouterClient(options);
     case "deepseek":
       return new DeepSeekClient(options);
+    case "ollama":
+      return new OllamaClient(options);
   }
 }
 

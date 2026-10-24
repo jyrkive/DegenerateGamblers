@@ -21,8 +21,13 @@ describe("loadAgentConfig", () => {
   // The user changes the model of the default config often, so this test only checks what does not change with it.
   it("loads the committed config/agent.json with a backend that matches its key and the agreed defaults", async () => {
     const config = await loadAgentConfig(join(REPO_ROOT, "config", "agent.json"));
-    expect(["openrouter", "deepseek"]).toContain(config.backend);
-    expect(config.apiKeyEnv).toBe(config.backend === "openrouter" ? "OPENROUTER_API_KEY" : "DEEPSEEK_API_KEY");
+    expect(["openrouter", "deepseek", "ollama"]).toContain(config.backend);
+    const keyEnvByBackend: Record<"openrouter" | "deepseek" | "ollama", string> = {
+      openrouter: "OPENROUTER_API_KEY",
+      deepseek: "DEEPSEEK_API_KEY",
+      ollama: "OLLAMA_API_KEY",
+    };
+    expect(config.apiKeyEnv).toBe(keyEnvByBackend[config.backend]);
     expect(config.model.length).toBeGreaterThan(0);
     expect(REASONING_EFFORTS).toContain(config.reasoningEffort);
     expect([true, false, "auto"]).toContain(config.structuredOutput);

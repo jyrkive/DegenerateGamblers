@@ -48,7 +48,7 @@ export type StartingDeckConfig = z.infer<typeof startingDeckSchema>;
 // Every field is required and unknown keys are an error. Defaults live in config/agent.json, not in code.
 export const agentConfigSchema = z
   .object({
-    backend: z.enum(["openrouter", "deepseek"]),
+    backend: z.enum(["openrouter", "deepseek", "ollama"]),
     model: z.string().min(1),
     reasoningEffort: z.enum(REASONING_EFFORTS),
     maxOutputTokens: z.number().int().positive(),

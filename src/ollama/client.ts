@@ -1,0 +1,431 @@
+import { z } from "zod";
+import {
+  abortedError,
+  backoffMs,
+  camelizeKeys,
+  defaultSleep,
+  deliver,
+  errorMessage,
+  isRetryableStatus,
+  ndjsonLines,
+  parseRetryAfter,
+  wireRecord,
+  type DeltaListener,
+} from "../chat/transport.js";
+import type { ChatModel, ChatRequest, ChatResult, ChatUsage } from "../chat/types.js";
+
+const OLLAMA_URL = "https://ollama.com/api/chat";
+const REDACTED = "[redacted]";
+
+export interface OllamaClientOptions {
+  apiKey: string;
+  requestTimeoutMs: number;
+  // Retries after the first attempt, for network errors, 408, 429, 5xx and mid-stream failures.
+  httpRetries: number;
+  fetchFn?: typeof fetch;
+  sleep?: (ms: number) => Promise<void>;
+}
+
+// A failure the client does not retry, or whose retries ran out. The message never contains the API key.
+export class OllamaError extends Error {
+  readonly status: number | null;
+
+  constructor(message: string, status: number | null) {
+    super(message);
+    this.name = "OllamaError";
+    this.status = status;
+  }
+}
+
+type AttemptOutcome =
+  | { kind: "done"; result: ChatResult }
+  | { kind: "retry"; reason: string; retryAfterMs: number | undefined; status: number | null };
+
+const errorSchema = z.union([z.string(), z.looseObject({ message: z.string().nullish() })]);
+
+// One reply, plain or streamed: the stream's lines are the same object with done false until the last one. Everything
+// is optional, so a line that is missing the field being read is not a shape failure.
+const envelopeSchema = z.looseObject({
+  model: z.string().nullish(),
+  message: z
+    .looseObject({
+      role: z.string().nullish(),
+      content: z.string().nullish(),
+      thinking: z.string().nullish(),
+    })
+    .nullish(),
+  done: z.boolean().nullish(),
+  doneReason: z.string().nullish(),
+  promptEvalCount: z.number().nullish(),
+  promptEvalCachedCount: z.number().nullish(),
+  evalCount: z.number().nullish(),
+  error: errorSchema.nullish(),
+});
+
+// The think values the Ollama API accepts. The harness's richer scale is folded onto it; a model that does not
+// advertise a level falls back to its own default, so "medium" and "minimal" never reach the wire.
+export function wireThinking(effort: string): false | "max" | "high" | "low" {
+  switch (effort) {
+    case "max":
+    case "xhigh":
+      return "max";
+    case "high":
+    case "medium":
+      return "high";
+    case "low":
+    case "minimal":
+      return "low";
+    case "none":
+      return false;
+    default:
+      throw new Error(`unknown reasoning effort "${effort}"`);
+  }
+}
+
+// Builds the native /api/chat body. stream is always sent, because Ollama's default is true and a plain request must
+// say false. Temperature sits inside options and is omitted when null; format carries the response JSON Schema when
+// one is requested. A message's reasoning text never reaches the wire, and providerRouting is not an Ollama field.
+export function buildChatBody(req: ChatRequest): Record<string, unknown> {
+  const messages = req.messages.map((message) =>
+    wireRecord([["role", message.role], ["content", message.content]]),
+  );
+  const options: [string, unknown][] = [["num_predict", req.maxOutputTokens]];
+  if (req.temperature !== null) {
+    options.push(["temperature", req.temperature]);
+  }
+  const pairs: [string, unknown][] = [
+    ["model", req.model],
+    ["messages", messages],
+    ["stream", req.stream],
+    ["think", wireThinking(req.reasoningEffort)],
+    ["options", wireRecord(options)],
+  ];
+  if (req.responseSchema !== null) {
+    pairs.push(["format", req.responseSchema.schema]);
+  }
+  return wireRecord<unknown>(pairs);
+}
+
+// Ollama Cloud's native /api/chat over Node's global fetch. Implements ChatModel.
+export class OllamaClient implements ChatModel {
+  readonly id = "ollama";
+  private readonly apiKey: string;
+  private readonly requestTimeoutMs: number;
+  private readonly httpRetries: number;
+  private readonly fetchFn: typeof fetch;
+  private readonly sleep: (ms: number) => Promise<void>;
+
+  constructor(options: OllamaClientOptions) {
+    if (options.apiKey === "") {
+      throw new Error("the Ollama API key is empty");
+    }
+    this.apiKey = options.apiKey;
+    this.requestTimeoutMs = options.requestTimeoutMs;
+    this.httpRetries = options.httpRetries;
+    this.fetchFn = options.fetchFn ?? globalThis.fetch;
+    this.sleep = options.sleep ?? defaultSleep;
+  }
+
+  async complete(req: ChatRequest, signal?: AbortSignal, onDelta?: DeltaListener): Promise<ChatResult> {
+    const started = performance.now();
+    const body = JSON.stringify(buildChatBody(req));
+    for (let retry = 0; ; retry += 1) {
+      const outcome = await this.attempt(body, req.stream, signal, retry + 1, onDelta);
+      if (outcome.kind === "done") {
+        return { ...outcome.result, latencyMs: performance.now() - started };
+      }
+      if (retry >= this.httpRetries) {
+        throw new OllamaError(`${outcome.reason}; gave up after ${String(retry)} retries`, outcome.status);
+      }
+      await this.sleep(outcome.retryAfterMs ?? backoffMs(retry));
+      if (signal?.aborted === true) {
+        throw abortedError("Ollama");
+      }
+    }
+  }
+
+  // One HTTP attempt. httpAttempt is 1-based and is passed to the deltas, so a listener can drop a failed attempt.
+  private async attempt(
+    body: string,
+    stream: boolean,
+    signal: AbortSignal | undefined,
+    httpAttempt: number,
+    onDelta: DeltaListener | undefined,
+  ): Promise<AttemptOutcome> {
+    const timeout = AbortSignal.timeout(this.requestTimeoutMs);
+    const combined = signal === undefined ? timeout : AbortSignal.any([signal, timeout]);
+    let response: Response;
+    try {
+      response = await this.fetchFn(OLLAMA_URL, {
+        method: "POST",
+        headers: this.headers(),
+        body,
+        signal: combined,
+      });
+    } catch (error: unknown) {
+      return this.networkFailure(error, signal);
+    }
+
+    if (response.ok && stream) {
+      return this.readStream(response, httpAttempt, signal, onDelta);
+    }
+    let text: string;
+    try {
+      text = await response.text();
+    } catch (error: unknown) {
+      return this.networkFailure(error, signal);
+    }
+
+    if (!response.ok) {
+      const detail = errorDetailOf(text) ?? response.statusText;
+      const message = `Ollama returned HTTP ${String(response.status)}: ${this.scrub(detail)}`;
+      if (isRetryableStatus(response.status)) {
+        return {
+          kind: "retry",
+          reason: message,
+          retryAfterMs: parseRetryAfter(response.headers.get("retry-after")),
+          status: response.status,
+        };
+      }
+      throw new OllamaError(message, response.status);
+    }
+    return this.parseSuccess(text);
+  }
+
+  // A failure to reach the API or to read its reply. An abort by the caller is final; anything else is retried.
+  private networkFailure(error: unknown, signal: AbortSignal | undefined): AttemptOutcome {
+    if (signal?.aborted === true) {
+      throw abortedError("Ollama");
+    }
+    const reason = `network error: ${this.scrub(errorMessage(error))}`;
+    return { kind: "retry", reason, retryAfterMs: undefined, status: null };
+  }
+
+  private parseSuccess(text: string): AttemptOutcome {
+    let json: unknown;
+    try {
+      json = JSON.parse(text);
+    } catch {
+      return {
+        kind: "retry",
+        reason: "Ollama returned a body that is not JSON",
+        retryAfterMs: undefined,
+        status: 200,
+      };
+    }
+    const parsed = envelopeSchema.safeParse(camelizeKeys(json));
+    if (!parsed.success) {
+      throw new OllamaError("Ollama returned an unexpected response shape", 200);
+    }
+    const envelope = parsed.data;
+    const errorValue = envelope.error;
+    if (errorValue !== undefined && errorValue !== null) {
+      // A 200 reply carrying an error has no status code to judge it by, so it is final.
+      throw new OllamaError(`Ollama error: ${this.scrub(errorTextOf(errorValue))}`, 200);
+    }
+    const message = envelope.message;
+    if (message === undefined || message === null) {
+      throw new OllamaError("Ollama response has no message", 200);
+    }
+    return {
+      kind: "done",
+      result: {
+        content: message.content ?? null,
+        reasoning: message.thinking ?? null,
+        finishReason: envelope.doneReason ?? null,
+        usage: mapUsage(envelope.promptEvalCount, envelope.evalCount, envelope.promptEvalCachedCount),
+        latencyMs: 0,
+        provider: null,
+        generationId: null,
+        raw: json,
+      },
+    };
+  }
+
+  // Reads a newline-delimited body to its done line. A line that fails is skipped, counted and named if the stream then
+  // ends without a result; an error line and an early end are retried, as the rules of §5.11 say.
+  private async readStream(
+    response: Response,
+    httpAttempt: number,
+    signal: AbortSignal | undefined,
+    onDelta: DeltaListener | undefined,
+  ): Promise<AttemptOutcome> {
+    const stream = new StreamReply();
+    const scrub = (text: string): string => this.scrub(text);
+    try {
+      for await (const line of ndjsonLines(response.body)) {
+        const failure = stream.accept(line, httpAttempt, onDelta, scrub);
+        if (failure !== null) {
+          return failure;
+        }
+        if (stream.done) {
+          break;
+        }
+      }
+    } catch (error: unknown) {
+      // The client's own errors are thrown as they are; a read that failed is a network failure.
+      if (error instanceof OllamaError) {
+        throw error;
+      }
+      return this.networkFailure(error, signal);
+    }
+    if (!stream.done) {
+      if (signal?.aborted === true) {
+        throw abortedError("Ollama");
+      }
+      return { kind: "retry", reason: stream.earlyEndReason(), retryAfterMs: undefined, status: null };
+    }
+    return { kind: "done", result: stream.result() };
+  }
+
+  private headers(): Record<string, string> {
+    return wireRecord([
+      ["Authorization", `Bearer ${this.apiKey}`],
+      ["Content-Type", "application/json"],
+    ]);
+  }
+
+  private scrub(text: string): string {
+    return text.split(this.apiKey).join(REDACTED);
+  }
+}
+
+// What a streamed reply has amounted to so far, across its lines. The client feeds the lines in order.
+class StreamReply {
+  model: string | null = null;
+  done = false;
+  doneReason: string | null = null;
+  content = "";
+  reasoning = "";
+  // The usage counts, which only the done line reports.
+  promptEvalCount: number | null = null;
+  promptEvalCachedCount: number | null = null;
+  evalCount: number | null = null;
+  // Lines that could not be read: how many, and the reason of the first. The reason is named if the stream then ends
+  // without a result.
+  private skipped = 0;
+  private firstSkip: string | null = null;
+
+  // Applies one line. Returns a retry outcome when the line carries an error, null otherwise.
+  accept(
+    line: string,
+    httpAttempt: number,
+    onDelta: DeltaListener | undefined,
+    scrub: (text: string) => string,
+  ): AttemptOutcome | null {
+    let json: unknown;
+    try {
+      json = JSON.parse(line);
+    } catch {
+      return this.skip("a payload that is not JSON");
+    }
+    const parsed = envelopeSchema.safeParse(camelizeKeys(json));
+    if (!parsed.success) {
+      return this.skip("a payload of an unexpected shape");
+    }
+    const chunk = parsed.data;
+    const errorValue = chunk.error;
+    if (errorValue !== undefined && errorValue !== null) {
+      return { kind: "retry", reason: `Ollama error: ${scrub(errorTextOf(errorValue))}`, retryAfterMs: undefined, status: null };
+    }
+
+    this.model = chunk.model ?? this.model;
+    if (chunk.done === true) {
+      this.done = true;
+      this.doneReason = chunk.doneReason ?? this.doneReason;
+      this.promptEvalCount = chunk.promptEvalCount ?? this.promptEvalCount;
+      this.promptEvalCachedCount = chunk.promptEvalCachedCount ?? this.promptEvalCachedCount;
+      this.evalCount = chunk.evalCount ?? this.evalCount;
+    }
+    const content = chunk.message?.content ?? "";
+    const reasoning = chunk.message?.thinking ?? "";
+    if (content !== "" || reasoning !== "") {
+      this.content += content;
+      this.reasoning += reasoning;
+      deliver(onDelta, { httpAttempt, reasoning, content });
+    }
+    return null;
+  }
+
+  earlyEndReason(): string {
+    if (this.skipped === 0) {
+      return "stream ended early";
+    }
+    const first = this.firstSkip ?? "an unreadable payload";
+    return `stream ended early after skipping ${String(this.skipped)} unreadable payload(s), the first being ${first}`;
+  }
+
+  // The reply as a plain response would have assembled it: the concatenated text (null when none arrived), the done
+  // reason and usage counts, and the raw object in the non-streaming shape.
+  result(): ChatResult {
+    const content = this.content === "" ? null : this.content;
+    const reasoning = this.reasoning === "" ? null : this.reasoning;
+    const message = wireRecord<unknown>([
+      ["role", "assistant"],
+      ["content", content],
+      ["thinking", reasoning],
+    ]);
+    return {
+      content,
+      reasoning,
+      finishReason: this.doneReason,
+      usage: mapUsage(this.promptEvalCount, this.evalCount, this.promptEvalCachedCount),
+      latencyMs: 0,
+      provider: null,
+      generationId: null,
+      raw: wireRecord<unknown>([
+        ["model", this.model],
+        ["message", message],
+        ["done", true],
+        ["done_reason", this.doneReason],
+        ["prompt_eval_count", this.promptEvalCount],
+        ["prompt_eval_cached_count", this.promptEvalCachedCount],
+        ["eval_count", this.evalCount],
+      ]),
+    };
+  }
+
+  private skip(reason: string): null {
+    this.skipped += 1;
+    this.firstSkip ??= reason;
+    return null;
+  }
+}
+
+function mapUsage(
+  promptEvalCount: number | null | undefined,
+  evalCount: number | null | undefined,
+  promptEvalCachedCount: number | null | undefined,
+): ChatUsage {
+  return {
+    promptTokens: promptEvalCount ?? 0,
+    completionTokens: evalCount ?? 0,
+    reasoningTokens: 0,
+    cachedTokens: promptEvalCachedCount ?? 0,
+    costUsd: null,
+  };
+}
+
+function errorTextOf(value: z.infer<typeof errorSchema>): string {
+  if (typeof value === "string") {
+    return value;
+  }
+  return value.message ?? "unknown error";
+}
+
+// The message of an error body, for the status line of a non-2xx reply. Undefined when the body has none.
+function errorDetailOf(body: string): string | undefined {
+  try {
+    const parsed = envelopeSchema.safeParse(camelizeKeys(JSON.parse(body)));
+    if (!parsed.success) {
+      return undefined;
+    }
+    const errorValue = parsed.data.error;
+    if (errorValue === undefined || errorValue === null) {
+      return undefined;
+    }
+    return typeof errorValue === "string" ? errorValue : errorValue.message ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
