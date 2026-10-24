@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
-import type { ChatMessage, ChatModel, ChatRequest } from "../chat/types.js";
+import type { ChatMessage, ChatModel, ChatRequest, ChatResult, ToolCall } from "../chat/types.js";
 import type { ActResult, Observation, RunState } from "../protocol/index.js";
 import type { AgentConfig } from "./config.js";
-import { buildMoveSchema } from "./prompt.js";
+import { buildMoveSchema, SUMMARY_TOOL_NOTE, SUMMARY_TOOL_RETRY_NOTE } from "./prompt.js";
+import { chooseActionTool } from "./tool.js";
 import {
   estimatePromptTokens,
   MAX_SETUP_ACTIONS_IN_A_ROW,
@@ -28,6 +29,7 @@ import {
   reply,
   terminal,
   testConfig,
+  toolReply,
 } from "./test-support.js";
 
 const ANSWER_A = '{"actionId":"a"}';
@@ -1650,6 +1652,350 @@ describe("runAgentRun: choice history", () => {
     // The run's own two screens are counted too: Dream Catcher was offered 6 times and taken 5 before, and the run
     // offered it twice more and took it once.
     expect(last).toContain("- Dream Catcher: offered 10 times, taken 7 times");
+  });
+});
+
+describe("runAgentRun: tool answers", () => {
+  function callOf(actionId: string, id = "call-1", name = "choose_action"): ToolCall {
+    return { id, name, arguments: JSON.stringify({ actionId }) };
+  }
+
+  it("acts on a valid choose_action call and answers it with a tool message", async () => {
+    const out = await run({
+      config: { answerFormat: "tool" },
+      waits: [makeObservation(1, ["a", "b"])],
+      replies: [toolReply("a"), toolReply("b")],
+      acts: [
+        actOk(makeObservation(2, ["a", "b"]), [{ kind: "dialogue", text: "one" }]),
+        actOk(terminal(3, "run_won")),
+      ],
+    });
+    expect(out.summary.outcome).toBe("won");
+    expect(out.bridge.acts).toEqual(["a", "b"]);
+    expect(out.recorder.turns.map((turn) => turn.structuredOutput)).toEqual([false, false]);
+
+    const first = requestAt(out.model, 0);
+    expect(first.tools).toEqual([chooseActionTool(false)]);
+    expect(first.responseSchema).toBeNull();
+    expect(String(first.messages.at(-1)?.content).endsWith(
+      "Call choose_action exactly once with one of decision.actions[].id.",
+    )).toBe(true);
+
+    const second = messagesAt(out.model, 1);
+    expect(second.map((message) => message.role)).toEqual(["system", "user", "assistant", "tool", "user"]);
+    expect(at(second, 2)).toEqual({
+      role: "assistant",
+      content: "",
+      toolCalls: [{ id: "call-1", name: "choose_action", arguments: '{"actionId":"a"}' }],
+    });
+    expect(at(second, 3)).toEqual({
+      role: "tool",
+      content: "## Result\nAccepted: a (label a)\n- one",
+      toolName: "choose_action",
+      toolCallId: "call-1",
+    });
+    expect(at(second, 4).content).not.toContain("## Result");
+    expect(at(second, 4).content).toContain("## Observation");
+    expect(out.recorder.turns[0]?.toolCalls).toEqual([
+      { name: "choose_action", arguments: '{"actionId":"a"}' },
+    ]);
+  });
+
+  it("re-asks an answer whose actionId is not offered", async () => {
+    const out = await run({
+      config: { answerFormat: "tool" },
+      waits: [makeObservation(1, ["a", "b"])],
+      replies: [toolReply("zzz"), toolReply("b")],
+      acts: [actOk(terminal(2, "run_won"))],
+    });
+    expect(out.summary.outcome).toBe("won");
+    expect(out.summary.reAsks).toBe(1);
+    expect(out.bridge.acts).toEqual(["b"]);
+    expect(messagesAt(out.model, 1).slice(-3)).toEqual([
+      {
+        role: "assistant",
+        content: "",
+        toolCalls: [{ id: "call-1", name: "choose_action", arguments: '{"actionId":"zzz"}' }],
+      },
+      { role: "tool", content: 'Not executed: actionId "zzz" is not offered.', toolName: "choose_action", toolCallId: "call-1" },
+      {
+        role: "user",
+        content:
+          'Your answer was invalid: actionId "zzz" is not offered. Valid ids: a, b. Call choose_action exactly once with one of them.',
+      },
+    ]);
+    expect(out.recorder.turns.map((turn) => [turn.attempt, turn.parseError, turn.chosenActionId])).toEqual([
+      [1, 'actionId "zzz" is not offered.', null],
+      [2, null, "b"],
+    ]);
+  });
+
+  it("re-asks a non-empty reply that made no call, without a tool result", async () => {
+    const out = await run({
+      config: { answerFormat: "tool" },
+      waits: [makeObservation(1, ["a"])],
+      replies: [reply("I choose a"), toolReply("a")],
+      acts: [actOk(terminal(2, "run_won"))],
+    });
+    expect(out.summary.outcome).toBe("won");
+    expect(out.summary.reAsks).toBe(1);
+    expect(messagesAt(out.model, 1).slice(-2)).toEqual([
+      { role: "assistant", content: "I choose a" },
+      {
+        role: "user",
+        content:
+          "Your answer was invalid: the answer contained no tool call. Valid ids: a. Call choose_action exactly once with one of them.",
+      },
+    ]);
+    expect(out.recorder.turns[0]?.parseError).toBe("the answer contained no tool call.");
+  });
+
+  it("resends the identical request for a reply with no call and empty content", async () => {
+    const out = await run({
+      config: { answerFormat: "tool" },
+      waits: [makeObservation(1, ["a"])],
+      replies: [reply(""), toolReply("a")],
+      acts: [actOk(terminal(2, "run_won"))],
+    });
+    expect(out.summary.outcome).toBe("won");
+    expect(out.summary.reAsks).toBe(1);
+    expect(messagesAt(out.model, 1)).toEqual(messagesAt(out.model, 0));
+    expect(out.recorder.turns[0]?.parseError).toBe("the answer was empty.");
+  });
+
+  it("re-asks two calls without acting, answering both", async () => {
+    const twoCalls: ChatResult = {
+      ...toolReply("a"),
+      toolCalls: [callOf("a", "call-1"), callOf("b", "call-2")],
+    };
+    const out = await run({
+      config: { answerFormat: "tool" },
+      waits: [makeObservation(1, ["a", "b"])],
+      replies: [twoCalls, toolReply("b")],
+      acts: [actOk(terminal(2, "run_won"))],
+    });
+    expect(out.summary.outcome).toBe("won");
+    expect(out.summary.reAsks).toBe(1);
+    expect(out.bridge.acts).toEqual(["b"]);
+    const second = messagesAt(out.model, 1);
+    expect(second.map((message) => message.role)).toEqual(["system", "user", "assistant", "tool", "tool", "user"]);
+    const error = "the answer contained 2 tool calls; call choose_action exactly once.";
+    expect(at(second, 3)).toMatchObject({ role: "tool", content: `Not executed: ${error}`, toolCallId: "call-1" });
+    expect(at(second, 4)).toMatchObject({ role: "tool", content: `Not executed: ${error}`, toolCallId: "call-2" });
+    expect(at(second, 5).content).toBe(
+      `Your answer was invalid: ${error} Valid ids: a, b. Call choose_action exactly once with one of them.`,
+    );
+  });
+
+  it("answers a refused act with its result in the tool message", async () => {
+    const out = await run({
+      config: { answerFormat: "tool" },
+      waits: [makeObservation(1, ["a", "b"]), makeObservation(2, ["a", "b"])],
+      replies: [toolReply("a"), toolReply("b")],
+      acts: [bridgeError("action_rejected", "refused", { errorText: "nope" }), actOk(terminal(3, "run_won"))],
+    });
+    expect(out.summary.rejections).toBe(1);
+    expect(at(messagesAt(out.model, 1), 3)).toEqual({
+      role: "tool",
+      content: "## Result\nRefused (action_rejected): nope\n- (no messages)",
+      toolName: "choose_action",
+      toolCallId: "call-1",
+    });
+    expect(out.recorder.turns[0]?.act).toEqual({ result: "action_rejected", error: "nope" });
+  });
+
+  it("answers a timed-out act with the timeout result in the tool message before the stall waits", async () => {
+    const out = await run({
+      config: { answerFormat: "tool" },
+      waits: [makeObservation(1, ["a"]), makeObservation(2, ["a"]), terminal(3, "run_won")],
+      replies: [toolReply("a"), toolReply("a")],
+      acts: [bridgeError("timeout", "slow"), actOk(terminal(3, "run_won"))],
+    });
+    expect(out.summary.outcome).toBe("won");
+    expect(out.bridge.waitTimeouts).toEqual([undefined, STALL_WAIT_MS]);
+    expect(at(messagesAt(out.model, 1), 3)).toEqual({
+      role: "tool",
+      content: "## Result\nThe action timed out; waiting for the game to settle.",
+      toolName: "choose_action",
+      toolCallId: "call-1",
+    });
+  });
+
+  it("offers the memory field and puts the ops' result in the tool message when memory is on", async () => {
+    const store = MemoryStore.open(":memory:", { maxTextChars: 2000 });
+    const out = await run({
+      config: { answerFormat: "tool" },
+      memory: { store, runId: "run-test" },
+      waits: [makeObservation(1, ["a"])],
+      replies: [
+        toolReply("a", {
+          memory: [{ op: "save", path: "note", title: "Note", text: "n", conditions: [] }],
+        }),
+        toolReply("a"),
+      ],
+      acts: [actOk(makeObservation(2, ["a"])), actOk(terminal(3, "run_won"))],
+    });
+    expect(out.summary.outcome).toBe("won");
+    expect(requestAt(out.model, 0).tools).toEqual([chooseActionTool(true)]);
+    expect(at(messagesAt(out.model, 1), 3).content).toBe(
+      "## Result\nAccepted: a (label a)\n- (no messages)\n\n## Memory\n- saved note",
+    );
+    expect(store.get("note")?.text).toBe("n");
+  });
+
+  it("carries the tool and the summary note in tool-mode summary requests, and repeats the act in the reset", async () => {
+    const out = await run({
+      config: { answerFormat: "tool", summarizeAtTokens: 100, summaryMaxOutputTokens: 777 },
+      waits: [makeObservation(1, ["a", "b"])],
+      replies: [toolReply("a", { promptTokens: 150 }), reply("A SUMMARY", 0, 9000), toolReply("b")],
+      acts: [
+        actOk(makeObservation(2, ["a", "b"]), [{ kind: "dialogue", text: "one" }]),
+        actOk(terminal(3, "run_won")),
+      ],
+    });
+    expect(out.summary.outcome).toBe("won");
+    expect(out.recorder.turns.map((turn) => turn.kind)).toEqual(["move", "summary", "move"]);
+    const summary = requestAt(out.model, 1);
+    expect(summary.tools).toEqual([chooseActionTool(false)]);
+    expect(summary.responseSchema).toBeNull();
+    expect(summary.maxOutputTokens).toBe(777);
+    expect(summary.messages.at(-1)).toEqual({
+      role: "user",
+      content: `${SUMMARY_PROMPT}\n\n${SUMMARY_TOOL_NOTE}`,
+    });
+    const reset = String(messagesAt(out.model, 2).at(-1)?.content);
+    expect(reset).toContain("## Summary of the run so far\n\nA SUMMARY\n\n## Result\nAccepted: a (label a)\n- one\n\n## Observation\n");
+  });
+
+  it("treats a summary that calls the tool as invalid, answers the call, and retries without repeating the instruction", async () => {
+    const out = await run({
+      config: { answerFormat: "tool", summarizeAtTokens: 100, summaryMaxOutputTokens: 777 },
+      waits: [makeObservation(1, ["a", "b"])],
+      replies: [
+        toolReply("a", { promptTokens: 150 }),
+        toolReply("a"),
+        reply("A SUMMARY", 0, 9000),
+        toolReply("b"),
+      ],
+      acts: [
+        actOk(makeObservation(2, ["a", "b"]), [{ kind: "dialogue", text: "one" }]),
+        actOk(terminal(3, "run_won")),
+      ],
+    });
+    expect(out.summary.outcome).toBe("won");
+    expect(out.recorder.turns.map((turn) => [turn.kind, turn.parseError])).toEqual([
+      ["move", null],
+      ["summary", "the summary called choose_action."],
+      ["summary", null],
+      ["move", null],
+    ]);
+    expect(out.recorder.turns[1]?.toolCalls).toEqual([{ name: "choose_action", arguments: '{"actionId":"a"}' }]);
+
+    const retry = messagesAt(out.model, 2);
+    expect(retry.map((message) => message.role)).toEqual([
+      "system",
+      "user",
+      "assistant",
+      "tool",
+      "user",
+      "assistant",
+      "tool",
+      "user",
+    ]);
+    expect(at(retry, 5)).toMatchObject({
+      role: "assistant",
+      toolCalls: [{ id: "call-1", name: "choose_action", arguments: '{"actionId":"a"}' }],
+    });
+    expect(at(retry, 6)).toEqual({
+      role: "tool",
+      content: "choose_action is not available in a summary. Write the summary as plain text.",
+      toolName: "choose_action",
+      toolCallId: "call-1",
+    });
+    expect(at(retry, 7)).toEqual({ role: "user", content: SUMMARY_TOOL_RETRY_NOTE });
+    // The instruction is in the history once; the retry note does not repeat it.
+    expect(retry.filter((message) => message.content.includes(SUMMARY_PROMPT))).toHaveLength(1);
+    expect(out.recorder.turns[2]?.appended).toEqual([{ role: "user", content: SUMMARY_TOOL_RETRY_NOTE }]);
+  });
+
+  it("stops with agent_error when a summary keeps calling the tool", async () => {
+    const out = await run({
+      config: { answerFormat: "tool", summarizeAtTokens: 100, maxInvalidRetries: 0 },
+      waits: [makeObservation(1, ["a"])],
+      replies: [toolReply("a", { promptTokens: 150 }), toolReply("a")],
+      acts: [actOk(makeObservation(2, ["a"]))],
+    });
+    expect(out.summary.outcome).toBe("agent_error");
+    expect(out.summary.message).toBe("no summary after 1 requests: the summary called choose_action.");
+    expect(out.summary.summaries).toBe(0);
+  });
+
+  it("asks the final turn with the tool, records the choice, and never acts on it", async () => {
+    const out = await run({
+      config: { answerFormat: "tool" },
+      waits: [makeObservation(1, ["a"])],
+      replies: [toolReply("a"), toolReply("rejoice")],
+      acts: [actOk(terminal(2, "run_won"), [{ kind: "dialogue", text: "one" }])],
+      finalTurn: "The run is over: you {outcome}. Look back.",
+    });
+    expect(out.summary.outcome).toBe("won");
+    expect(out.summary.decisions).toBe(1);
+    expect(out.bridge.acts).toEqual(["a"]);
+    expect(requestAt(out.model, 1).tools).toEqual([chooseActionTool(false)]);
+    expect(out.recorder.turns.map((turn) => turn.kind)).toEqual(["move", "final"]);
+    expect(out.recorder.turns[1]).toMatchObject({
+      content: null,
+      chosenActionId: "rejoice",
+      parseError: null,
+      act: { result: "not_attempted" },
+      toolCalls: [{ name: "choose_action", arguments: '{"actionId":"rejoice"}' }],
+    });
+  });
+
+  it("answers the final turn's call with a tool result, then asks once more through the tool when a memory op failed", async () => {
+    const store = MemoryStore.open(":memory:", { maxTextChars: 2000 });
+    const out = await run({
+      config: { answerFormat: "tool" },
+      memory: { store, runId: "run-test" },
+      waits: [makeObservation(1, ["a"])],
+      replies: [
+        toolReply("a"),
+        toolReply("rejoice", { memory: [{ op: "delete", path: "nope" }] }),
+        toolReply("rejoice"),
+      ],
+      acts: [actOk(terminal(2, "run_won"))],
+      finalTurn: "The run is over: you {outcome}. Look back.",
+    });
+    expect(out.summary.outcome).toBe("won");
+    expect(out.summary.reAsks).toBe(1);
+    expect(out.bridge.acts).toEqual(["a"]);
+    const reask = messagesAt(out.model, 2);
+    expect(reask.slice(-3)).toEqual([
+      {
+        role: "assistant",
+        content: "",
+        toolCalls: [
+          {
+            id: "call-1",
+            name: "choose_action",
+            arguments: '{"actionId":"rejoice","memory":[{"op":"delete","path":"nope"}]}',
+          },
+        ],
+      },
+      {
+        role: "tool",
+        content:
+          'Recorded: rejoice (Rejoice). The game is not acted on.\n\n## Memory\n- error in op 1: no memory at "nope"',
+        toolName: "choose_action",
+        toolCallId: "call-1",
+      },
+      {
+        role: "user",
+        content:
+          'Some of your memory operations failed:\n- error in op 1: no memory at "nope"\nCall choose_action again with actionId "rejoice" and the corrected memory operations.',
+      },
+    ]);
+    expect(out.recorder.turns.map((turn) => turn.kind)).toEqual(["move", "final", "final"]);
   });
 });
 

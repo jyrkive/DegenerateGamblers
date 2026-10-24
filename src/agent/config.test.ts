@@ -31,6 +31,7 @@ describe("loadAgentConfig", () => {
     expect(config.model.length).toBeGreaterThan(0);
     expect(REASONING_EFFORTS).toContain(config.reasoningEffort);
     expect([true, false, "auto"]).toContain(config.structuredOutput);
+    expect(["json", "tool"]).toContain(config.answerFormat);
     expect(config.envFile).toBe(".env");
     expect(config.summarizeAtTokens).toBe(262144);
     expect(config.summaryMaxOutputTokens).toBe(16384);
@@ -46,6 +47,7 @@ describe("loadAgentConfig", () => {
     expect(config.apiKeyEnv).toBe("OPENROUTER_API_KEY");
     expect(config.reasoningEffort).toBe("high");
     expect(config.structuredOutput).toBe("auto");
+    expect(config.answerFormat).toBe("json");
     expect(config.includeReasoningInHistory).toBe(true);
   });
 
@@ -56,6 +58,7 @@ describe("loadAgentConfig", () => {
     expect(config.apiKeyEnv).toBe("DEEPSEEK_API_KEY");
     expect(config.reasoningEffort).toBe("high");
     expect(config.structuredOutput).toBe("auto");
+    expect(config.answerFormat).toBe("json");
     expect(config.includeReasoningInHistory).toBe(false);
     expect(config.profile).toBe("memtest");
     expect(config.unlockAll).toBe(true);
@@ -128,6 +131,41 @@ describe("loadAgentConfig", () => {
     const path = join(dir, "agent.json");
     await writeFile(path, "{ nope");
     await expect(loadAgentConfig(path)).rejects.toThrow(/is not valid JSON/);
+  });
+});
+
+describe("loadAgentConfig answerFormat", () => {
+  // The committed config with the given fields set.
+  async function configWith(fields: Record<string, unknown>): Promise<string> {
+    const original = JSON.parse(await readFile(join(REPO_ROOT, "config", "agent.json"), "utf8")) as Record<string, unknown>;
+    const path = join(dir, "agent.json");
+    await writeFile(path, JSON.stringify({ ...original, ...fields }));
+    return path;
+  }
+
+  it("accepts json and tool, and rejects anything else", async () => {
+    expect((await loadAgentConfig(await configWith({ answerFormat: "json" }))).answerFormat).toBe("json");
+    expect((await loadAgentConfig(await configWith({ answerFormat: "tool" }))).answerFormat).toBe("tool");
+    await expect(loadAgentConfig(await configWith({ answerFormat: "text" }))).rejects.toThrow(/answerFormat/);
+  });
+
+  it("requires the reasoning passback in DeepSeek tool mode", async () => {
+    const refused = await configWith({
+      backend: "deepseek",
+      answerFormat: "tool",
+      includeReasoningInHistory: false,
+    });
+    await expect(loadAgentConfig(refused)).rejects.toThrow(/includeReasoningInHistory/);
+    await expect(loadAgentConfig(refused)).rejects.toThrow(
+      /must be true when answerFormat is tool with the DeepSeek backend/,
+    );
+    const accepted = await configWith({ backend: "deepseek", answerFormat: "tool", includeReasoningInHistory: true });
+    expect((await loadAgentConfig(accepted)).answerFormat).toBe("tool");
+  });
+
+  it("leaves the DeepSeek JSON mode valid without the reasoning passback", async () => {
+    const path = await configWith({ backend: "deepseek", answerFormat: "json", includeReasoningInHistory: false });
+    expect((await loadAgentConfig(path)).includeReasoningInHistory).toBe(false);
   });
 });
 

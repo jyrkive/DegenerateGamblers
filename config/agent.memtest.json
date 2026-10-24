@@ -13,6 +13,7 @@
   "summaryMemoryPromptFile": "prompts/summarize-memory.md",
   "finalTurnPromptFile": "prompts/final-turn.md",
   "structuredOutput": "auto",
+  "answerFormat": "json",
   "stream": true,
   "includeReasoningInHistory": false,
   "maxInvalidRetries": 3,

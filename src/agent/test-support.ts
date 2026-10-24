@@ -5,6 +5,7 @@ import type { ActResult, ErrorCode, LogEntry, Observation } from "../protocol/in
 import type { ViewerEventBody, ViewerSink } from "../viewer/events.js";
 import type { AgentConfig } from "./config.js";
 import type { AgentBridge, RunRecorder, TurnRecord } from "./loop.js";
+import { CHOOSE_ACTION } from "./tool.js";
 
 export function testConfig(overrides: Partial<AgentConfig> = {}): AgentConfig {
   return {
@@ -22,6 +23,7 @@ export function testConfig(overrides: Partial<AgentConfig> = {}): AgentConfig {
     summaryMemoryPromptFile: "prompts/summarize-memory.md",
     finalTurnPromptFile: "prompts/final-turn.md",
     structuredOutput: false,
+    answerFormat: "json",
     stream: true,
     includeReasoningInHistory: false,
     maxInvalidRetries: 3,
@@ -77,8 +79,37 @@ export function reply(
   return {
     content,
     reasoning,
+    toolCalls: [],
     finishReason: "stop",
     usage: { promptTokens, completionTokens: 5, reasoningTokens: 2, cachedTokens: 0, costUsd },
+    latencyMs: 1,
+    provider: null,
+    generationId: null,
+    raw: null,
+  };
+}
+
+// A tool-mode reply: one choose_action call carrying the given action id and, when given, the memory ops.
+export function toolReply(
+  actionId: string,
+  options: { reasoning?: string | null; memory?: unknown; promptTokens?: number } = {},
+): ChatResult {
+  const args: Record<string, unknown> = { actionId };
+  if (options.memory !== undefined) {
+    args.memory = options.memory;
+  }
+  return {
+    content: null,
+    reasoning: options.reasoning ?? null,
+    toolCalls: [{ id: "call-1", name: CHOOSE_ACTION, arguments: JSON.stringify(args) }],
+    finishReason: "tool_calls",
+    usage: {
+      promptTokens: options.promptTokens ?? 10,
+      completionTokens: 5,
+      reasoningTokens: 2,
+      cachedTokens: 0,
+      costUsd: 0,
+    },
     latencyMs: 1,
     provider: null,
     generationId: null,

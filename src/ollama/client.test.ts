@@ -19,9 +19,14 @@ const request: ChatRequest = {
   maxOutputTokens: 1000,
   temperature: null,
   providerRouting: wire([["require_parameters", true]]),
+  tools: [],
   responseSchema: null,
   stream: false,
 };
+
+const toolSpec = { name: "choose_action", description: "Choose one action", parameters: { type: "object" } };
+// The wire name of the field, read through a key so the test keeps the API's snake_case.
+const TOOL_CALLS = "tool_calls";
 
 interface Call {
   url: string;
@@ -140,18 +145,17 @@ describe("buildChatBody", () => {
     expect(body).not.toHaveProperty("response_format");
   });
 
-  it("never sends a message's reasoning text", () => {
+  it("sends an assistant message's thinking text", () => {
     const body = buildChatBody({
       ...request,
       messages: [
         { role: "system", content: "sys" },
-        { role: "assistant", content: "answer", reasoning: "secret thoughts" },
+        { role: "assistant", content: "answer", reasoning: "weigh the cards" },
       ],
     });
-    expect(JSON.stringify(body)).not.toContain("secret thoughts");
     expect(body.messages).toEqual([
       { role: "system", content: "sys" },
-      { role: "assistant", content: "answer" },
+      { role: "assistant", content: "answer", thinking: "weigh the cards" },
     ]);
   });
 
@@ -160,6 +164,80 @@ describe("buildChatBody", () => {
     expect(body).not.toHaveProperty("provider");
     expect(body).not.toHaveProperty("providerRouting");
     expect(body).not.toHaveProperty("usage");
+  });
+
+  it("sends the offered tools in the native shape, and omits them when none are offered", () => {
+    expect(buildChatBody(request)).not.toHaveProperty("tools");
+    expect(buildChatBody({ ...request, tools: [toolSpec] })).toHaveProperty("tools", [
+      wire([
+        ["type", "function"],
+        [
+          "function",
+          wire([
+            ["name", "choose_action"],
+            ["description", "Choose one action"],
+            ["parameters", { type: "object" }],
+          ]),
+        ],
+      ]),
+    ]);
+  });
+
+  it("maps an assistant message with thinking and tool calls, and a tool result message", () => {
+    const body = buildChatBody({
+      ...request,
+      tools: [toolSpec],
+      messages: [
+        {
+          role: "assistant",
+          content: "",
+          reasoning: "weigh the cards",
+          toolCalls: [{ id: "call-1", name: "choose_action", arguments: '{"actionId":"a"}' }],
+        },
+        { role: "tool", content: "accepted", toolCallId: "call-1", toolName: "choose_action" },
+      ],
+    });
+    expect(body.messages).toEqual([
+      wire([
+        ["role", "assistant"],
+        ["content", ""],
+        ["thinking", "weigh the cards"],
+        [
+          "tool_calls",
+          [
+            wire([
+              ["id", "call-1"],
+              ["function", wire([["name", "choose_action"], ["arguments", wire([["actionId", "a"]])]])],
+            ]),
+          ],
+        ],
+      ]),
+      wire([
+        ["role", "tool"],
+        ["content", "accepted"],
+        ["tool_name", "choose_action"],
+        ["tool_call_id", "call-1"],
+      ]),
+    ]);
+  });
+
+  it("omits an empty call id and tool call id, and turns argument text that is not an object into an empty one", () => {
+    const body = buildChatBody({
+      ...request,
+      tools: [toolSpec],
+      messages: [
+        { role: "assistant", content: "x", toolCalls: [{ id: "", name: "choose_action", arguments: "not json" }] },
+        { role: "tool", content: "result", toolName: "choose_action" },
+      ],
+    });
+    expect(body.messages).toEqual([
+      wire([
+        ["role", "assistant"],
+        ["content", "x"],
+        ["tool_calls", [wire([["function", wire([["name", "choose_action"], ["arguments", {}]])]])]],
+      ]),
+      wire([["role", "tool"], ["content", "result"], ["tool_name", "choose_action"]]),
+    ]);
   });
 });
 
@@ -179,6 +257,7 @@ describe("OllamaClient.complete", () => {
     });
     expect(result.provider).toBeNull();
     expect(result.generationId).toBeNull();
+    expect(result.toolCalls).toEqual([]);
     expect(result.raw).toEqual(okBody);
     expect(calls).toHaveLength(1);
     expect(calls[0]?.url).toBe("https://ollama.com/api/chat");
@@ -289,6 +368,54 @@ describe("OllamaClient.complete", () => {
     const error: unknown = await client.complete(request).catch((caught: unknown) => caught);
     expect((error as OllamaError).message).toBe("Ollama returned an unexpected response shape");
   });
+
+  it("parses a non-streamed tool call, stringifying the arguments object", async () => {
+    const body = wire([
+      [
+        "message",
+        wire([
+          ["role", "assistant"],
+          ["content", ""],
+          [
+            "tool_calls",
+            [
+              wire([
+                ["id", "call-1"],
+                ["function", wire([["name", "choose_action"], ["arguments", wire([["actionId", "a"]])]])],
+              ]),
+            ],
+          ],
+        ]),
+      ],
+      ["done", true],
+      ["done_reason", "stop"],
+    ]);
+    const { client } = clientWith([json(body)]);
+    const result = await client.complete(request);
+    expect(result.toolCalls).toEqual([{ id: "call-1", name: "choose_action", arguments: '{"actionId":"a"}' }]);
+    expect(result.content).toBe("");
+  });
+
+  it("accepts a reply whose message is only tool calls, with no content", async () => {
+    const body = wire([
+      [
+        "message",
+        wire([
+          ["role", "assistant"],
+          [
+            "tool_calls",
+            [wire([["id", "call-1"], ["function", wire([["name", "choose_action"], ["arguments", wire([["actionId", "b"]])]])]])],
+          ],
+        ]),
+      ],
+      ["done", true],
+      ["done_reason", "stop"],
+    ]);
+    const { client } = clientWith([json(body)]);
+    const result = await client.complete(request);
+    expect(result.content).toBeNull();
+    expect(result.toolCalls).toEqual([{ id: "call-1", name: "choose_action", arguments: '{"actionId":"b"}' }]);
+  });
 });
 
 // Newline-delimited JSON as the API writes it: one object per line.
@@ -397,6 +524,35 @@ describe("OllamaClient streaming", () => {
         ["eval_count", 4],
       ]),
     );
+  });
+
+  it("merges streamed tool calls by id, replacing a repeated call and appending a new one", async () => {
+    const text = ndjson(
+      '{"message":{"role":"assistant","content":"","tool_calls":[' +
+        '{"id":"call-1","function":{"name":"choose_action","arguments":{"actionId":"a"}}}]},"done":false}',
+      '{"message":{"role":"assistant","content":"","tool_calls":[' +
+        '{"id":"call-1","function":{"name":"choose_action","arguments":{"actionId":"b"}}},' +
+        '{"id":"call-2","function":{"name":"choose_action","arguments":{"actionId":"c"}}}]},"done":false}',
+      '{"message":{"role":"assistant","content":""},"done":true,"done_reason":"stop"}',
+    );
+    const { client } = clientWith([streamResponse(text, 7)]);
+    const result = await client.complete(streamed);
+    expect(result.content).toBeNull();
+    expect(result.toolCalls).toEqual([
+      { id: "call-1", name: "choose_action", arguments: '{"actionId":"b"}' },
+      { id: "call-2", name: "choose_action", arguments: '{"actionId":"c"}' },
+    ]);
+    const raw = result.raw as { message: Record<string, unknown> };
+    expect(raw.message[TOOL_CALLS]).toEqual([
+      wire([
+        ["id", "call-1"],
+        ["function", wire([["name", "choose_action"], ["arguments", wire([["actionId", "b"]])]])],
+      ]),
+      wire([
+        ["id", "call-2"],
+        ["function", wire([["name", "choose_action"], ["arguments", wire([["actionId", "c"]])]])],
+      ]),
+    ]);
   });
 
   it("reports null content and thinking when no text arrived", async () => {

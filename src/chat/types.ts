@@ -1,10 +1,30 @@
-export type ChatRole = "system" | "user" | "assistant";
+export type ChatRole = "system" | "user" | "assistant" | "tool";
+
+export interface ToolCall {
+  // The provider's call id; "" when the provider supplied none.
+  id: string;
+  name: string;
+  // The raw JSON text of the arguments object. Ollama's native API returns an object; stringify it.
+  arguments: string;
+}
+
+// One tool offered to the model, in the provider-neutral shape each client maps to its own wire format.
+export interface ToolSpec {
+  name: string;
+  description: string;
+  parameters: object;
+}
 
 export interface ChatMessage {
   role: ChatRole;
   content: string;
   // Assistant messages only: the model's reasoning text, kept in the history when includeReasoningInHistory is set.
   reasoning?: string;
+  // Assistant messages only: the tool calls the reply asked for.
+  toolCalls?: readonly ToolCall[];
+  // Tool messages only: the call this message answers, and the name of the tool it was for.
+  toolCallId?: string;
+  toolName?: string;
 }
 
 export interface ResponseSchemaSpec {
@@ -20,6 +40,8 @@ export interface ChatRequest {
   // Omitted from the wire request when null.
   temperature: number | null;
   providerRouting: Record<string, unknown>;
+  // The tools the model may call. Empty means no tools and no tool-call history.
+  tools: readonly ToolSpec[];
   // Null sends no response_format; the answer is then parsed from the text alone.
   responseSchema: ResponseSchemaSpec | null;
   // Asks for a server-sent event stream. Only the wire request changes; the result is the same.
@@ -46,6 +68,8 @@ export interface ChatUsage {
 export interface ChatResult {
   content: string | null;
   reasoning: string | null;
+  // The tool calls the reply asked for; empty when none.
+  toolCalls: readonly ToolCall[];
   finishReason: string | null;
   usage: ChatUsage;
   latencyMs: number;

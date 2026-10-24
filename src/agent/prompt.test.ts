@@ -14,8 +14,11 @@ import {
   renderLogEntry,
   resultSection,
   setupSection,
+  SUMMARY_TOOL_NOTE,
   summaryMessage,
   summaryRequestText,
+  toolMemoryReAskMessage,
+  toolReAskMessage,
 } from "./prompt.js";
 import type { Memory, MemoryOpOutcome } from "../memory/types.js";
 
@@ -42,22 +45,30 @@ describe("move messages", () => {
   const observation = makeObservation(7, ["a"]);
 
   it("opens with the observation alone when there is no previous result", () => {
-    expect(moveMessage(observation, null)).toBe(observationSection(observation));
-    expect(observationSection(observation).startsWith("## Observation\n```json\n{\n")).toBe(true);
-    expect(observationSection(observation).endsWith(
+    expect(moveMessage(observation, null, "json")).toBe(observationSection(observation, "json"));
+    expect(observationSection(observation, "json").startsWith("## Observation\n```json\n{\n")).toBe(true);
+    expect(observationSection(observation, "json").endsWith(
       'Answer with one JSON object: {"actionId": <one of decision.actions[].id>}.',
     )).toBe(true);
   });
 
+  it("asks for a choose_action call instead of JSON in tool mode", () => {
+    const section = observationSection(observation, "tool");
+    expect(section.startsWith("## Observation\n```json\n{\n")).toBe(true);
+    expect(section.endsWith("Call choose_action exactly once with one of decision.actions[].id.")).toBe(true);
+    expect(section).not.toContain("one JSON object");
+    expect(moveMessage(observation, null, "tool")).toBe(section);
+  });
+
   it("puts the previous result before the observation", () => {
     const result = resultSection({ kind: "accepted", actionId: "a", label: "label a" }, ["- x"]);
-    expect(moveMessage(observation, result)).toBe(`${result}\n\n${observationSection(observation)}`);
+    expect(moveMessage(observation, result, "json")).toBe(`${result}\n\n${observationSection(observation, "json")}`);
   });
 
   it("puts the setup section after the result and before the memories and the observation", () => {
     const setup = setupSection(["Play the Glitched deck"]) ?? "";
-    expect(moveMessage(observation, "RESULT", "MEMORIES", setup)).toBe(
-      `RESULT\n\n${setup}\n\nMEMORIES\n\n${observationSection(observation)}`,
+    expect(moveMessage(observation, "RESULT", "json", "MEMORIES", setup)).toBe(
+      `RESULT\n\n${setup}\n\nMEMORIES\n\n${observationSection(observation, "json")}`,
     );
   });
 
@@ -136,6 +147,12 @@ describe("move messages", () => {
     expect(summaryMessage("S", "P")).toBe("## Summary of the run so far\n\nS\n\nP");
   });
 
+  it("asks for the tool answer again with the valid ids", () => {
+    expect(toolReAskMessage("the answer contained no tool call.", ["a", "b"])).toBe(
+      "Your answer was invalid: the answer contained no tool call. Valid ids: a, b. Call choose_action exactly once with one of them.",
+    );
+  });
+
   it("puts the memory block of a summary's ops after the summary and before the index", () => {
     expect(summaryMessage("S", "P", "## Memory index\nx", "## Memory\n- saved x")).toBe(
       "## Summary of the run so far\n\nS\n\n## Memory\n- saved x\n\n## Memory index\nx\n\nP",
@@ -146,8 +163,16 @@ describe("move messages", () => {
   });
 
   it("composes the summary request with the memory prompt after a blank line only when memory is on", () => {
-    expect(summaryRequestText("Summarize.\n", null)).toBe("Summarize.\n");
-    expect(summaryRequestText("Summarize.\n", "Write memory first.\n")).toBe("Summarize.\n\nWrite memory first.");
+    expect(summaryRequestText("Summarize.\n", null, false)).toBe("Summarize.\n");
+    expect(summaryRequestText("Summarize.\n", "Write memory first.\n", false)).toBe("Summarize.\n\nWrite memory first.");
+  });
+
+  it("ends a tool-mode summary request with the note not to call the tool", () => {
+    expect(summaryRequestText("Summarize.\n", null, true)).toBe(`Summarize.\n\n${SUMMARY_TOOL_NOTE}`);
+    expect(summaryRequestText("Summarize.\n", "Write memory first.\n", true)).toBe(
+      `Summarize.\n\nWrite memory first.\n\n${SUMMARY_TOOL_NOTE}`,
+    );
+    expect(SUMMARY_TOOL_NOTE).toBe("Write the summary as plain text. Do not call choose_action in this request.");
   });
 });
 
@@ -275,6 +300,16 @@ describe("memory sections", () => {
     ];
     expect(memoryReAskMessage(outcomes, "rejoice")).toBe(
       'Some of your memory operations failed:\n- error in op 2: has child memories\nAnswer again with one JSON object: {"actionId": "rejoice", "memory": [...]} with the corrected operations.',
+    );
+  });
+
+  it("asks for the corrected ops through the tool in the final turn's re-ask", () => {
+    const outcomes: MemoryOpOutcome[] = [
+      { ok: true, op: "save", path: "a" },
+      { ok: false, op: "delete", path: "b", error: "has child memories" },
+    ];
+    expect(toolMemoryReAskMessage(outcomes, "rejoice")).toBe(
+      'Some of your memory operations failed:\n- error in op 2: has child memories\nCall choose_action again with actionId "rejoice" and the corrected memory operations.',
     );
   });
 });

@@ -19,9 +19,14 @@ const request: ChatRequest = {
   maxOutputTokens: 1000,
   temperature: null,
   providerRouting: wire([["require_parameters", true]]),
+  tools: [],
   responseSchema: null,
   stream: false,
 };
+
+const toolSpec = { name: "choose_action", description: "Choose one action", parameters: { type: "object" } };
+// The wire name of the field, read through a key so the test keeps the API's snake_case.
+const TOOL_CALLS = "tool_calls";
 
 interface Call {
   url: string;
@@ -128,6 +133,60 @@ describe("buildChatBody", () => {
     expect(buildChatBody(request)).not.toHaveProperty("stream");
     expect(buildChatBody({ ...request, stream: true })).toHaveProperty("stream", true);
   });
+
+  it("sends the offered tools in the OpenAI shape, and omits them when none are offered", () => {
+    expect(buildChatBody(request)).not.toHaveProperty("tools");
+    expect(buildChatBody({ ...request, tools: [toolSpec] })).toHaveProperty("tools", [
+      wire([
+        ["type", "function"],
+        [
+          "function",
+          wire([
+            ["name", "choose_action"],
+            ["description", "Choose one action"],
+            ["parameters", { type: "object" }],
+          ]),
+        ],
+      ]),
+    ]);
+  });
+
+  it("maps an assistant message with reasoning and tool calls, and a tool result message", () => {
+    const messages = [
+      {
+        role: "assistant" as const,
+        content: "",
+        reasoning: "thinking",
+        toolCalls: [{ id: "call-1", name: "choose_action", arguments: '{"actionId":"a"}' }],
+      },
+      { role: "tool" as const, content: "accepted", toolCallId: "call-1", toolName: "choose_action" },
+    ];
+    expect(buildChatBody({ ...request, tools: [toolSpec], messages }).messages).toEqual([
+      wire([
+        ["role", "assistant"],
+        ["content", null],
+        ["reasoning", "thinking"],
+        [
+          "tool_calls",
+          [
+            wire([
+              ["id", "call-1"],
+              ["type", "function"],
+              ["function", wire([["name", "choose_action"], ["arguments", '{"actionId":"a"}']])],
+            ]),
+          ],
+        ],
+      ]),
+      wire([["role", "tool"], ["tool_call_id", "call-1"], ["content", "accepted"]]),
+    ]);
+  });
+
+  it("sends an assistant message's reasoning with or without tools", () => {
+    const messages = [{ role: "assistant" as const, content: "answer", reasoning: "why" }];
+    const expected = [wire([["role", "assistant"], ["content", "answer"], ["reasoning", "why"]])];
+    expect(buildChatBody({ ...request, messages }).messages).toEqual(expected);
+    expect(buildChatBody({ ...request, tools: [toolSpec], messages }).messages).toEqual(expected);
+  });
 });
 
 describe("OpenRouterClient.complete", () => {
@@ -146,6 +205,7 @@ describe("OpenRouterClient.complete", () => {
     });
     expect(result.provider).toBe("Io Net");
     expect(result.generationId).toBe("gen-1");
+    expect(result.toolCalls).toEqual([]);
     expect(calls).toHaveLength(1);
     expect(calls[0]?.url).toBe("https://openrouter.ai/api/v1/chat/completions");
   });
@@ -233,6 +293,37 @@ describe("OpenRouterClient.complete", () => {
     const { client } = clientWith([json({ choices: "nope" })]);
     const error: unknown = await client.complete(request).catch((caught: unknown) => caught);
     expect((error as OpenRouterError).message).toBe("OpenRouter returned an unexpected response shape");
+  });
+
+  it("parses a non-streamed tool call, keeping the arguments text, and accepts null content", async () => {
+    const body = wire([
+      ["id", "gen-t"],
+      [
+        "choices",
+        [
+          {
+            message: wire([
+              [
+                "tool_calls",
+                [
+                  wire([
+                    ["id", "call-1"],
+                    ["type", "function"],
+                    ["function", wire([["name", "choose_action"], ["arguments", '{"actionId":"a"}']])],
+                  ]),
+                ],
+              ],
+            ]),
+            ...wire([["finish_reason", "tool_calls"]]),
+          },
+        ],
+      ],
+    ]);
+    const { client } = clientWith([json(body)]);
+    const result = await client.complete(request);
+    expect(result.content).toBeNull();
+    expect(result.finishReason).toBe("tool_calls");
+    expect(result.toolCalls).toEqual([{ id: "call-1", name: "choose_action", arguments: '{"actionId":"a"}' }]);
   });
 });
 
@@ -348,6 +439,40 @@ describe("OpenRouterClient streaming", () => {
         ],
       ]),
     );
+  });
+
+  it("assembles streamed tool-call fragments by index, in index order", async () => {
+    const text = sse(
+      '{"id":"gen-t","choices":[{"delta":{"reasoning":"thinking"}}]}',
+      '{"id":"gen-t","choices":[{"delta":{"tool_calls":[' +
+        '{"index":1,"id":"call-b","function":{"name":"choose_action","arguments":"{\\"actionId\\":\\"b\\"}"}}]}}]}',
+      '{"id":"gen-t","choices":[{"delta":{"tool_calls":[' +
+        '{"index":0,"id":"call-a","function":{"name":"choose_action","arguments":"{\\"act"}}]}}]}',
+      '{"id":"gen-t","choices":[{"delta":{"tool_calls":[' +
+        '{"index":0,"function":{"arguments":"ionId\\":\\"a\\"}"}}]},"finish_reason":"tool_calls"}]}',
+      "[DONE]",
+    );
+    const { client } = clientWith([streamResponse(text, 3)]);
+    const result = await client.complete(streamed);
+    expect(result.content).toBeNull();
+    expect(result.finishReason).toBe("tool_calls");
+    expect(result.toolCalls).toEqual([
+      { id: "call-a", name: "choose_action", arguments: '{"actionId":"a"}' },
+      { id: "call-b", name: "choose_action", arguments: '{"actionId":"b"}' },
+    ]);
+    const raw = result.raw as { choices: { message: Record<string, unknown> }[] };
+    expect(raw.choices[0]?.message[TOOL_CALLS]).toEqual([
+      wire([
+        ["id", "call-a"],
+        ["type", "function"],
+        ["function", wire([["name", "choose_action"], ["arguments", '{"actionId":"a"}']])],
+      ]),
+      wire([
+        ["id", "call-b"],
+        ["type", "function"],
+        ["function", wire([["name", "choose_action"], ["arguments", '{"actionId":"b"}']])],
+      ]),
+    ]);
   });
 
   it("retries a mid-stream 502 as HTTP attempt 2 and reports the new attempt's text", async () => {

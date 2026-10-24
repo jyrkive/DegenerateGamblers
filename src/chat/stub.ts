@@ -1,12 +1,15 @@
 import { z } from "zod";
 import { mulberry32 } from "../cli/prng.js";
-import type { ChatDelta, ChatModel, ChatRequest, ChatResult } from "./types.js";
+import { CHOOSE_ACTION } from "../agent/tool.js";
+import type { ChatDelta, ChatModel, ChatRequest, ChatResult, ToolCall } from "./types.js";
 
 export const STUB_KINDS = ["first", "random"] as const;
 export type StubKind = (typeof STUB_KINDS)[number];
 
 // Never picked by the random stub unless they are the only offered ids (the agent is not asked to leave the game).
 const NEVER_RANDOM = new Set(["main_menu", "try_again"]);
+
+const STUB_TOOL_CALL_ID = "stub-call-1";
 
 const actionIdEnumSchema = z.object({
   properties: z.object({
@@ -41,7 +44,7 @@ export class StubModel implements ChatModel {
       return Promise.reject(new Error("stub request aborted"));
     }
     try {
-      const { content, thought } = this.answer(req);
+      const { content, toolCalls, finishReason, thought } = this.answer(req);
       // A streamed request shows its reasoning as two deltas, as a streaming model would, before the reply resolves.
       const reasoning = req.stream && onDelta !== undefined ? STUB_REASONING_PREFIX + thought : null;
       if (reasoning !== null) {
@@ -50,30 +53,37 @@ export class StubModel implements ChatModel {
       return Promise.resolve({
         content,
         reasoning,
-        finishReason: "stop",
+        toolCalls,
+        finishReason,
         usage: { promptTokens: 0, completionTokens: 0, reasoningTokens: 0, cachedTokens: 0, costUsd: 0 },
         latencyMs: 0,
         provider: null,
         generationId: null,
-        raw: { model: this.id, content },
+        raw: { model: this.id, content, toolCalls },
       });
     } catch (error: unknown) {
       return Promise.reject(error instanceof Error ? error : new Error(String(error)));
     }
   }
 
-  private answer(req: ChatRequest): { content: string; thought: string } {
+  private answer(req: ChatRequest): StubAnswer {
     if (req.responseSchema !== null) {
       const actionId = this.pick(legalIdsFromSchema(req.responseSchema.schema));
-      return { content: JSON.stringify({ actionId }), thought: `picked ${actionId}` };
+      return { content: JSON.stringify({ actionId }), toolCalls: [], finishReason: "stop", thought: `picked ${actionId}` };
     }
     if (asksForMove(req)) {
       const actionId = this.pick(legalIdsFromObservation(req));
-      return { content: JSON.stringify({ actionId }), thought: `picked ${actionId}` };
+      if (req.tools.length > 0) {
+        const call: ToolCall = { id: STUB_TOOL_CALL_ID, name: CHOOSE_ACTION, arguments: JSON.stringify({ actionId }) };
+        return { content: null, toolCalls: [call], finishReason: "tool_calls", thought: `picked ${actionId}` };
+      }
+      return { content: JSON.stringify({ actionId }), toolCalls: [], finishReason: "stop", thought: `picked ${actionId}` };
     }
     // A summary request. Its usage reports no prompt tokens, so the loop estimates them from the history.
     return {
       content: `stub summary of ${String(req.messages.length)} messages`,
+      toolCalls: [],
+      finishReason: "stop",
       thought: "writing a summary",
     };
   }
@@ -91,6 +101,14 @@ export class StubModel implements ChatModel {
 
 const STUB_REASONING_PREFIX = "stub reasoning: ";
 
+// One stub reply: the text, the calls it asks for, and the finish reason that matches.
+interface StubAnswer {
+  content: string | null;
+  toolCalls: ToolCall[];
+  finishReason: string;
+  thought: string;
+}
+
 // Each delta is sent on its own. A listener that throws does not stop the stub.
 function deliverStubDeltas(onDelta: ((delta: ChatDelta) => void) | undefined, reasoningParts: string[]): void {
   for (const reasoning of reasoningParts) {
@@ -102,10 +120,11 @@ function deliverStubDeltas(onDelta: ((delta: ChatDelta) => void) | undefined, re
   }
 }
 
-// A move request asks for one JSON object, either in the observation's answer line or in a re-ask. The summary
-// prompt never does, so this tells the two apart when no response schema is sent.
+// A move request asks for one action, either with the JSON answer line or with the tool instruction. The summary
+// prompt never does: its note says "call choose_action" in lower case, which does not match.
 function asksForMove(req: ChatRequest): boolean {
-  return req.messages.at(-1)?.content.includes("one JSON object") === true;
+  const last = req.messages.at(-1)?.content ?? "";
+  return last.includes("one JSON object") || last.includes(`Call ${CHOOSE_ACTION}`);
 }
 
 function legalIdsFromSchema(schema: object): string[] {

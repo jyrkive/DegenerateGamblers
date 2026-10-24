@@ -3,6 +3,11 @@ import { z } from "zod";
 
 export const REASONING_EFFORTS = ["max", "xhigh", "high", "medium", "low", "minimal", "none"] as const;
 
+// How the model answers a move: "json" parses the action from the reply text, "tool" asks for one choose_action tool
+// call (architecture.md section 5.12).
+export const ANSWER_FORMATS = ["json", "tool"] as const;
+export type AnswerFormat = (typeof ANSWER_FORMATS)[number];
+
 // The live viewer (src/viewer). fps 0 means no game frames are requested; the event stream still runs.
 export const viewerConfigSchema = z
   .object({
@@ -64,6 +69,7 @@ export const agentConfigSchema = z
     // The instruction for the final turn of a won or lost run. Null turns the final turn off.
     finalTurnPromptFile: z.string().min(1).nullable(),
     structuredOutput: z.union([z.literal(true), z.literal(false), z.literal("auto")]),
+    answerFormat: z.enum(ANSWER_FORMATS),
     // true asks for a server-sent event stream, so the viewer shows the reply as it arrives; false asks for plain JSON.
     stream: z.boolean(),
     includeReasoningInHistory: z.boolean(),
@@ -88,7 +94,17 @@ export const agentConfigSchema = z
     viewer: viewerConfigSchema,
     memory: memoryConfigSchema,
   })
-  .strict();
+  .strict()
+  .superRefine((value, context) => {
+    // DeepSeek requires the reasoning_content passback in tool mode, and only includeReasoningInHistory can supply it.
+    if (value.answerFormat === "tool" && value.backend === "deepseek" && !value.includeReasoningInHistory) {
+      context.addIssue({
+        code: "custom",
+        path: ["includeReasoningInHistory"],
+        message: "must be true when answerFormat is tool with the DeepSeek backend",
+      });
+    }
+  });
 
 export type AgentConfig = z.infer<typeof agentConfigSchema>;
 export type ViewerConfig = AgentConfig["viewer"];

@@ -4,16 +4,12 @@ You are playing the video game *Dungeons & Degenerate Gamblers* through a text i
 
 ## How a turn works
 
-This conversation is one run of the game. Each of my messages gives you:
+This conversation is one run of the game. Each turn gives you:
 
-- **Result** (from the second turn on): whether your last move was accepted, plus any messages the game showed afterwards (dialogue, events, phase changes). The result lists what happened in the game during the action, in order.
+- **Result** (from the second turn on): whether your last move was accepted, plus any messages the game showed afterwards (dialogue, events, phase changes). The result lists what happened in the game during the action, in order. It arrives after your answer, before the next observation.
 - **Observation**: the current game state as JSON. It contains only what a human player could see on screen.
 
-Pick exactly one action from `observation.decision.actions`. Answer with a single JSON object and nothing else:
-
-```json
-{"actionId": "<one of the offered ids>"}
-```
+Pick exactly one action from `observation.decision.actions`. The last line of every observation says how to answer; follow it exactly.
 
 Long runs don't fit in one conversation. When the conversation gets long, I'll ask you to summarize the run so far. After that, the earlier messages are replaced by your summary, so put everything you'll need later into it.
 

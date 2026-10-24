@@ -12,7 +12,7 @@ import {
   wireRecord,
   type DeltaListener,
 } from "../chat/transport.js";
-import type { ChatModel, ChatRequest, ChatResult, ChatUsage } from "../chat/types.js";
+import type { ChatMessage, ChatModel, ChatRequest, ChatResult, ChatUsage, ToolCall, ToolSpec } from "../chat/types.js";
 
 const OLLAMA_URL = "https://ollama.com/api/chat";
 const REDACTED = "[redacted]";
@@ -43,6 +43,18 @@ type AttemptOutcome =
 
 const errorSchema = z.union([z.string(), z.looseObject({ message: z.string().nullish() })]);
 
+// One tool call of a reply. The native API sends its arguments as an object; a call that reaches a ToolCall is
+// normalized to the JSON text the provider-neutral type carries.
+const toolCallSchema = z.looseObject({
+  id: z.string().nullish(),
+  function: z
+    .looseObject({
+      name: z.string().nullish(),
+      arguments: z.unknown(),
+    })
+    .nullish(),
+});
+
 // One reply, plain or streamed: the stream's lines are the same object with done false until the last one. Everything
 // is optional, so a line that is missing the field being read is not a shape failure.
 const envelopeSchema = z.looseObject({
@@ -52,6 +64,7 @@ const envelopeSchema = z.looseObject({
       role: z.string().nullish(),
       content: z.string().nullish(),
       thinking: z.string().nullish(),
+      toolCalls: z.array(toolCallSchema).nullish(),
     })
     .nullish(),
   done: z.boolean().nullish(),
@@ -84,11 +97,10 @@ export function wireThinking(effort: string): false | "max" | "high" | "low" {
 
 // Builds the native /api/chat body. stream is always sent, because Ollama's default is true and a plain request must
 // say false. Temperature sits inside options and is omitted when null; format carries the response JSON Schema when
-// one is requested. A message's reasoning text never reaches the wire, and providerRouting is not an Ollama field.
+// one is requested. A message's thinking and tool calls reach the wire in the native shape; providerRouting is not an
+// Ollama field.
 export function buildChatBody(req: ChatRequest): Record<string, unknown> {
-  const messages = req.messages.map((message) =>
-    wireRecord([["role", message.role], ["content", message.content]]),
-  );
+  const messages = req.messages.map((message) => wireMessage(message));
   const options: [string, unknown][] = [["num_predict", req.maxOutputTokens]];
   if (req.temperature !== null) {
     options.push(["temperature", req.temperature]);
@@ -100,10 +112,104 @@ export function buildChatBody(req: ChatRequest): Record<string, unknown> {
     ["think", wireThinking(req.reasoningEffort)],
     ["options", wireRecord(options)],
   ];
+  if (req.tools.length > 0) {
+    pairs.push(["tools", req.tools.map((spec) => wireToolSpec(spec))]);
+  }
   if (req.responseSchema !== null) {
     pairs.push(["format", req.responseSchema.schema]);
   }
   return wireRecord<unknown>(pairs);
+}
+
+// One history message in the native shape. An assistant message carries the thinking it did and the tool calls it
+// asked for; a tool message carries its result under the tool's name and, when there is one, the call's id.
+function wireMessage(message: ChatMessage): Record<string, unknown> {
+  const pairs: [string, unknown][] = [
+    ["role", message.role],
+    ["content", message.content],
+  ];
+  if (message.role === "assistant") {
+    if (message.reasoning !== undefined) {
+      pairs.push(["thinking", message.reasoning]);
+    }
+    if (message.toolCalls !== undefined && message.toolCalls.length > 0) {
+      pairs.push(["tool_calls", message.toolCalls.map((call) => wireToolCall(call))]);
+    }
+  }
+  if (message.role === "tool") {
+    pairs.push(["tool_name", message.toolName ?? ""]);
+    if (message.toolCallId !== undefined && message.toolCallId !== "") {
+      pairs.push(["tool_call_id", message.toolCallId]);
+    }
+  }
+  return wireRecord(pairs);
+}
+
+// The native API takes the arguments as an object, not as the JSON text a ToolCall carries.
+function wireToolCall(call: ToolCall): Record<string, unknown> {
+  const pairs: [string, unknown][] = [];
+  if (call.id !== "") {
+    pairs.push(["id", call.id]);
+  }
+  const fn = wireRecord<unknown>([
+    ["name", call.name],
+    ["arguments", argumentsObject(call.arguments)],
+  ]);
+  pairs.push(["function", fn]);
+  return wireRecord(pairs);
+}
+
+function wireToolSpec(spec: ToolSpec): Record<string, unknown> {
+  const fn = wireRecord<unknown>([
+    ["name", spec.name],
+    ["description", spec.description],
+    ["parameters", spec.parameters],
+  ]);
+  return wireRecord<unknown>([
+    ["type", "function"],
+    ["function", fn],
+  ]);
+}
+
+// The arguments of a call as the object the native API takes. Text that is not a JSON object becomes an empty one.
+function argumentsObject(text: string): Record<string, unknown> {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return {};
+  }
+  if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
+    return parsed as Record<string, unknown>;
+  }
+  return {};
+}
+
+// The arguments of a call as the JSON text a ToolCall carries. The native API sends an object; text is kept as it is.
+function argumentsText(value: unknown): string {
+  if (typeof value === "string") {
+    return value;
+  }
+  if (value === undefined || value === null) {
+    return "{}";
+  }
+  return JSON.stringify(value);
+}
+
+// The tool calls of a reply line, in the provider-neutral shape. A call without a name is skipped.
+function toolCallsOf(calls: readonly z.infer<typeof toolCallSchema>[] | null | undefined): ToolCall[] {
+  if (calls === undefined || calls === null) {
+    return [];
+  }
+  const toolCalls: ToolCall[] = [];
+  for (const call of calls) {
+    const name = call.function?.name;
+    if (name === undefined || name === null || name === "") {
+      continue;
+    }
+    toolCalls.push({ id: call.id ?? "", name, arguments: argumentsText(call.function?.arguments) });
+  }
+  return toolCalls;
 }
 
 // Ollama Cloud's native /api/chat over Node's global fetch. Implements ChatModel.
@@ -232,6 +338,7 @@ export class OllamaClient implements ChatModel {
       result: {
         content: message.content ?? null,
         reasoning: message.thinking ?? null,
+        toolCalls: toolCallsOf(message.toolCalls),
         finishReason: envelope.doneReason ?? null,
         usage: mapUsage(envelope.promptEvalCount, envelope.evalCount, envelope.promptEvalCachedCount),
         latencyMs: 0,
@@ -297,6 +404,9 @@ class StreamReply {
   doneReason: string | null = null;
   content = "";
   reasoning = "";
+  // The tool calls the reply has asked for. A line carries a complete call, so a call with an id already seen replaces
+  // it and a call with a new id is appended.
+  toolCalls: ToolCall[] = [];
   // The usage counts, which only the done line reports.
   promptEvalCount: number | null = null;
   promptEvalCachedCount: number | null = null;
@@ -344,7 +454,20 @@ class StreamReply {
       this.reasoning += reasoning;
       deliver(onDelta, { httpAttempt, reasoning, content });
     }
+    this.mergeToolCalls(toolCallsOf(chunk.message?.toolCalls));
     return null;
+  }
+
+  // A call whose id is already known replaces that call; any other call is appended.
+  private mergeToolCalls(calls: readonly ToolCall[]): void {
+    for (const call of calls) {
+      const index = this.toolCalls.findIndex((existing) => existing.id === call.id);
+      if (index >= 0) {
+        this.toolCalls[index] = call;
+      } else {
+        this.toolCalls.push(call);
+      }
+    }
   }
 
   earlyEndReason(): string {
@@ -356,18 +479,24 @@ class StreamReply {
   }
 
   // The reply as a plain response would have assembled it: the concatenated text (null when none arrived), the done
-  // reason and usage counts, and the raw object in the non-streaming shape.
+  // reason, the tool calls and usage counts, and the raw object in the non-streaming shape.
   result(): ChatResult {
     const content = this.content === "" ? null : this.content;
     const reasoning = this.reasoning === "" ? null : this.reasoning;
-    const message = wireRecord<unknown>([
+    const toolCalls = [...this.toolCalls];
+    const messagePairs: [string, unknown][] = [
       ["role", "assistant"],
       ["content", content],
       ["thinking", reasoning],
-    ]);
+    ];
+    if (toolCalls.length > 0) {
+      messagePairs.push(["tool_calls", toolCalls.map((call) => wireToolCall(call))]);
+    }
+    const message = wireRecord<unknown>(messagePairs);
     return {
       content,
       reasoning,
+      toolCalls,
       finishReason: this.doneReason,
       usage: mapUsage(this.promptEvalCount, this.evalCount, this.promptEvalCachedCount),
       latencyMs: 0,

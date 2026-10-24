@@ -14,7 +14,7 @@ import {
   wireUsageOf,
   type DeltaListener,
 } from "../chat/transport.js";
-import type { ChatModel, ChatRequest, ChatResult, ChatUsage } from "../chat/types.js";
+import type { ChatMessage, ChatModel, ChatRequest, ChatResult, ChatUsage, ToolCall, ToolSpec } from "../chat/types.js";
 
 const OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions";
 const HTTP_REFERER = "https://github.com/";
@@ -61,11 +61,25 @@ const usageSchema = z
   })
   .nullish();
 
+// One tool call in the OpenAI shape both this API and its streams use. A streamed call is a fragment: its index says
+// which call it belongs to, its id and name arrive once, and its arguments text is split across chunks.
+const toolCallSchema = z.looseObject({
+  index: z.number().nullish(),
+  id: z.string().nullish(),
+  function: z
+    .looseObject({
+      name: z.string().nullish(),
+      arguments: z.string().nullish(),
+    })
+    .nullish(),
+});
+
 const choiceSchema = z.looseObject({
   message: z
     .looseObject({
       content: z.string().nullish(),
       reasoning: z.string().nullish(),
+      toolCalls: z.array(toolCallSchema).nullish(),
     })
     .nullish(),
   finishReason: z.string().nullish(),
@@ -86,6 +100,7 @@ const streamChoiceSchema = z.looseObject({
     .looseObject({
       content: z.string().nullish(),
       reasoning: z.string().nullish(),
+      toolCalls: z.array(toolCallSchema).nullish(),
     })
     .nullish(),
   finishReason: z.string().nullish(),
@@ -101,11 +116,12 @@ const streamChunkSchema = z.looseObject({
 });
 
 // Builds the chat-completions body. Temperature is omitted when null; response_format is omitted without a schema;
-// stream is sent only when requested.
+// stream is sent only when requested; tools and the tool-call history are sent in the OpenAI shape, and an assistant
+// message's reasoning is always sent back as reasoning.
 export function buildChatBody(req: ChatRequest): Record<string, unknown> {
   const pairs: [string, unknown][] = [
     ["model", req.model],
-    ["messages", req.messages],
+    ["messages", req.messages.map((message) => wireMessage(message))],
     ["max_tokens", req.maxOutputTokens],
     ["reasoning", wireRecord([["effort", req.reasoningEffort]])],
     ["usage", wireRecord([["include", true]])],
@@ -117,6 +133,9 @@ export function buildChatBody(req: ChatRequest): Record<string, unknown> {
   if (req.stream) {
     pairs.push(["stream", true]);
   }
+  if (req.tools.length > 0) {
+    pairs.push(["tools", req.tools.map((spec) => wireToolSpec(spec))]);
+  }
   if (req.responseSchema !== null) {
     const jsonSchema = wireRecord<unknown>([
       ["name", req.responseSchema.name],
@@ -126,6 +145,76 @@ export function buildChatBody(req: ChatRequest): Record<string, unknown> {
     pairs.push(["response_format", wireRecord<unknown>([["type", "json_schema"], ["json_schema", jsonSchema]])]);
   }
   return wireRecord<unknown>(pairs);
+}
+
+// One history message in the OpenAI shape. An assistant message carries its reasoning, its tool calls and null content
+// when a call was all it said; a tool message carries the result of one call.
+function wireMessage(message: ChatMessage): Record<string, unknown> {
+  if (message.role === "tool") {
+    return wireRecord<unknown>([
+      ["role", "tool"],
+      ["tool_call_id", message.toolCallId ?? ""],
+      ["content", message.content],
+    ]);
+  }
+  if (message.role !== "assistant") {
+    return wireRecord<unknown>([
+      ["role", message.role],
+      ["content", message.content],
+    ]);
+  }
+  const calls = message.toolCalls ?? [];
+  const pairs: [string, unknown][] = [
+    ["role", "assistant"],
+    ["content", message.content === "" && calls.length > 0 ? null : message.content],
+  ];
+  if (message.reasoning !== undefined) {
+    pairs.push(["reasoning", message.reasoning]);
+  }
+  if (calls.length > 0) {
+    pairs.push(["tool_calls", calls.map((call) => wireToolCall(call))]);
+  }
+  return wireRecord(pairs);
+}
+
+function wireToolCall(call: ToolCall): Record<string, unknown> {
+  const fn = wireRecord<unknown>([
+    ["name", call.name],
+    ["arguments", call.arguments],
+  ]);
+  return wireRecord<unknown>([
+    ["id", call.id],
+    ["type", "function"],
+    ["function", fn],
+  ]);
+}
+
+function wireToolSpec(spec: ToolSpec): Record<string, unknown> {
+  const fn = wireRecord<unknown>([
+    ["name", spec.name],
+    ["description", spec.description],
+    ["parameters", spec.parameters],
+  ]);
+  return wireRecord<unknown>([
+    ["type", "function"],
+    ["function", fn],
+  ]);
+}
+
+// The complete tool calls of a message, in the provider-neutral shape. Arguments are already JSON text on the wire.
+function toolCallsOf(calls: readonly z.infer<typeof toolCallSchema>[] | null | undefined): ToolCall[] {
+  if (calls === undefined || calls === null) {
+    return [];
+  }
+  const toolCalls: ToolCall[] = [];
+  for (const call of calls) {
+    toolCalls.push({
+      id: call.id ?? "",
+      name: call.function?.name ?? "",
+      arguments: call.function?.arguments ?? "",
+    });
+  }
+  return toolCalls;
 }
 
 // OpenRouter chat-completions over Node's global fetch. Implements ChatModel.
@@ -260,6 +349,7 @@ export class OpenRouterClient implements ChatModel {
       result: {
         content: firstChoice.message?.content ?? null,
         reasoning: firstChoice.message?.reasoning ?? null,
+        toolCalls: toolCallsOf(firstChoice.message?.toolCalls),
         finishReason: firstChoice.finishReason ?? null,
         usage: mapUsage(envelope.usage),
         latencyMs: 0,
@@ -327,6 +417,9 @@ class StreamReply {
   // The camelized usage of the last chunk that had one, and that chunk's usage object as the wire sent it.
   usage: z.infer<typeof usageSchema> = null;
   wireUsage: unknown = null;
+  // The tool calls being assembled, by their stream index: the arguments texts are concatenated and the first non-empty
+  // id and name are kept.
+  private readonly callFragments = new Map<number, { id: string; name: string; arguments: string }>();
   // Payloads that could not be read: how many, and the reason of the first. The reason is named if the stream then
   // ends without a result.
   private skipped = 0;
@@ -380,7 +473,31 @@ class StreamReply {
       this.reasoning += reasoning;
       deliver(onDelta, { httpAttempt, reasoning, content });
     }
+    for (const fragment of choice?.delta?.toolCalls ?? []) {
+      this.acceptToolFragment(fragment);
+    }
     return null;
+  }
+
+  // Applies one streamed fragment to its call. The arguments text is concatenated; the id and name are taken from the
+  // first fragment that has one.
+  private acceptToolFragment(fragment: z.infer<typeof toolCallSchema>): void {
+    const index = fragment.index ?? 0;
+    const current = this.callFragments.get(index) ?? { id: "", name: "", arguments: "" };
+    const id = current.id === "" ? fragment.id ?? "" : current.id;
+    const name = current.name === "" ? fragment.function?.name ?? "" : current.name;
+    this.callFragments.set(index, {
+      id,
+      name,
+      arguments: current.arguments + (fragment.function?.arguments ?? ""),
+    });
+  }
+
+  // The assembled calls, in their stream order.
+  private toolCalls(): ToolCall[] {
+    return [...this.callFragments.entries()]
+      .sort(([left], [right]) => left - right)
+      .map(([, call]) => call);
   }
 
   earlyEndReason(): string {
@@ -392,14 +509,19 @@ class StreamReply {
   }
 
   // The reply as a plain response would have assembled it: the concatenated text (null when none arrived), the last
-  // finish reason and usage, and the raw object in the non-streaming shape.
+  // finish reason and usage, the assembled tool calls and the raw object in the non-streaming shape.
   result(): ChatResult {
     const content = this.content === "" ? null : this.content;
     const reasoning = this.reasoning === "" ? null : this.reasoning;
-    const message = wireRecord<unknown>([
+    const toolCalls = this.toolCalls();
+    const messagePairs: [string, unknown][] = [
       ["content", content],
       ["reasoning", reasoning],
-    ]);
+    ];
+    if (toolCalls.length > 0) {
+      messagePairs.push(["tool_calls", toolCalls.map((call) => wireToolCall(call))]);
+    }
+    const message = wireRecord<unknown>(messagePairs);
     const choice = wireRecord<unknown>([
       ["message", message],
       ["finish_reason", this.finishReason],
@@ -407,6 +529,7 @@ class StreamReply {
     return {
       content,
       reasoning,
+      toolCalls,
       finishReason: this.finishReason,
       usage: mapUsage(this.usage),
       latencyMs: 0,

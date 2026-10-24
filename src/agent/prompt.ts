@@ -1,12 +1,15 @@
 import type { LogEntry, Observation } from "../protocol/index.js";
-import { CONDITION_KINDS } from "../memory/types.js";
 import type { Memory, MemoryCondition, MemoryOpOutcome } from "../memory/types.js";
 import { conditionKey, describeCondition } from "../memory/conditions.js";
+import { memoryOpsValueSchema } from "../memory/op-schema.js";
+import type { AnswerFormat } from "./config.js";
 import type { EndedOutcome } from "./outcome.js";
+import { CHOOSE_ACTION } from "./tool.js";
 
 export const SCHEMA_NAME = "move";
 
-const ANSWER_INSTRUCTION = 'Answer with one JSON object: {"actionId": <one of decision.actions[].id>}.';
+const JSON_ANSWER_INSTRUCTION = 'Answer with one JSON object: {"actionId": <one of decision.actions[].id>}.';
+const TOOL_ANSWER_INSTRUCTION = `Call ${CHOOSE_ACTION} exactly once with one of decision.actions[].id.`;
 
 // Concatenates the prompt files, in config order, into the system message.
 export function buildSystemPrompt(texts: readonly string[]): string {
@@ -14,21 +17,24 @@ export function buildSystemPrompt(texts: readonly string[]): string {
 }
 
 // The observation section that ends every user message that asks for a move. The observation is sent raw and in full.
-export function observationSection(observation: Observation): string {
-  return ["## Observation", "```json", JSON.stringify(observation, null, 2), "```", "", ANSWER_INSTRUCTION].join("\n");
+// The answer instruction that follows it depends on the answer format.
+export function observationSection(observation: Observation, format: AnswerFormat): string {
+  const instruction = format === "tool" ? TOOL_ANSWER_INSTRUCTION : JSON_ANSWER_INSTRUCTION;
+  return ["## Observation", "```json", JSON.stringify(observation, null, 2), "```", "", instruction].join("\n");
 }
 
 // The user message that asks for a move: the result of the previous move (if any), the setup the harness did (if any),
 // the memories auto-loaded for this move (if any), the choice history (when the screen offers a tracked choice), then
-// the observation.
+// the observation. The answer format is always given: a caller cannot fall back to JSON by leaving it out.
 export function moveMessage(
   observation: Observation,
   previousResult: string | null,
+  format: AnswerFormat,
   memories: string | null = null,
   setup: string | null = null,
   choices: string | null = null,
 ): string {
-  const parts = [previousResult, setup, memories, choices, observationSection(observation)];
+  const parts = [previousResult, setup, memories, choices, observationSection(observation, format)];
   return parts.filter((part): part is string => part !== null).join("\n\n");
 }
 
@@ -159,12 +165,52 @@ export function memoryReAskMessage(outcomes: readonly MemoryOpOutcome[], actionI
   ].join("\n");
 }
 
-// The text of a summary request: the summary prompt, then the memory prompt after a blank line when memory is on.
-export function summaryRequestText(summaryPrompt: string, memoryPrompt: string | null): string {
-  if (memoryPrompt === null) {
-    return summaryPrompt;
-  }
-  return `${summaryPrompt.trimEnd()}\n\n${memoryPrompt.trim()}`;
+// The user message that replaces an invalid tool-mode answer. The error is one sentence, as parseToolAnswer returns it.
+export function toolReAskMessage(error: string, legalIds: readonly string[]): string {
+  return `Your answer was invalid: ${error} Valid ids: ${legalIds.join(", ")}. Call ${CHOOSE_ACTION} exactly once with one of them.`;
+}
+
+// The user message that asks the final turn once more when some of its memory ops failed, in tool mode. The action is
+// the one the final turn offers; the errors are the failed ops' lines from the memory block.
+export function toolMemoryReAskMessage(outcomes: readonly MemoryOpOutcome[], actionId: string): string {
+  const lines = outcomes.flatMap((outcome, index): string[] => {
+    if (outcome.ok) {
+      return [];
+    }
+    return [`- error in op ${String(index + 1)}: ${outcome.error}`];
+  });
+  return [
+    "Some of your memory operations failed:",
+    ...lines,
+    `Call ${CHOOSE_ACTION} again with actionId "${actionId}" and the corrected memory operations.`,
+  ].join("\n");
+}
+
+// The tool result that answers a call the loop did not execute.
+export function notExecutedResult(error: string): string {
+  return `Not executed: ${error}`;
+}
+
+// The tool result that answers a summary's forbidden call.
+export const SUMMARY_TOOL_RESULT = `${CHOOSE_ACTION} is not available in a summary. Write the summary as plain text.`;
+
+// The note that ends a tool-mode summary request, and the shorter one that asks again after a forbidden call.
+export const SUMMARY_TOOL_NOTE = `Write the summary as plain text. Do not call ${CHOOSE_ACTION} in this request.`;
+export const SUMMARY_TOOL_RETRY_NOTE = `Write the summary as plain text now. Do not call ${CHOOSE_ACTION}.`;
+
+// The tool result of an act that timed out, followed by the memory block when the answer had ops.
+export const TOOL_TIMEOUT_RESULT = "## Result\nThe action timed out; waiting for the game to settle.";
+
+// The tool result of the final turn's call: the action is recorded, but the game is not acted on.
+export function finalTurnToolResult(actionId: string, label: string): string {
+  return `Recorded: ${actionId} (${label}). The game is not acted on.`;
+}
+
+// The text of a summary request: the summary prompt, then the memory prompt after a blank line when memory is on. In
+// tool mode the summary note follows, because every request of the run carries the choose_action tool.
+export function summaryRequestText(summaryPrompt: string, memoryPrompt: string | null, toolMode: boolean): string {
+  const base = memoryPrompt === null ? summaryPrompt : `${summaryPrompt.trimEnd()}\n\n${memoryPrompt.trim()}`;
+  return toolMode ? `${base.trimEnd()}\n\n${SUMMARY_TOOL_NOTE}` : base;
 }
 
 // The single user message that opens the history after a summary: the summary, the memory block of the ops the summary
@@ -194,54 +240,10 @@ export interface MoveSchema {
   schema: object;
 }
 
-// One memory op's shape in strict mode: every property is required, and the ones an op does not use are null.
-function memoryOpShape(op: string, used: Record<string, object>): object {
-  const properties: Record<string, object> = {
-    op: { type: "string", enum: [op] },
-    path: { type: "string" },
-    title: { type: "null" },
-    text: { type: "null" },
-    conditions: { type: "null" },
-    add: { type: "null" },
-    remove: { type: "null" },
-    old: { type: "null" },
-    new: { type: "null" },
-    ...used,
-  };
-  return { type: "object", properties, required: Object.keys(properties), additionalProperties: false };
-}
-
-const CONDITION_SHAPE = {
-  type: "object",
-  properties: {
-    kind: { type: "string", enum: [...CONDITION_KINDS] },
-    id: { type: ["string", "null"] },
-  },
-  required: ["kind", "id"],
-  additionalProperties: false,
-};
-
-// The add and remove lists of a conditions op are optional: null when left out.
-const NULLABLE_CONDITIONS = { anyOf: [{ type: "null" }, { type: "array", items: CONDITION_SHAPE }] };
-
-const MEMORY_OP_SHAPES: readonly object[] = [
-  memoryOpShape("save", {
-    title: { type: "string" },
-    text: { type: "string" },
-    conditions: { type: "array", items: CONDITION_SHAPE },
-  }),
-  memoryOpShape("edit", { old: { type: "string" }, new: { type: "string" } }),
-  memoryOpShape("conditions", { add: NULLABLE_CONDITIONS, remove: NULLABLE_CONDITIONS }),
-  memoryOpShape("delete", {}),
-  memoryOpShape("load", {}),
-];
-
 // The per-decision response schema: the actionId is one of the offered ids. With memory on, the answer also carries a
 // memory list (null for none) of the op shapes; with memory off, the answer is the actionId alone. Nothing else is allowed.
 export function buildMoveSchema(actionIds: readonly string[], withMemory: boolean): MoveSchema {
-  const memory = withMemory
-    ? { memory: { anyOf: [{ type: "null" }, { type: "array", items: { anyOf: [...MEMORY_OP_SHAPES] } }] } }
-    : {};
+  const memory = withMemory ? { memory: memoryOpsValueSchema() } : {};
   const properties: Record<string, object> = {
     actionId: { type: "string", enum: [...actionIds] },
     ...memory,

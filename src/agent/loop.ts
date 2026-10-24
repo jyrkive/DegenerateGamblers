@@ -1,5 +1,5 @@
 import { BridgeError } from "../bridge-client/index.js";
-import type { ChatDelta, ChatMessage, ChatModel, ChatRequest, ChatResult } from "../chat/types.js";
+import type { ChatDelta, ChatMessage, ChatModel, ChatRequest, ChatResult, ToolCall, ToolSpec } from "../chat/types.js";
 import type { ActResult, Decision, Observation, Phase, RunState } from "../protocol/index.js";
 import {
   noopViewerSink,
@@ -15,7 +15,7 @@ import { trackedDecisionChoices } from "../choices/choices.js";
 import { countPick, type ChoiceHistory } from "../choices/history.js";
 import type { ChoicePick } from "../logs/store.js";
 import { choiceHistorySection } from "../choices/prompt.js";
-import { parseAnswer } from "./answer.js";
+import { parseAnswer, parseToolAnswer } from "./answer.js";
 import type { AgentConfig } from "./config.js";
 import type { EndedOutcome, RunOutcome, TurnKind } from "./outcome.js";
 import {
@@ -23,19 +23,27 @@ import {
   buildMoveSchema,
   finalAction,
   finalPromptText,
+  finalTurnToolResult,
   memoryIndexSection,
   memoryReAskMessage,
   memoryResultSection,
   moveMessage,
+  notExecutedResult,
   reAskMessage,
   renderLogEntry,
   resultSection,
   setupSection,
+  SUMMARY_TOOL_RESULT,
+  SUMMARY_TOOL_RETRY_NOTE,
   summaryMessage,
   summaryRequestText,
+  TOOL_TIMEOUT_RESULT,
+  toolMemoryReAskMessage,
+  toolReAskMessage,
 } from "./prompt.js";
 import { chooseDeck, chooseDifficulty, chooseWeightedDeck, type SetupChoice } from "./setup.js";
 import { parseSummaryReply } from "./summary.js";
+import { chooseActionTool } from "./tool.js";
 
 // Waits after a timed-out act or wait before the run gives up on the bridge.
 export const STALL_RETRIES = 3;
@@ -81,6 +89,8 @@ export interface TurnRecord {
   appended: ChatMessage[];
   content: string | null;
   reasoning: string | null;
+  // The calls the reply asked for, with the raw argument text; absent when it asked for none.
+  toolCalls?: readonly { name: string; arguments: string }[];
   finishReason: string | null;
   usage: TurnUsage | null;
   latencyMs: number | null;
@@ -181,7 +191,14 @@ export function promptTokensOf(result: ChatResult, messages: readonly ChatMessag
 }
 
 export function estimatePromptTokens(messages: readonly ChatMessage[]): number {
-  const characters = messages.reduce((total, message) => total + message.content.length + (message.reasoning?.length ?? 0), 0);
+  const characters = messages.reduce(
+    (total, message) =>
+      total +
+      message.content.length +
+      (message.reasoning?.length ?? 0) +
+      (message.toolCalls ?? []).reduce((callsTotal, call) => callsTotal + call.name.length + call.arguments.length, 0),
+    0,
+  );
   return Math.floor(characters / 4);
 }
 
@@ -223,6 +240,8 @@ interface Answered {
   actionId: string;
   label: string;
   memory: MemoryOpOutcome[];
+  // The call that gave the answer in tool mode; null in JSON mode.
+  toolCall: ToolCall | null;
 }
 
 // What a re-ask carries into a new answer: the message that asked, and the invalid answers counted so far.
@@ -282,6 +301,10 @@ class AgentRun {
   private readonly choiceRuns: number;
   // The choices the run has made, kept so they can be stored when the run ends.
   private readonly picks: ChoicePick[] = [];
+  // Whether the model answers with a choose_action call instead of JSON text.
+  private readonly toolMode: boolean;
+  // The tools offered on every request of the run. Empty in JSON mode.
+  private readonly tools: readonly ToolSpec[];
 
   constructor(deps: AgentLoopDeps) {
     this.deps = deps;
@@ -290,6 +313,8 @@ class AgentRun {
     this.history = [this.systemMessage];
     this.indexAtStart = deps.memory === null ? null : memoryIndexSection(deps.memory.store.list());
     this.choiceRuns = deps.choices?.runs ?? 0;
+    this.toolMode = deps.config.answerFormat === "tool";
+    this.tools = this.toolMode ? [chooseActionTool(deps.memory !== null)] : [];
   }
 
   async run(): Promise<RunSummary> {
@@ -404,21 +429,28 @@ class AgentRun {
     if (!asked.ok) {
       return asked;
     }
-    const { reply, actionId, label, memory } = asked.value;
-    // The ops ran before the act, so their result shows even when the act times out or is refused.
-    this.pendingMemory = memoryResultSection(memory);
+    const { reply, actionId, label, memory, toolCall } = asked.value;
+    // The ops ran before the act, so their result shows even when the act times out or is refused. In tool mode the block
+    // joins the act's tool result instead, so nothing waits for the next move.
+    const memoryText = memoryResultSection(memory);
+    this.pendingMemory = this.toolMode ? null : memoryText;
     const actOutcome = await this.act(actionId);
     switch (actOutcome.kind) {
       case "ok":
         this.countTaken(actionId);
-        return this.acceptedMove(reply, actionId, label, actOutcome, memory);
+        return this.acceptedMove(reply, actionId, label, actOutcome, memory, memoryText, toolCall);
       case "refused":
-        return this.refusedMove(reply, actionId, actOutcome, memory);
+        return this.refusedMove(reply, actionId, actOutcome, memory, memoryText, toolCall);
       case "timeout": {
         const message = describe(actOutcome.error);
         await this.deps.artifacts.appendTurn(
           answeredTurn(reply, actionId, null, { result: "timeout", error: message }, memory),
         );
+        if (this.toolMode && toolCall !== null) {
+          const text = joinSections(TOOL_TIMEOUT_RESULT, memoryText);
+          this.history.push(toolResultMessage(toolCall, text));
+          this.pendingResult = text;
+        }
         return this.recoverStall(actOutcome.error, `act ${actionId}`);
       }
       case "failed": {
@@ -562,7 +594,7 @@ class AgentRun {
         return { ok: false, stop: { outcome: "interrupted", message: "interrupted" } };
       }
       const messages = [...this.history];
-      const sendsSchema = this.sendsSchema();
+      const sendsSchema = !this.toolMode && this.sendsSchema();
       const request: ChatRequest = {
         model: config.model,
         messages,
@@ -570,6 +602,7 @@ class AgentRun {
         maxOutputTokens: config.maxOutputTokens,
         temperature: config.temperature,
         providerRouting: config.providerRouting,
+        tools: this.tools,
         responseSchema: sendsSchema ? buildMoveSchema(legalIds, this.deps.memory !== null) : null,
         stream: config.stream,
       };
@@ -595,8 +628,11 @@ class AgentRun {
       }
 
       // An empty answer is retried with the identical request: nothing is added to the history, so the model sees
-      // the same conversation again.
-      if (isEmptyAnswer(reply.result.content)) {
+      // the same conversation again. In tool mode a reply with a call is not empty, whatever its content.
+      const empty = this.toolMode
+        ? reply.result.toolCalls.length === 0 && isEmptyAnswer(reply.result.content)
+        : isEmptyAnswer(reply.result.content);
+      if (empty) {
         const emptyError = "the answer was empty.";
         this.emit({ type: "answer", seq: observation.seq, actionId: null, label: null, invalid: emptyError });
         await this.deps.artifacts.appendTurn(answeredTurn(reply, null, emptyError, NOT_ATTEMPTED));
@@ -629,13 +665,57 @@ class AgentRun {
       }
 
       this.history.push(assistantMessage(reply.result, config.includeReasoningInHistory));
-      const parsed = parseAnswer(reply.result.content, legalIds);
+
+      if (!this.toolMode) {
+        const jsonParsed = parseAnswer(reply.result.content, legalIds);
+        if (this.overBudget()) {
+          await this.deps.artifacts.appendTurn(
+            answeredTurn(reply, jsonParsed.ok ? jsonParsed.actionId : null, parseErrorOf(jsonParsed), NOT_ATTEMPTED),
+          );
+          return { ok: false, stop: this.budgetStop() };
+        }
+        if (!jsonParsed.ok) {
+          this.emit({ type: "answer", seq: observation.seq, actionId: null, label: null, invalid: jsonParsed.error });
+          await this.deps.artifacts.appendTurn(answeredTurn(reply, null, jsonParsed.error, NOT_ATTEMPTED));
+          invalidAnswers += 1;
+          if (invalidAnswers > config.maxInvalidRetries) {
+            return {
+              ok: false,
+              stop: {
+                outcome: "agent_error",
+                message: `no valid answer after ${String(attempt)} requests: ${jsonParsed.error}`,
+              },
+            };
+          }
+          this.reAsks += 1;
+          this.notice(`re-asking for decision #${String(observation.seq)}: ${jsonParsed.error}`, observation.seq);
+          appended = { role: "user", content: reAskMessage(jsonParsed.error, legalIds) };
+          this.history.push(appended);
+          continue;
+        }
+
+        const jsonActionId = jsonParsed.actionId;
+        const jsonLabel = decision.actions.find((action) => action.id === jsonActionId)?.label ?? jsonActionId;
+        this.emit({ type: "answer", seq: observation.seq, actionId: jsonActionId, label: jsonLabel, invalid: null });
+        const jsonMemory = this.applyMemory(jsonParsed.memory, observation.seq);
+        return { ok: true, value: { reply, actionId: jsonActionId, label: jsonLabel, memory: jsonMemory, toolCall: null } };
+      }
+
+      // Tool mode: exactly one choose_action call is the answer. Its arguments are checked as a JSON answer object.
+      const calls = reply.result.toolCalls;
+      const parsed = parseToolAnswer(calls, legalIds);
       if (this.overBudget()) {
-        await this.deps.artifacts.appendTurn(answeredTurn(reply, parsed.ok ? parsed.actionId : null, parseErrorOf(parsed), NOT_ATTEMPTED));
+        await this.deps.artifacts.appendTurn(
+          answeredTurn(reply, parsed.ok ? parsed.actionId : null, parseErrorOf(parsed), NOT_ATTEMPTED),
+        );
         return { ok: false, stop: this.budgetStop() };
       }
       if (!parsed.ok) {
         this.emit({ type: "answer", seq: observation.seq, actionId: null, label: null, invalid: parsed.error });
+        // Every call the reply made is answered, so the history keeps the conversation a provider expects.
+        for (const call of calls) {
+          this.history.push(toolResultMessage(call, notExecutedResult(parsed.error)));
+        }
         await this.deps.artifacts.appendTurn(answeredTurn(reply, null, parsed.error, NOT_ATTEMPTED));
         invalidAnswers += 1;
         if (invalidAnswers > config.maxInvalidRetries) {
@@ -649,7 +729,7 @@ class AgentRun {
         }
         this.reAsks += 1;
         this.notice(`re-asking for decision #${String(observation.seq)}: ${parsed.error}`, observation.seq);
-        appended = { role: "user", content: reAskMessage(parsed.error, legalIds) };
+        appended = { role: "user", content: toolReAskMessage(parsed.error, legalIds) };
         this.history.push(appended);
         continue;
       }
@@ -658,7 +738,7 @@ class AgentRun {
       const label = decision.actions.find((action) => action.id === actionId)?.label ?? actionId;
       this.emit({ type: "answer", seq: observation.seq, actionId, label, invalid: null });
       const memory = this.applyMemory(parsed.memory, observation.seq);
-      return { ok: true, value: { reply, actionId, label, memory } };
+      return { ok: true, value: { reply, actionId, label, memory, toolCall: parsed.call } };
     }
   }
 
@@ -696,12 +776,18 @@ class AgentRun {
     await this.deps.artifacts.appendTurn(
       answeredTurn(asked.value.reply, asked.value.actionId, null, NOT_ATTEMPTED, asked.value.memory),
     );
+    this.recordFinalToolResult(asked.value);
     // A failed memory op is sent back once. The re-ask counts toward maxInvalidRetries; the outcome never changes.
     const failed = asked.value.memory.some((op) => !op.ok);
     if (!failed || this.deps.config.maxInvalidRetries < 1 || this.overBudget()) {
       return { ok: true, value: undefined };
     }
-    const reask: ChatMessage = { role: "user", content: memoryReAskMessage(asked.value.memory, action.id) };
+    const reask: ChatMessage = {
+      role: "user",
+      content: this.toolMode
+        ? toolMemoryReAskMessage(asked.value.memory, action.id)
+        : memoryReAskMessage(asked.value.memory, action.id),
+    };
     this.history.push(reask);
     this.reAsks += 1;
     this.notice("re-asking the final turn: a memory op failed", observation.seq);
@@ -712,7 +798,18 @@ class AgentRun {
     await this.deps.artifacts.appendTurn(
       answeredTurn(again.value.reply, again.value.actionId, null, NOT_ATTEMPTED, again.value.memory),
     );
+    this.recordFinalToolResult(again.value);
     return { ok: true, value: undefined };
+  }
+
+  // Answers the final turn's call in tool mode: the action is recorded, but the game is not acted on.
+  private recordFinalToolResult(answer: Answered): void {
+    const call = answer.toolCall;
+    if (!this.toolMode || call === null) {
+      return;
+    }
+    const text = joinSections(finalTurnToolResult(answer.actionId, answer.label), memoryResultSection(answer.memory));
+    this.history.push(toolResultMessage(call, text));
   }
 
   // Whether a move request sends the response schema: always in mode true, never in mode false, and in auto mode
@@ -729,9 +826,14 @@ class AgentRun {
     const previous = this.takePendingResult();
     const setup = this.takePendingSetup();
     const choices = this.choiceSection(observation);
+    const format = this.deps.config.answerFormat;
     if (!this.summarizeDue) {
       const direct = this.recall(observation);
-      const opening: ChatMessage = { role: "user", content: moveMessage(observation, previous, direct.text, setup, choices) };
+      // In tool mode the previous result was the last act's tool message, which is already in the history.
+      const opening: ChatMessage = {
+        role: "user",
+        content: moveMessage(observation, this.toolMode ? null : previous, format, direct.text, setup, choices),
+      };
       this.history.push(opening);
       return { ok: true, value: { message: opening, loaded: direct.paths } };
     }
@@ -742,7 +844,8 @@ class AgentRun {
     // The summary replaces the history, so the memories loaded in it are out of view and may load again.
     this.memoryLoaded.clear();
     const recalled = this.recall(observation);
-    const pending = moveMessage(observation, previous, recalled.text, setup, choices);
+    // The reset repeats the last act's result as text, in both modes: the history's tool message is dropped.
+    const pending = moveMessage(observation, previous, format, recalled.text, setup, choices);
     const memory = memoryResultSection(summary.value.memory);
     const reset: ChatMessage = {
       role: "user",
@@ -855,20 +958,24 @@ class AgentRun {
   }
 
   // Asks for a plain-text summary of the history. The reply may start with a memory block (section 5.1), whose ops run
-  // only once the summary is accepted. An empty summary is retried, then the run stops.
+  // only once the summary is accepted. An empty summary is retried, then the run stops. In tool mode a reply that calls
+  // choose_action is an invalid summary too: each call gets a tool result, then the text is asked for again.
   private async summarizeHistory(observation: Observation): Promise<Step<Summarized>> {
     const { config } = this.deps;
     const memoryOn = this.deps.memory !== null;
     const prompt: ChatMessage = {
       role: "user",
-      content: summaryRequestText(this.deps.summaryPrompt, memoryOn ? this.deps.summaryMemoryPrompt : null),
+      content: summaryRequestText(this.deps.summaryPrompt, memoryOn ? this.deps.summaryMemoryPrompt : null, this.toolMode),
     };
-    let emptyAnswers = 0;
+    // The prompt opens the summary in the history, so a retry after a forbidden call does not repeat the instruction.
+    this.history.push(prompt);
+    let appended: ChatMessage = prompt;
+    let invalidSummaries = 0;
     for (let attempt = 1; ; attempt += 1) {
       if (this.isAborted()) {
         return { ok: false, stop: { outcome: "interrupted", message: "interrupted" } };
       }
-      const messages = [...this.history, prompt];
+      const messages = [...this.history];
       const request: ChatRequest = {
         model: config.model,
         messages,
@@ -876,6 +983,7 @@ class AgentRun {
         maxOutputTokens: config.summaryMaxOutputTokens,
         temperature: config.temperature,
         providerRouting: config.providerRouting,
+        tools: this.tools,
         responseSchema: null,
         stream: config.stream,
       };
@@ -887,7 +995,7 @@ class AgentRun {
         model: config.model,
         historyLength: messages.length,
         structuredOutput: false,
-        appended: [prompt],
+        appended: [appended],
         memoryLoaded: [],
       };
       const called = await this.callModel(request, base);
@@ -895,6 +1003,31 @@ class AgentRun {
         return called;
       }
       const reply: Reply = { base, result: called.value };
+      if (reply.result.toolCalls.length > 0) {
+        const callError = "the summary called choose_action.";
+        this.history.push(assistantMessage(reply.result, config.includeReasoningInHistory));
+        for (const call of reply.result.toolCalls) {
+          this.history.push(toolResultMessage(call, SUMMARY_TOOL_RESULT));
+        }
+        await this.deps.artifacts.appendTurn(answeredTurn(reply, null, callError, NOT_ATTEMPTED));
+        if (this.overBudget()) {
+          return { ok: false, stop: this.budgetStop() };
+        }
+        invalidSummaries += 1;
+        if (invalidSummaries > config.maxInvalidRetries) {
+          return {
+            ok: false,
+            stop: {
+              outcome: "agent_error",
+              message: `no summary after ${String(attempt)} requests: ${callError}`,
+            },
+          };
+        }
+        const note: ChatMessage = { role: "user", content: SUMMARY_TOOL_RETRY_NOTE };
+        this.history.push(note);
+        appended = note;
+        continue;
+      }
       const parsed = parseSummaryReply(called.value.content ?? "", memoryOn);
       const emptyError = parsed.text === "" ? "the summary was empty." : null;
       if (this.overBudget()) {
@@ -909,8 +1042,8 @@ class AgentRun {
         this.emit({ type: "summary", index: this.summaries, text: parsed.text });
         return { ok: true, value: { text: parsed.text, memory } };
       }
-      emptyAnswers += 1;
-      if (emptyAnswers > config.maxInvalidRetries) {
+      invalidSummaries += 1;
+      if (invalidSummaries > config.maxInvalidRetries) {
         return {
           ok: false,
           stop: {
@@ -975,18 +1108,28 @@ class AgentRun {
     label: string,
     outcome: Extract<ActAttempt, { kind: "ok" }>,
     memory: MemoryOpOutcome[],
+    memoryText: string | null,
+    toolCall: ToolCall | null,
   ): Promise<Step<Observation>> {
     await this.deps.artifacts.appendTurn(
       answeredTurn(reply, actionId, null, { result: "ok", log: outcome.log }, memory),
     );
-    this.pendingResult = resultSection({ kind: "accepted", actionId, label }, outcome.log);
+    const result = resultSection({ kind: "accepted", actionId, label }, outcome.log);
+    if (this.toolMode && toolCall !== null) {
+      // The act's result answers the call. The pending result keeps it for a summary reset, which drops the tool message.
+      const text = joinSections(result, memoryText);
+      this.history.push(toolResultMessage(toolCall, text));
+      this.pendingResult = text;
+    } else {
+      this.pendingResult = result;
+    }
     this.emit({
       type: "act_result",
       seq: reply.base.seq,
       accepted: true,
       refusal: null,
       text: null,
-      lines: this.pendingResult.split("\n"),
+      lines: result.split("\n"),
       entries: outcome.entries,
     });
     this.decisions += 1;
@@ -1002,18 +1145,27 @@ class AgentRun {
     actionId: string,
     outcome: Extract<ActAttempt, { kind: "refused" }>,
     memory: MemoryOpOutcome[],
+    memoryText: string | null,
+    toolCall: ToolCall | null,
   ): Promise<Step<Observation>> {
     await this.deps.artifacts.appendTurn(
       answeredTurn(reply, actionId, null, { result: outcome.refusal, error: outcome.text }, memory),
     );
-    this.pendingResult = resultSection({ kind: "refused", refusal: outcome.refusal, text: outcome.text }, []);
+    const result = resultSection({ kind: "refused", refusal: outcome.refusal, text: outcome.text }, []);
+    if (this.toolMode && toolCall !== null) {
+      const text = joinSections(result, memoryText);
+      this.history.push(toolResultMessage(toolCall, text));
+      this.pendingResult = text;
+    } else {
+      this.pendingResult = result;
+    }
     this.emit({
       type: "act_result",
       seq: reply.base.seq,
       accepted: false,
       refusal: outcome.refusal,
       text: outcome.text,
-      lines: this.pendingResult.split("\n"),
+      lines: result.split("\n"),
       entries: [],
     });
     this.rejections += 1;
@@ -1143,7 +1295,24 @@ function assistantMessage(result: ChatResult, includeReasoning: boolean): ChatMe
   if (includeReasoning && result.reasoning !== null) {
     message.reasoning = result.reasoning;
   }
+  if (result.toolCalls.length > 0) {
+    message.toolCalls = result.toolCalls;
+  }
   return message;
+}
+
+// The tool message that answers one call. The call id is kept only when the provider supplied one.
+function toolResultMessage(call: ToolCall, content: string): ChatMessage {
+  const message: ChatMessage = { role: "tool", content, toolName: call.name };
+  if (call.id !== "") {
+    message.toolCallId = call.id;
+  }
+  return message;
+}
+
+// Joins the non-empty sections of one message with a blank line between them.
+function joinSections(...parts: (string | null)[]): string {
+  return parts.filter((part): part is string => part !== null && part !== "").join("\n\n");
 }
 
 function isEmptyAnswer(content: string | null): boolean {
@@ -1162,7 +1331,7 @@ function answeredTurn(
   memory: readonly MemoryOpOutcome[] = [],
 ): TurnRecord {
   const { base, result } = reply;
-  return {
+  const record: TurnRecord = {
     ...base,
     content: result.content,
     reasoning: result.reasoning,
@@ -1177,6 +1346,10 @@ function answeredTurn(
     act,
     memoryOps: memory.map(memoryLogOf),
   };
+  if (result.toolCalls.length > 0) {
+    record.toolCalls = result.toolCalls.map((call) => ({ name: call.name, arguments: call.arguments }));
+  }
+  return record;
 }
 
 function memoryLogOf(outcome: MemoryOpOutcome): MemoryOpLog {
