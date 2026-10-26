@@ -30,7 +30,7 @@
   ],
   "profile": "agent",
   "freshProfile": false,
-  "unlockAll": false,
+  "unlockAll": true,
   "startingDeck": {
     "mode": "weighted",
     "difficulty": 2,

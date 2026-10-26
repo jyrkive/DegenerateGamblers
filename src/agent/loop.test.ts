@@ -1447,19 +1447,42 @@ describe("runAgentRun: starting deck", () => {
     expect(out.bridge.acts).toEqual(["deck:clubs", "confirm_deck", "a"]);
   });
 
-  it("takes the lowest difficulty when the configured one is not offered", async () => {
+  it("stops with agent_error when the configured difficulty is not offered, and never takes the lowest chip", async () => {
     const out = await run({
       waits: [deckScreen(1, ["deck:hearts"])],
-      acts: [
-        actOk(deckScreen(2, ["difficulty:2", "difficulty:1"])),
-        actOk(makeObservation(3, ["a"])),
-        actOk(terminal(4, "run_won")),
-      ],
-      replies: [reply(ANSWER_A)],
+      acts: [actOk(deckScreen(2, ["difficulty:2", "difficulty:1"]))],
+      replies: [],
       config: { startingDeck: { mode: "harness", priority: ["hearts"], difficulty: 4 } },
     });
-    expect(out.bridge.acts).toEqual(["deck:hearts", "difficulty:1", "a"]);
-    expect(eventsOf(out, "setup")[1]).toMatchObject({ reason: "configured difficulty not offered: lowest offered" });
+    expect(out.summary.outcome).toBe("agent_error");
+    expect(out.summary.message).toBe("configured difficulty 4 is not offered; offered: difficulty:2, difficulty:1");
+    expect(out.bridge.acts).toEqual(["deck:hearts"]);
+    expect(out.model.requests).toHaveLength(0);
+  });
+
+  it("stops with agent_error when a difficulty of 1 or more is configured and the deck screen offers no chips", async () => {
+    const out = await run({
+      waits: [deckScreen(1, ["deck:hearts"])],
+      acts: [actOk(deckScreen(2, ["confirm_deck", "back"]))],
+      replies: [],
+      config: { startingDeck: { mode: "harness", priority: ["hearts"], difficulty: 2 } },
+    });
+    expect(out.summary.outcome).toBe("agent_error");
+    expect(out.summary.message).toBe("configured difficulty 2 is not offered; offered: no difficulty chips");
+    expect(out.bridge.acts).toEqual(["deck:hearts"]);
+    expect(out.model.requests).toHaveLength(0);
+  });
+
+  it("confirms the deck when no difficulty chips are offered and none is configured", async () => {
+    const out = await run({
+      waits: [deckScreen(1, ["deck:hearts", "back"])],
+      acts: [actOk(deckScreen(2, ["confirm_deck", "back"])), actOk(makeObservation(3, ["a"])), actOk(terminal(4, "run_won"))],
+      replies: [reply(ANSWER_A)],
+      config: { startingDeck: { mode: "harness", priority: ["hearts"], difficulty: null } },
+    });
+    expect(out.summary.outcome).toBe("won");
+    expect(out.bridge.acts).toEqual(["deck:hearts", "confirm_deck", "a"]);
+    expect(eventsOf(out, "setup")[1]).toMatchObject({ reason: "no difficulty chips: confirm the deck" });
   });
 
   it("never takes back: a deck_selection that offers only back stops the run before the model", async () => {

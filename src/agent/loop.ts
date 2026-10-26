@@ -515,19 +515,44 @@ class AgentRun {
   // history does not change: the action is taken, shown to the viewer as a setup event, and the observation it returns
   // is the next one to continue from. The deck comes first, then the difficulty (or confirm_deck) on the next screen.
   private async chooseSetup(observation: Observation, decision: Decision): Promise<Step<Observation>> {
-    const { startingDeck } = this.deps.config;
-    const choice =
-      this.setupStage === "deck"
-        ? this.chooseStartingDeck(decision.actions)
-        : chooseDifficulty(decision.actions, startingDeck.difficulty);
-    if (choice === null) {
-      const wanted = this.setupStage === "deck" ? "deck" : "difficulty or confirm_deck";
-      const offered = decision.actions.map((action) => action.id).join(", ");
-      return {
-        ok: false,
-        stop: { outcome: "agent_error", message: `the harness found no ${wanted} to choose on deck_selection; offered: ${offered}` },
-      };
+    const offered = decision.actions.map((action) => action.id).join(", ");
+    if (this.setupStage === "deck") {
+      const choice = this.chooseStartingDeck(decision.actions);
+      if (choice === null) {
+        return {
+          ok: false,
+          stop: { outcome: "agent_error", message: `the harness found no deck to choose on deck_selection; offered: ${offered}` },
+        };
+      }
+      return this.takeSetup(observation, choice);
     }
+    const pick = chooseDifficulty(decision.actions, this.deps.config.startingDeck.difficulty);
+    switch (pick.kind) {
+      case "chosen":
+        return this.takeSetup(observation, pick.choice);
+      case "not_offered": {
+        const chips = pick.offered.length === 0 ? "no difficulty chips" : pick.offered.join(", ");
+        return {
+          ok: false,
+          stop: {
+            outcome: "agent_error",
+            message: `configured difficulty ${String(pick.configured)} is not offered; offered: ${chips}`,
+          },
+        };
+      }
+      case "none":
+        return {
+          ok: false,
+          stop: {
+            outcome: "agent_error",
+            message: `the harness found no difficulty or confirm_deck to choose on deck_selection; offered: ${offered}`,
+          },
+        };
+    }
+  }
+
+  // Takes one chosen starting-screen action: the setup count check, the act, the viewer event and the log line.
+  private async takeSetup(observation: Observation, choice: SetupChoice): Promise<Step<Observation>> {
     if (this.setupActions >= MAX_SETUP_ACTIONS_IN_A_ROW) {
       return {
         ok: false,

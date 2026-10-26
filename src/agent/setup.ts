@@ -65,27 +65,42 @@ function weightedReason(taken: number, offered: number): string {
   return `weighted random deck (taken ${String(taken)} times before, ${String(offered)} decks offered)`;
 }
 
-// The difficulty the harness takes, on the screen after the deck: the configured level if offered, else the lowest
-// level offered. With no chips, confirm_deck. Null when neither is offered.
-export function chooseDifficulty(actions: readonly LegalAction[], difficulty: number | null): SetupChoice | null {
+// The result of chooseDifficulty. "chosen" takes choice. "not_offered" means a level is configured (1 to 4, or 0 when
+// chips are offered) but no chip for it is on the screen: offered lists the difficulty:<n> ids the screen does offer (empty
+// when there are no chips). "none" means the screen offers neither a chip nor confirm_deck.
+export type DifficultyPick =
+  | { kind: "chosen"; choice: SetupChoice }
+  | { kind: "not_offered"; configured: number; offered: readonly string[] }
+  | { kind: "none" };
+
+// The difficulty the harness takes, on the screen after the deck. A configured level must be offered: it is taken if it
+// is, else the result is not_offered. With none configured (null), the lowest level offered is taken. With no chips at
+// all, confirm_deck is taken when the configured level is 0 or null (a fresh profile has no chips; that is Play it Safe);
+// a configured level of 1 or more is not_offered.
+export function chooseDifficulty(actions: readonly LegalAction[], difficulty: number | null): DifficultyPick {
   const levels = actions.flatMap((action): { action: LegalAction; level: number }[] => {
     const level = difficultyLevelOf(action.id);
     return level === null ? [] : [{ action, level }];
   });
   if (levels.length > 0) {
-    const configured = difficulty === null ? undefined : levels.find((entry) => entry.level === difficulty);
-    if (configured !== undefined) {
-      return { action: configured.action, reason: "configured difficulty" };
+    if (difficulty === null) {
+      const lowest = levels.reduce((best, entry) => (entry.level < best.level ? entry : best));
+      return { kind: "chosen", choice: { action: lowest.action, reason: "no difficulty configured: lowest offered" } };
     }
-    const lowest = levels.reduce((best, entry) => (entry.level < best.level ? entry : best));
-    const reason = difficulty === null ? "no difficulty configured: lowest offered" : "configured difficulty not offered: lowest offered";
-    return { action: lowest.action, reason };
+    const configured = levels.find((entry) => entry.level === difficulty);
+    if (configured === undefined) {
+      return { kind: "not_offered", configured: difficulty, offered: levels.map((entry) => entry.action.id) };
+    }
+    return { kind: "chosen", choice: { action: configured.action, reason: "configured difficulty" } };
   }
   const confirm = actions.find((candidate) => candidate.id === "confirm_deck");
-  if (confirm !== undefined) {
-    return { action: confirm, reason: "no difficulty chips: confirm the deck" };
+  if (confirm === undefined) {
+    return { kind: "none" };
   }
-  return null;
+  if (difficulty === null || difficulty === 0) {
+    return { kind: "chosen", choice: { action: confirm, reason: "no difficulty chips: confirm the deck" } };
+  }
+  return { kind: "not_offered", configured: difficulty, offered: [] };
 }
 
 // The chip level of a difficulty:<n> action id, or null for any other id.

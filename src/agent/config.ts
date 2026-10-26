@@ -32,9 +32,10 @@ export type MemoryConfig = z.infer<typeof memoryConfigSchema>;
 
 // The starting deck (architecture.md section 4). Mode "model" leaves the deck_selection screen to the model. Mode
 // "harness" makes the loop choose: the first offered id of priority, else random_deck, else the first deck; then the
-// configured difficulty (null: the lowest one offered), or confirm_deck when no chips exist. Mode "weighted" draws the
-// deck at random from those offered, favouring the decks taken least in past runs (priority is ignored), then picks the
-// difficulty the same way. priority may be empty except in mode "harness".
+// configured difficulty, which must be offered (null: the lowest one offered). With no chips, confirm_deck is taken
+// when the difficulty is 0 or null; a difficulty of 1 or more that is not offered stops the run with agent_error. Mode
+// "weighted" draws the deck at random from those offered, favouring the decks taken least in past runs (priority is
+// ignored), then picks the difficulty the same way. priority may be empty except in mode "harness".
 export const startingDeckSchema = z
   .object({
     mode: z.enum(["model", "harness", "weighted"]),
