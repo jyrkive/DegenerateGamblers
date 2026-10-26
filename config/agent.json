@@ -1,7 +1,7 @@
 {
   "backend": "ollama",
-  "model": "deepseek-v4.1-flash",
-  "reasoningEffort": "high",
+  "model": "beam",
+  "reasoningEffort": "max",
   "maxOutputTokens": 65536,
   "temperature": null,
   "providerRouting": {},
@@ -33,7 +33,7 @@
   "unlockAll": true,
   "startingDeck": {
     "mode": "weighted",
-    "difficulty": 2,
+    "difficulty": 1,
     "priority": []
   },
   "timeScale": 1,
