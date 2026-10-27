@@ -42,7 +42,8 @@ const side = {
   nextDraw: null,
   luckyCharms: [{ id: 1, name: "Lucky Penny", x: null, text: "", clickable: false }],
   relics: [{ id: "001", name: "Bargaining Chip", text: "", clickable: true }],
-  lastTurnResult: "",
+  stood: false,
+  busted: false,
 };
 
 const encounter = {

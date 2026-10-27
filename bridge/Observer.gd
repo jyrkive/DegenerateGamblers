@@ -281,6 +281,12 @@ func _side_state(game_controller: Node, side: Node, is_player: bool) -> Dictiona
 		next_draw = _views.card_view(draw_pile[0], true)
 	var result_key := "player_last_turn_result" if is_player else "opponent_last_turn_result"
 	var result_value: Variant = _prop(game_controller, result_key, null)
+	var result_text := "" if result_value == null else str(result_value)
+	# "stay" and "no_input_possible" both count as stood (AfterRoundPhase.gd:44).
+	var stood: bool = result_text == "stay" or result_text == "no_input_possible"
+	var score: Variant = null if moon else int(side.get("score"))
+	# The game's bust rule (AfterRoundPhase.get_effective_score). Null while the score is hidden, so it leaks nothing.
+	var busted: Variant = null if score == null else int(score) > max_score
 	# The opponent's relic controller is never initialised, so only the player has relics.
 	var relics: Array[Dictionary] = []
 	if is_player:
@@ -290,7 +296,7 @@ func _side_state(game_controller: Node, side: Node, is_player: bool) -> Dictiona
 		"maxHp": int(side.get("max_hitpoints")),
 		"shield": int(side.get("shieldpoints")),
 		"chips": int(side.get("chips")),
-		"score": null if moon else int(side.get("score")),
+		"score": score,
 		"maxScore": max_score,
 		"advantage": int(side.get("advantage")),
 		"hand": _views.card_views(sleeve_pile) if is_player else [],
@@ -301,7 +307,8 @@ func _side_state(game_controller: Node, side: Node, is_player: bool) -> Dictiona
 		"nextDraw": next_draw,
 		"luckyCharms": _side_charms(side),
 		"relics": relics,
-		"lastTurnResult": "" if result_value == null else str(result_value),
+		"stood": stood,
+		"busted": busted,
 	}
 
 

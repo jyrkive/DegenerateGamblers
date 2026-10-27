@@ -10,6 +10,7 @@ const SCORE_UPDATE_NODE := "ScoreUpdate"
 const AFTER_ROUND_NODE := "AfterRoundPhase"
 const SCORE_CARD_NODE := "ScoreCard"
 const PLAYER_NODE := "Player"
+const OPPONENT_NODE := "Opponent"
 const PLAYER_RESULT := "player_last_turn_result"
 const OPPONENT_RESULT := "opponent_last_turn_result"
 const STAYED_RESULT := "stay"
@@ -96,6 +97,9 @@ var _bubbles: Dictionary = {}
 var _open: Dictionary = {}
 # True while the bridge performs the player's own stand action; the game's signal for that stand is then skipped.
 var _player_stand_open := false
+# True from the frame the foe's InputStand state is first seen until its has_stood arrives. The foe's stand is logged
+# on that frame, before its effects, so the has_stood emitted at the end of the same stand is skipped.
+var _foe_stand_open := false
 # Per sword, by instance id: whether it was shown last frame and the text it showed.
 var _swords: Dictionary = {}
 # Per lucky charm, by instance id: its back spiral's animation and frame in the last frame.
@@ -133,6 +137,7 @@ func track(ctx: Dictionary) -> Array[Dictionary]:
 	_connect_controller(controller)
 	var state := str(controller.get("current_state")) if is_instance_valid(controller) else ""
 	var entered_discard := state == DISCARD_STATE and _game_state != DISCARD_STATE
+	var entered_stand := state == INPUT_STAND_NODE and _game_state != INPUT_STAND_NODE
 	_game_state = state
 	var encounter := _in_encounter(controller)
 	_track_run(scene, controller, encounter, entries)
@@ -140,6 +145,8 @@ func track(ctx: Dictionary) -> Array[Dictionary]:
 	if encounter:
 		if entered_discard:
 			_log_stays(controller, entries)
+		if entered_stand:
+			_log_foe_stand(controller, entries)
 		_track_attributions(controller, entries)
 		_track_encounter(controller, entries, _run_deck_ids(macro))
 		_track_values(controller, entries)
@@ -194,6 +201,7 @@ func _forget_encounter() -> void:
 	# The burns whose text was still open are written before they are dropped, or the entry would reach the agent
 	# with no text at all. The encounter ending is the usual end of an act, so this is not a rare path.
 	_settle_burns()
+	_foe_stand_open = false
 	_side_values = {}
 	_cards = {}
 	_encounter_known = false
@@ -507,6 +515,17 @@ func _log_stays(controller: Node, entries: Array[Dictionary]) -> void:
 			if is_instance_valid(card) and card.get("card_locked") == true:
 				var shown := _visible_name(_shown_card_name(card, is_player, PILE_PLAY, moon))
 				entries.append(_entry("lock", "%s: %s stays in play (locked)" % [who, shown]))
+
+
+# The foe's stand, logged when its InputStand state is first seen. The game runs a normal stand's effects inside that
+# state and emits has_stood only from exit_state, after them, so logging on the has_stood would put the stand after
+# its own effects. The current_player check keeps a stand of the player's (or a forced one) out of this path.
+func _log_foe_stand(controller: Node, entries: Array[Dictionary]) -> void:
+	var acting: Variant = controller.get("current_player")
+	if not is_instance_valid(acting) or str(acting.get("name")) != OPPONENT_NODE:
+		return
+	_foe_stand_open = true
+	entries.append(_entry("stand", _stand_text(false, _result_stood(controller, PLAYER_RESULT))))
 
 
 # Damage and charm activations, read each frame of an encounter. They come before the value diffs, so a damage instance's
@@ -1235,6 +1254,11 @@ func _on_has_stood(current_player: Object, other_player: Object) -> void:
 		return
 	var is_player := _is_player(current_player)
 	if is_player and _player_stand_open:
+		return
+	# The foe's normal stand was logged when its state was seen (_log_foe_stand). A forced foe stand is not, because its
+	# state is never InputStand, so it logs here as before.
+	if not is_player and _foe_stand_open:
+		_foe_stand_open = false
 		return
 	var other_key := PLAYER_RESULT if _is_player(other_player) else OPPONENT_RESULT
 	_signalled.append(_entry("stand", _stand_text(is_player, _result_stood(_live_controller(), other_key))))

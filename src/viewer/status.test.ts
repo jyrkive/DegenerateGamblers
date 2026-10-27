@@ -20,7 +20,8 @@ function side(overrides: Partial<SideState> = {}): SideState {
     nextDraw: null,
     luckyCharms: [],
     relics: [],
-    lastTurnResult: "",
+    stood: false,
+    busted: false,
     ...overrides,
   };
 }

@@ -158,7 +158,10 @@ export const sideStateSchema = z.object({
   luckyCharms: z.array(sideLuckyCharmViewSchema),
   // The side's live relic controller list (player only; the opponent's is never initialised, so it is empty).
   relics: z.array(relicViewSchema),
-  lastTurnResult: z.string(),
+  // The side's last turn result is "stay" or "no_input_possible" (docs/architecture.md section 5.13).
+  stood: z.boolean(),
+  // score > maxScore (the game's bust rule); null while the score is hidden.
+  busted: z.boolean().nullable(),
 });
 export type SideState = z.infer<typeof sideStateSchema>;
 
