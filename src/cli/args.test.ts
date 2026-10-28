@@ -314,6 +314,7 @@ describe("parseCliArgs replay-decision", () => {
         outPath: undefined,
         dryRun: false,
         savePrompts: false,
+        withMemory: false,
       },
     });
   });
@@ -333,6 +334,7 @@ describe("parseCliArgs replay-decision", () => {
         "E:/reports/run-1.json",
         "--dry-run",
         "--save-prompts",
+        "--with-memory",
       ]),
     ).toEqual({
       kind: "replay-decision",
@@ -344,6 +346,7 @@ describe("parseCliArgs replay-decision", () => {
         outPath: "E:/reports/run-1.json",
         dryRun: true,
         savePrompts: true,
+        withMemory: true,
       },
     });
   });

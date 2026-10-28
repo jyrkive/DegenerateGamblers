@@ -1,7 +1,9 @@
 import { z } from "zod";
 import type { ChatMessage, ChatModel, ChatRequest, ChatUsage, ToolCall } from "../chat/types.js";
+import { isAlwaysMemory } from "../memory/conditions.js";
 import {
   MEMORY_OP_NAMES,
+  type Memory,
   type MemoryOpLog,
   type MemoryOpOutcome,
   type MemoryOpParse,
@@ -13,7 +15,9 @@ import { agentConfigSchema, type AgentConfig } from "./config.js";
 import { estimatePromptTokens, type TurnRecord } from "./loop.js";
 import type { TurnKind } from "./outcome.js";
 import {
+  alwaysMemoriesSection,
   buildSystemPrompt,
+  memoryIndexSection,
   memoryResultSection,
   notExecutedResult,
   resultSection,
@@ -31,8 +35,8 @@ const OBSERVATION_FENCE = /```json\n([\s\S]*?)\n```/;
 // The loop's parse error for an answer that was resent with the identical request; nothing is added to the history.
 const EMPTY_ANSWER_ERROR = "the answer was empty.";
 
-// The replay does not carry the live memory state into the system prompt. The recorded post-summary message already
-// holds the memory index the run saw, and fresh is deliberately the observation-only case.
+// Without --with-memory the replay carries no live memory state into the system prompt. The recorded post-summary
+// message already holds the memory index the run saw, and fresh is deliberately the observation-only case.
 export const REPLAY_MEMORY_NOTE =
   "the live memory index and always memories are not in the system prompt; the recorded summary and full messages " +
   "already carry the memory index, and fresh is deliberately observation-only";
@@ -44,19 +48,53 @@ export interface ReplayPromptFile {
   match: boolean;
 }
 
-export interface ReplaySystemPrompt {
+// The system prompt before the optional run-start memory part.
+export interface ReplayPromptFiles {
   text: string;
   files: ReplayPromptFile[];
   allMatch: boolean;
 }
 
-// The system prompt exactly as the run built it: the prompt files in config order, with {maxTextChars} filled in. The
-// current files' sha256 values are compared with the ones the run recorded, so a changed prompt is visible.
+// The memory part of the system prompt: a snapshot of the store as it was when the run started.
+export type ReplaySystemPromptMemory =
+  | {
+      included: false;
+      snapshot: null;
+      count: null;
+      always: null;
+      recordedCount: number | null;
+      characters: 0;
+      warning: null;
+    }
+  | {
+      included: true;
+      // The run's startedAt: the snapshot keeps the memories created at or before it.
+      snapshot: string;
+      // The memories in the snapshot, and how many of them are always memories.
+      count: number;
+      always: number;
+      // The count the run's config record wrote at run start; null when it recorded none.
+      recordedCount: number | null;
+      characters: number;
+      warning: string | null;
+    };
+
+export interface ReplaySystemPrompt {
+  text: string;
+  files: ReplayPromptFile[];
+  allMatch: boolean;
+  // The prompt files' characters, without the memory part.
+  promptFileCharacters: number;
+  memory: ReplaySystemPromptMemory;
+}
+
+// The prompt files' system prompt: config order, with {maxTextChars} filled in. The current files' sha256 values are
+// compared with the ones the run recorded, so a changed prompt is visible.
 export async function readReplaySystemPrompt(
   config: AgentConfig,
   recorded: readonly PromptFileHash[],
   baseDir: string,
-): Promise<ReplaySystemPrompt> {
+): Promise<ReplayPromptFiles> {
   const prompts = await readPromptFiles(config.promptFiles, baseDir);
   const fillPlaceholders = (text: string): string => text.replaceAll("{maxTextChars}", String(config.memory.maxTextChars));
   const recordedHashes = new Map(recorded.map((file) => [file.path, file.sha256]));
@@ -67,15 +105,98 @@ export async function readReplaySystemPrompt(
   return { text: buildSystemPrompt(prompts.texts.map(fillPlaceholders)), files, allMatch: files.every((file) => file.match) };
 }
 
+export interface RunStartMemoryPrompt {
+  // The memoryIndexSection + alwaysMemoriesSection text, joined as runOnce joined them.
+  text: string;
+  // The memories created at or before the run's start, and how many of them are always memories.
+  count: number;
+  always: number;
+}
+
+// The memory part of the system prompt as runOnce built it at run start, from the store's current contents filtered
+// to the memories that existed then. Timestamps are ISO strings, so the cutoff is a plain string comparison.
+export function buildRunStartMemoryPrompt(memories: readonly Memory[], startedAt: string): RunStartMemoryPrompt {
+  const snapshot = memories.filter((memory) => memory.createdAt <= startedAt);
+  const always = snapshot.filter((memory) => isAlwaysMemory(memory.conditions));
+  return {
+    text: [memoryIndexSection(snapshot), alwaysMemoriesSection(always)].join("\n\n"),
+    count: snapshot.length,
+    always: always.length,
+  };
+}
+
+export function systemPromptWithoutMemory(base: ReplayPromptFiles, recordedCount: number | null): ReplaySystemPrompt {
+  return {
+    text: base.text,
+    files: base.files,
+    allMatch: base.allMatch,
+    promptFileCharacters: base.text.length,
+    memory: {
+      included: false,
+      snapshot: null,
+      count: null,
+      always: null,
+      recordedCount,
+      characters: 0,
+      warning: null,
+    },
+  };
+}
+
+// The prompt files followed by the run-start memory part, as runOnce joined them. The filtered count is checked
+// against the count the run's config record wrote at start.
+export function systemPromptWithMemory(
+  base: ReplayPromptFiles,
+  memory: RunStartMemoryPrompt,
+  snapshot: string,
+  recordedCount: number | null,
+): ReplaySystemPrompt {
+  const warning =
+    recordedCount !== null && recordedCount !== memory.count
+      ? `the run's config recorded ${String(recordedCount)} memories at its start; the store now has ${String(memory.count)} created at or before it`
+      : null;
+  return {
+    text: buildSystemPrompt([base.text, memory.text]),
+    files: base.files,
+    allMatch: base.allMatch,
+    promptFileCharacters: base.text.length,
+    memory: {
+      included: true,
+      snapshot,
+      count: memory.count,
+      always: memory.always,
+      recordedCount,
+      characters: memory.text.length,
+      warning,
+    },
+  };
+}
+
+// The note the report gives for the memory part: the off case explains the omission, the on case names the snapshot
+// and says that later notes are left out.
+export function replayMemoryNote(memory: ReplaySystemPromptMemory): string {
+  if (!memory.included) {
+    return REPLAY_MEMORY_NOTE;
+  }
+  return (
+    `the system prompt includes the memory index and always memories created at or before the run's start ` +
+    `(${memory.snapshot}: ${String(memory.count)} memories, ${String(memory.always)} always); notes written during or ` +
+    "after the run are left out, and fresh still carries only the target observation as its user message"
+  );
+}
+
 const promptFileHashSchema = z.object({ path: z.string(), sha256: z.string() });
 const runConfigRecordSchema = z.object({
   config: agentConfigSchema,
   promptFiles: z.array(promptFileHashSchema),
+  memoryCount: z.number().int().nonnegative().nullable().optional(),
 });
 
 export interface StoredRunConfig {
   config: AgentConfig;
   promptFiles: PromptFileHash[];
+  // The memories in the store when the run started, as the config record wrote it; null when it recorded none.
+  memoryCount: number | null;
 }
 
 // The config record the run wrote: the effective AgentConfig and the prompt file hashes. A run without one cannot be
@@ -86,7 +207,11 @@ export function parseRunConfigRecord(value: unknown): StoredRunConfig {
     const issues = parsed.error.issues.map((issue) => `${issue.path.join(".") || "(root)"}: ${issue.message}`).join("; ");
     throw new Error(`the run's stored config cannot be replayed: ${issues}`);
   }
-  return parsed.data;
+  return {
+    config: parsed.data.config,
+    promptFiles: parsed.data.promptFiles,
+    memoryCount: parsed.data.memoryCount ?? null,
+  };
 }
 
 function isTurnKind(value: unknown): value is TurnKind {
@@ -594,10 +719,14 @@ export interface ReplayReport {
   recordedActionId: string | null;
   target: ReplayTargetReport;
   systemPrompt: {
+    // The full system prompt, including the memory part when --with-memory is on.
     characters: number;
+    // The prompt files alone, without the memory part.
+    promptFileCharacters: number;
     promptFiles: ReplayPromptFile[];
     allHashesMatch: boolean;
     memoryNote: string;
+    memory: ReplaySystemPromptMemory;
   };
   offeredActions: { id: string; label: string }[];
   variants: ReplayVariantReport[];
@@ -693,9 +822,11 @@ export async function replayDecision(input: ReplayDecisionInput): Promise<Replay
       },
       systemPrompt: {
         characters: input.systemPrompt.text.length,
+        promptFileCharacters: input.systemPrompt.promptFileCharacters,
         promptFiles: input.systemPrompt.files,
         allHashesMatch: input.systemPrompt.allMatch,
-        memoryNote: REPLAY_MEMORY_NOTE,
+        memoryNote: replayMemoryNote(input.systemPrompt.memory),
+        memory: input.systemPrompt.memory,
       },
       offeredActions,
       variants,

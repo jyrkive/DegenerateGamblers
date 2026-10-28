@@ -32,7 +32,7 @@ const USAGE = `usage:
                        [--stub-model first|random] [--seed <n>]
   npm run cli -- view <run id> [--port <n>]
   npm run cli -- replay-decision <run id> --seq <n> [--variants fresh,summary,full] [--repeat <n>]
-                                 [--out <path>] [--dry-run] [--save-prompts]
+                                 [--out <path>] [--dry-run] [--save-prompts] [--with-memory]
   npm run cli -- runs list
   npm run cli -- runs export <run id> [--out <dir>]
   npm run cli -- import-logs

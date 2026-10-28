@@ -76,6 +76,8 @@ export interface ReplayDecisionOptions {
   dryRun: boolean;
   // Keep the full messages in the report.
   savePrompts: boolean;
+  // Add the run-start memory index and always memories to the system prompt.
+  withMemory: boolean;
 }
 
 export type CliCommand =
@@ -170,6 +172,7 @@ function parseReplayDecisionOptions(args: readonly string[]): ReplayDecisionOpti
   let outPath: string | undefined;
   let dryRun = false;
   let savePrompts = false;
+  let withMemory = false;
   for (let index = 0; index < args.length; index += 1) {
     const flag = args[index] ?? "";
     switch (flag) {
@@ -195,6 +198,9 @@ function parseReplayDecisionOptions(args: readonly string[]): ReplayDecisionOpti
       case "--save-prompts":
         savePrompts = true;
         break;
+      case "--with-memory":
+        withMemory = true;
+        break;
       default:
         if (flag.startsWith("--")) {
           throw new Error(`unknown option "${flag}"`);
@@ -212,7 +218,7 @@ function parseReplayDecisionOptions(args: readonly string[]): ReplayDecisionOpti
   if (seq === undefined) {
     throw new Error("replay-decision needs --seq <n>, the seq of the recorded decision");
   }
-  return { runId, seq, variants, repeat, outPath, dryRun, savePrompts };
+  return { runId, seq, variants, repeat, outPath, dryRun, savePrompts, withMemory };
 }
 
 // The variants to replay, in the order given. A repeated name is replayed once.

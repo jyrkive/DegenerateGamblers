@@ -1,17 +1,24 @@
+import { existsSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ChatModel } from "../chat/types.js";
+import type { AgentConfig } from "../agent/config.js";
 import { loadEnvFileIfPresent } from "../agent/env.js";
 import { backendLabel, createModel } from "../agent/model.js";
 import {
+  buildRunStartMemoryPrompt,
   parseRunConfigRecord,
   parseTurnRecords,
   readReplaySystemPrompt,
   replayDecision,
+  systemPromptWithMemory,
+  systemPromptWithoutMemory,
   type ReplayReport,
   type ReplayVariantReport,
+  type RunStartMemoryPrompt,
 } from "../agent/replay.js";
+import { MemoryStore } from "../memory/store.js";
 import { LOGS_DB_PATH, OUTPUT_DIR } from "../logs/paths.js";
 import { LogStore } from "../logs/store.js";
 import type { ReplayDecisionOptions } from "./args.js";
@@ -42,7 +49,10 @@ async function replayStoredRun(store: LogStore, options: ReplayDecisionOptions):
   const stored = parseRunConfigRecord(run.config);
   const config = stored.config;
   const records = parseTurnRecords(store.readTurnLines(options.runId));
-  const systemPrompt = await readReplaySystemPrompt(config, stored.promptFiles, REPO_ROOT);
+  const promptFiles = await readReplaySystemPrompt(config, stored.promptFiles, REPO_ROOT);
+  const systemPrompt = options.withMemory
+    ? systemPromptWithMemory(promptFiles, readRunStartMemoryPrompt(config, run.startedAt), run.startedAt, stored.memoryCount)
+    : systemPromptWithoutMemory(promptFiles, stored.memoryCount);
 
   let model: ChatModel | null = null;
   if (!options.dryRun) {
@@ -84,7 +94,26 @@ async function replayStoredRun(store: LogStore, options: ReplayDecisionOptions):
   return 0;
 }
 
+// The memory part of the system prompt as the run had it at its start: the store's memories created at or before
+// run.startedAt. Only list() is called; a missing database is an error rather than a file this command creates.
+function readRunStartMemoryPrompt(config: AgentConfig, startedAt: string): RunStartMemoryPrompt {
+  if (!config.memory.enabled) {
+    throw new Error("the run had memory off; --with-memory needs a run whose config had memory.enabled true");
+  }
+  const database = resolve(REPO_ROOT, config.memory.database);
+  if (!existsSync(database)) {
+    throw new Error(`the run's memory database ${database} is missing; --with-memory does not create it`);
+  }
+  const memory = MemoryStore.open(database, { maxTextChars: config.memory.maxTextChars });
+  try {
+    return buildRunStartMemoryPrompt(memory.list(), startedAt);
+  } finally {
+    memory.close();
+  }
+}
+
 function printReport(report: ReplayReport, outPath: string): void {
+  const memory = report.systemPrompt.memory;
   console.log(
     `replay-decision: run ${report.runId}, seq ${String(report.seq)} (${report.target.kind}, ${report.target.phase}, ` +
       `turn ${String(report.target.turnNumber)})`,
@@ -99,8 +128,24 @@ function printReport(report: ReplayReport, outPath: string): void {
       .map((file) => `${file.path} ${file.match ? "match" : "MISMATCH"}`)
       .join(", ")}`,
   );
+  console.log(
+    `system prompt: ${String(report.systemPrompt.promptFileCharacters)} characters without memory` +
+      (memory.included ? `, ${String(report.systemPrompt.characters)} with it` : ""),
+  );
   console.log(`offered actions: ${report.offeredActions.map((action) => action.id).join(", ")}`);
-  console.log(`memory: ${report.systemPrompt.memoryNote}`);
+  if (memory.included) {
+    const recorded = memory.recordedCount === null ? "-" : String(memory.recordedCount);
+    console.log(
+      `memory: run-start snapshot at ${memory.snapshot}: ${String(memory.count)} memories ` +
+        `(${String(memory.always)} always), recorded ${recorded}`,
+    );
+  } else {
+    console.log("memory: not included");
+  }
+  console.log(`memory note: ${report.systemPrompt.memoryNote}`);
+  if (memory.warning !== null) {
+    console.log(`warning: ${memory.warning}`);
+  }
   console.log("");
   console.log(
     table(

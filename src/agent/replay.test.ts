@@ -1,25 +1,56 @@
 import { describe, expect, it, vi } from "vitest";
 import type { ChatMessage, ChatModel, ChatRequest, ChatResult } from "../chat/types.js";
 import { MemoryStore } from "../memory/store.js";
+import type { Memory, MemoryCondition } from "../memory/types.js";
 import { toolReply, makeObservation, testConfig } from "./test-support.js";
 import type { TurnRecord } from "./loop.js";
 import { chooseActionTool } from "./tool.js";
 import {
+  REPLAY_MEMORY_NOTE,
   REPLAY_VARIANTS,
   assistantMessageFromRecord,
   buildReplayCase,
   buildReplayVariants,
+  buildRunStartMemoryPrompt,
   offeredActionIds,
   parseObservationMessage,
   replayDecision,
+  replayMemoryNote,
   selectReplayTarget,
   stripObservationSection,
+  systemPromptWithMemory,
+  systemPromptWithoutMemory,
   toolResultMessages,
   toolResultText,
+  type ReplayPromptFiles,
+  type ReplaySystemPrompt,
 } from "./replay.js";
 
 function userMessage(content: string): ChatMessage {
   return { role: "user", content };
+}
+
+function promptFiles(text = "SYSTEM"): ReplayPromptFiles {
+  return { text, files: [], allMatch: true };
+}
+
+function noMemoryPrompt(text = "SYSTEM"): ReplaySystemPrompt {
+  return systemPromptWithoutMemory(promptFiles(text), null);
+}
+
+function memoryAt(path: string, createdAt: string, conditions: MemoryCondition[] = []): Memory {
+  const segment = path.split("/").at(-1) ?? path;
+  const title = `${segment.charAt(0).toUpperCase()}${segment.slice(1)}`;
+  return {
+    path,
+    title,
+    text: `${title} text`,
+    conditions,
+    createdAt,
+    updatedAt: createdAt,
+    authorRunId: null,
+    authorModel: null,
+  };
 }
 
 function moveText(seq: number, ids: readonly string[]): string {
@@ -298,6 +329,110 @@ describe("replay: message pieces", () => {
   });
 });
 
+const STARTED_AT = "2026-10-28T16:10:55.211Z";
+
+// The store as it stands now: three memories existed at STARTED_AT (the boundary included), two came later.
+function snapshotMemories(): Memory[] {
+  return [
+    memoryAt("cards/before", "2026-10-28T16:10:55.211Z"),
+    memoryAt("cards/early", "2026-10-28T10:00:00.000Z"),
+    memoryAt("cards/after", "2026-10-28T16:10:55.212Z"),
+    memoryAt("cards/later", "2026-10-28T17:46:28.574Z"),
+    memoryAt("strategy/always", "2026-10-28T09:00:00.000Z", [{ kind: "always", id: null }]),
+  ];
+}
+
+describe("replay: the run-start memory prompt", () => {
+  it("keeps the memories created at or before the start and puts the always ones in the full-text section", () => {
+    // Edited after the run started: createdAt, not updatedAt, decides membership.
+    const edited = memoryAt("cards/edited", "2026-10-28T09:00:00.000Z");
+    edited.updatedAt = "2026-10-28T18:00:00.000Z";
+    const built = buildRunStartMemoryPrompt([...snapshotMemories(), edited], STARTED_AT);
+    expect(built.count).toBe(4);
+    expect(built.always).toBe(1);
+    expect(built.text).toContain("## Memory index");
+    expect(built.text).toContain("cards/before: Before");
+    expect(built.text).toContain("cards/early: Early");
+    expect(built.text).toContain("cards/edited: Edited");
+    expect(built.text).not.toContain("cards/after");
+    expect(built.text).not.toContain("cards/later");
+    expect(built.text).toContain("## Always memories");
+    expect(built.text).toContain("### strategy/always: Always");
+    expect(built.text).not.toContain("### cards/before");
+  });
+
+  it("appends the snapshot to the prompt files and compares its count with the run's recorded count", () => {
+    const base = promptFiles("SYSTEM PROMPT");
+    const built = buildRunStartMemoryPrompt(snapshotMemories(), STARTED_AT);
+    const included = systemPromptWithMemory(base, built, STARTED_AT, built.count);
+    expect(included.text).toBe(`${base.text}\n\n${built.text}`);
+    expect(included.promptFileCharacters).toBe(base.text.length);
+    expect(included.memory).toEqual({
+      included: true,
+      snapshot: STARTED_AT,
+      count: 3,
+      always: 1,
+      recordedCount: 3,
+      characters: built.text.length,
+      warning: null,
+    });
+    expect(replayMemoryNote(included.memory)).toContain("3 memories, 1 always");
+    expect(replayMemoryNote(included.memory)).toContain(STARTED_AT);
+
+    const mismatched = systemPromptWithMemory(base, built, STARTED_AT, 520);
+    if (!mismatched.memory.included) {
+      throw new Error("the mismatched prompt should include memory");
+    }
+    expect(mismatched.memory.warning).toContain("520");
+    expect(mismatched.memory.warning).toContain("3");
+
+    const off = systemPromptWithoutMemory(base, 520);
+    expect(off.text).toBe(base.text);
+    expect(off.promptFileCharacters).toBe(base.text.length);
+    expect(off.memory).toEqual({
+      included: false,
+      snapshot: null,
+      count: null,
+      always: null,
+      recordedCount: 520,
+      characters: 0,
+      warning: null,
+    });
+    expect(replayMemoryNote(off.memory)).toBe(REPLAY_MEMORY_NOTE);
+  });
+
+  it("reports the snapshot counts and the system prompt sizes with and without the memory part", async () => {
+    const base = promptFiles("SYSTEM");
+    const built = buildRunStartMemoryPrompt(snapshotMemories(), STARTED_AT);
+    const systemPrompt = systemPromptWithMemory(base, built, STARTED_AT, 3);
+    const output = await replayDecision({
+      runId: "run-1",
+      seq: 3,
+      records: recordWindow(),
+      config: testConfig({ answerFormat: "tool" }),
+      systemPrompt,
+      variants: ["full"],
+      repeat: 1,
+      dryRun: true,
+      savePrompts: false,
+      model: null,
+    });
+    expect(output.report.systemPrompt.memory).toEqual({
+      included: true,
+      snapshot: STARTED_AT,
+      count: 3,
+      always: 1,
+      recordedCount: 3,
+      characters: built.text.length,
+      warning: null,
+    });
+    expect(output.report.systemPrompt.memoryNote).toContain("3 memories, 1 always");
+    expect(output.report.systemPrompt.promptFileCharacters).toBe("SYSTEM".length);
+    expect(output.report.systemPrompt.characters).toBe(systemPrompt.text.length);
+    expect(output.report.systemPrompt.characters).toBeGreaterThan(output.report.systemPrompt.promptFileCharacters);
+  });
+});
+
 class FakeModel implements ChatModel {
   readonly id = "fake";
   readonly requests: ChatRequest[] = [];
@@ -331,7 +466,7 @@ describe("replay: the probe", () => {
         seq: 2,
         records,
         config: testConfig({ answerFormat: "tool", memory: { enabled: true, database: ":memory:", maxTextChars: 2000 } }),
-        systemPrompt: { text: "SYSTEM", files: [], allMatch: true },
+        systemPrompt: noMemoryPrompt(),
         variants: ["full"],
         repeat: 1,
         dryRun: false,
@@ -369,11 +504,14 @@ describe("replay: the probe", () => {
       seq: 3,
       records,
       config: testConfig({ answerFormat: "tool" }),
-      systemPrompt: {
-        text: "SYSTEM",
-        files: [{ path: "prompts/system.md", sha256: "abc", recordedSha256: "abc", match: true }],
-        allMatch: true,
-      },
+      systemPrompt: systemPromptWithoutMemory(
+        {
+          text: "SYSTEM",
+          files: [{ path: "prompts/system.md", sha256: "abc", recordedSha256: "abc", match: true }],
+          allMatch: true,
+        },
+        520,
+      ),
       variants: REPLAY_VARIANTS,
       repeat: 1,
       dryRun: true,
