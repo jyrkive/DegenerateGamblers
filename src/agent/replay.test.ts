@@ -1,0 +1,393 @@
+import { describe, expect, it, vi } from "vitest";
+import type { ChatMessage, ChatModel, ChatRequest, ChatResult } from "../chat/types.js";
+import { MemoryStore } from "../memory/store.js";
+import { toolReply, makeObservation, testConfig } from "./test-support.js";
+import type { TurnRecord } from "./loop.js";
+import { chooseActionTool } from "./tool.js";
+import {
+  REPLAY_VARIANTS,
+  assistantMessageFromRecord,
+  buildReplayCase,
+  buildReplayVariants,
+  offeredActionIds,
+  parseObservationMessage,
+  replayDecision,
+  selectReplayTarget,
+  stripObservationSection,
+  toolResultMessages,
+  toolResultText,
+} from "./replay.js";
+
+function userMessage(content: string): ChatMessage {
+  return { role: "user", content };
+}
+
+function moveText(seq: number, ids: readonly string[]): string {
+  return [
+    "## Observation",
+    "```json",
+    JSON.stringify(makeObservation(seq, ids), null, 2),
+    "```",
+    "",
+    "Call choose_action exactly once with one of decision.actions[].id.",
+  ].join("\n");
+}
+
+function record(overrides: Partial<TurnRecord> & Pick<TurnRecord, "kind" | "seq">): TurnRecord {
+  const base: TurnRecord = {
+    kind: overrides.kind,
+    seq: overrides.seq,
+    phase: "encounter",
+    attempt: 1,
+    model: "test/model",
+    historyLength: 2,
+    structuredOutput: false,
+    appended: [],
+    content: null,
+    reasoning: null,
+    finishReason: "stop",
+    usage: null,
+    latencyMs: null,
+    provider: null,
+    generationId: null,
+    chosenActionId: null,
+    parseError: null,
+    modelError: null,
+    act: { result: "not_attempted" },
+    memoryOps: [],
+    memoryLoaded: [],
+  };
+  return { ...base, ...overrides };
+}
+
+function moveRecord(seq: number, ids: readonly string[], overrides: Partial<TurnRecord> = {}): TurnRecord {
+  return record({
+    kind: "move",
+    seq,
+    appended: [userMessage(moveText(seq, ids))],
+    toolCalls: [{ name: "choose_action", arguments: JSON.stringify({ actionId: ids[0] ?? "" }) }],
+    chosenActionId: ids[0] ?? null,
+    act: { result: "ok", log: ["one"] },
+    ...overrides,
+  });
+}
+
+function summaryRecord(seq: number): TurnRecord {
+  return record({
+    kind: "summary",
+    seq,
+    historyLength: 4,
+    appended: [userMessage("SUMMARIZE NOW")],
+    content: "A SUMMARY",
+  });
+}
+
+const RESET_PREFIX = "## Summary of the run so far\n\nA SUMMARY\n\n## Result\nAccepted: a (label a)\n- one";
+
+// The first move after a summary: its message opens with the summary and repeats the last act's result as text.
+function resetRecord(seq: number, ids: readonly string[]): TurnRecord {
+  return record({
+    kind: "move",
+    seq,
+    appended: [userMessage(`${RESET_PREFIX}\n\n${moveText(seq, ids)}`)],
+    toolCalls: [{ name: "choose_action", arguments: JSON.stringify({ actionId: ids[0] ?? "" }) }],
+    chosenActionId: ids[0] ?? null,
+    act: { result: "ok", log: ["one"] },
+  });
+}
+
+function recordWindow(): TurnRecord[] {
+  return [
+    moveRecord(1, ["a", "b"]),
+    summaryRecord(1),
+    resetRecord(1, ["a", "b"]),
+    moveRecord(2, ["a", "b"], { historyLength: 5 }),
+    moveRecord(3, ["x", "y"], { historyLength: 8, chosenActionId: "y" }),
+  ];
+}
+
+function variantNamed(records: readonly TurnRecord[], seq: number, name: string): ReturnType<typeof buildReplayCase>["variants"][number] {
+  const built = buildReplayCase(records, seq, "SYSTEM", true, REPLAY_VARIANTS);
+  const variant = built.variants.find((entry) => entry.name === name);
+  if (variant === undefined) {
+    throw new Error(`no variant ${name}`);
+  }
+  return variant;
+}
+
+describe("replay: turning recorded turns into a history", () => {
+  it("builds fresh from the target's appended messages only", () => {
+    const records = recordWindow();
+    const fresh = variantNamed(records, 3, "fresh");
+    expect(fresh.messages.map((message) => message.role)).toEqual(["system", "user"]);
+    expect(fresh.messages[0]).toEqual({ role: "system", content: "SYSTEM" });
+    expect(fresh.messages[1]?.content).toBe(moveText(3, ["x", "y"]));
+  });
+
+  it("builds summary from the first post-summary message with its observation section removed", () => {
+    const records = recordWindow();
+    const summary = variantNamed(records, 3, "summary");
+    expect(summary.messages.map((message) => message.role)).toEqual(["system", "user", "user"]);
+    expect(summary.messages[1]?.content).toBe(RESET_PREFIX);
+    expect(summary.messages[1]?.content).not.toContain("## Observation");
+    expect(summary.messages[2]?.content).toBe(moveText(3, ["x", "y"]));
+  });
+
+  it("builds full from every appended message and assistant reply of the window, with a tool result per move", () => {
+    const records = recordWindow();
+    const full = variantNamed(records, 3, "full");
+    expect(full.messages.map((message) => message.role)).toEqual([
+      "system",
+      "user",
+      "assistant",
+      "tool",
+      "user",
+      "assistant",
+      "tool",
+      "user",
+    ]);
+    expect(full.messages[1]?.content).toContain(RESET_PREFIX);
+    expect(full.messages[2]).toEqual({
+      role: "assistant",
+      content: "",
+      toolCalls: [{ id: "", name: "choose_action", arguments: '{"actionId":"a"}' }],
+    });
+    expect(full.messages[3]).toEqual({
+      role: "tool",
+      content: "## Result\nAccepted: a (label a)\n- one",
+      toolName: "choose_action",
+    });
+    expect(full.messages[4]?.content).toBe(moveText(2, ["a", "b"]));
+    // The target's own reply is not part of the request it answered.
+    expect(full.messages.at(-1)?.content).toBe(moveText(3, ["x", "y"]));
+  });
+
+  it("checks the full history against the target's historyLength and warns on a mismatch", () => {
+    const records = recordWindow();
+    const full = variantNamed(records, 3, "full");
+    expect(full.messages).toHaveLength(8);
+    expect(full.targetHistoryLength).toBe(8);
+    expect(full.historyLengthMatches).toBe(true);
+    expect(full.warning).toBeNull();
+
+    const mismatched = recordWindow();
+    const target = mismatched[4];
+    if (target === undefined) {
+      throw new Error("the window lost its target");
+    }
+    target.historyLength = 9;
+    const warned = variantNamed(mismatched, 3, "full");
+    expect(warned.historyLengthMatches).toBe(false);
+    expect(warned.warning).toContain("8");
+    expect(warned.warning).toContain("9");
+  });
+
+  it("starts full at the run's first move and falls back to fresh when there is no summary", () => {
+    const records = [moveRecord(1, ["a", "b"]), moveRecord(2, ["x", "y"], { historyLength: 5 })];
+    const built = buildReplayCase(records, 2, "SYSTEM", false, REPLAY_VARIANTS);
+    const byName = new Map(built.variants.map((variant) => [variant.name, variant]));
+    const fresh = byName.get("fresh");
+    const summary = byName.get("summary");
+    const full = byName.get("full");
+    expect(summary?.messages).toEqual(fresh?.messages);
+    expect(full?.messages.map((message) => message.role)).toEqual([
+      "system",
+      "user",
+      "assistant",
+      "tool",
+      "user",
+    ]);
+    expect(full?.historyLengthMatches).toBe(true);
+  });
+
+  it("targets the last attempt of a re-asked decision", () => {
+    const records = [
+      moveRecord(1, ["a"]),
+      summaryRecord(1),
+      moveRecord(1, ["a"]),
+      moveRecord(1, ["a"], { attempt: 2, appended: [userMessage("RETRY")], historyLength: 5 }),
+    ];
+    const window = selectReplayTarget(records, 1);
+    expect(window.targetIndex).toBe(3);
+    expect(window.target.attempt).toBe(2);
+    expect(window.targetTurnNumber).toBe(4);
+    expect(window.summaryTurnNumber).toBe(2);
+    expect(window.firstPostSummaryMoveIndex).toBe(2);
+    const full = buildReplayVariants(records, window, "SYSTEM", false, ["full"])[0];
+    expect(full?.messages.at(-1)?.content).toBe("RETRY");
+    // The observation of the decision comes from the message that opened attempt 1, not from the re-ask.
+    expect(parseObservationMessage(String(full?.messages[1]?.content))?.seq).toBe(1);
+  });
+
+  it("leaves out an empty answer's record, which added nothing to the history", () => {
+    const reset = userMessage(`${RESET_PREFIX}\n\n${moveText(1, ["a"])}`);
+    const records = [
+      moveRecord(1, ["a"]),
+      summaryRecord(1),
+      record({ kind: "move", seq: 1, appended: [reset], content: "", parseError: "the answer was empty." }),
+      record({ kind: "move", seq: 1, attempt: 2, appended: [reset], historyLength: 2 }),
+    ];
+    const window = selectReplayTarget(records, 1);
+    expect(window.targetIndex).toBe(3);
+    const full = buildReplayVariants(records, window, "SYSTEM", false, ["full"])[0];
+    expect(full?.messages.map((message) => message.role)).toEqual(["system", "user"]);
+    expect(full?.historyLengthMatches).toBe(true);
+  });
+});
+
+describe("replay: message pieces", () => {
+  it("strips the observation section and nothing else", () => {
+    expect(stripObservationSection(`BEFORE\n\n${moveText(1, ["a"])}`)).toBe("BEFORE");
+    expect(stripObservationSection("no observation here")).toBe("no observation here");
+  });
+
+  it("adds reasoning to an assistant message only when the config keeps it", () => {
+    const target = moveRecord(1, ["a"], { reasoning: "because" });
+    expect(assistantMessageFromRecord(target, true)).toEqual({
+      role: "assistant",
+      content: "",
+      reasoning: "because",
+      toolCalls: [{ id: "", name: "choose_action", arguments: '{"actionId":"a"}' }],
+    });
+    expect(assistantMessageFromRecord(target, false)).toEqual({
+      role: "assistant",
+      content: "",
+      toolCalls: [{ id: "", name: "choose_action", arguments: '{"actionId":"a"}' }],
+    });
+  });
+
+  it("synthesizes the tool result from the act and the answer's memory ops", () => {
+    const observation = makeObservation(1, ["a", "b"]);
+    const accepted = moveRecord(1, ["a", "b"], { act: { result: "ok", log: ["one", "two"] } });
+    expect(toolResultText(accepted, observation)).toBe("## Result\nAccepted: a (label a)\n- one\n- two");
+    expect(toolResultMessages(accepted, observation)).toEqual([
+      { role: "tool", content: "## Result\nAccepted: a (label a)\n- one\n- two", toolName: "choose_action" },
+    ]);
+
+    const withMemory = moveRecord(1, ["a"], {
+      memoryOps: [{ op: "save", path: "cards/knife", ok: true, created: ["cards"] }],
+    });
+    expect(toolResultText(withMemory, observation)).toBe(
+      "## Result\nAccepted: a (label a)\n- one\n\n## Memory\n- saved cards/knife (created cards)",
+    );
+
+    const refused = moveRecord(1, ["a"], { act: { result: "action_rejected", error: "nope" } });
+    expect(toolResultText(refused, observation)).toBe("## Result\nRefused (action_rejected): nope\n- (no messages)");
+  });
+
+  it("extracts the offered action ids and the observation from a move message", () => {
+    const observation = makeObservation(7, ["a", "b"]);
+    expect(offeredActionIds(observation)).toEqual(["a", "b"]);
+    expect(offeredActionIds({ ...observation, decision: null })).toEqual([]);
+    expect(parseObservationMessage(moveText(7, ["a", "b"]))).toEqual(observation);
+    expect(parseObservationMessage("no observation")).toBeNull();
+  });
+
+  it("ignores a marker that appears inside the observation's own text", () => {
+    const observation = makeObservation(7, ["a", "b"], { dialogue: "## Observation is the heading" });
+    const text = [
+      "## Observation",
+      "```json",
+      JSON.stringify(observation, null, 2),
+      "```",
+      "",
+      "Call choose_action exactly once with one of decision.actions[].id.",
+    ].join("\n");
+    expect(parseObservationMessage(text)).toEqual(observation);
+    expect(stripObservationSection(`BEFORE\n\n${text}`)).toBe("BEFORE");
+  });
+});
+
+class FakeModel implements ChatModel {
+  readonly id = "fake";
+  readonly requests: ChatRequest[] = [];
+  private readonly result: ChatResult;
+
+  constructor(result: ChatResult) {
+    this.result = result;
+  }
+
+  complete(req: ChatRequest): Promise<ChatResult> {
+    this.requests.push(req);
+    return Promise.resolve(this.result);
+  }
+}
+
+describe("replay: the probe", () => {
+  it("parses a choose_action reply, compares it with the recorded action, and never touches the memory store", async () => {
+    const records = [
+      moveRecord(1, ["a", "b"]),
+      summaryRecord(1),
+      moveRecord(1, ["a", "b"]),
+      moveRecord(2, ["a", "b"], { historyLength: 5 }),
+    ];
+    const model = new FakeModel(
+      toolReply("a", { memory: [{ op: "save", path: "note", title: "Note", text: "n", conditions: [] }] }),
+    );
+    const apply = vi.spyOn(MemoryStore.prototype, "apply");
+    try {
+      const output = await replayDecision({
+        runId: "run-1",
+        seq: 2,
+        records,
+        config: testConfig({ answerFormat: "tool", memory: { enabled: true, database: ":memory:", maxTextChars: 2000 } }),
+        systemPrompt: { text: "SYSTEM", files: [], allMatch: true },
+        variants: ["full"],
+        repeat: 1,
+        dryRun: false,
+        savePrompts: false,
+        model,
+      });
+      const variant = output.report.variants[0];
+      expect(variant?.name).toBe("full");
+      expect(variant?.messages).toBeUndefined();
+      expect(variant?.messageCount).toBe(5);
+      const repeat = variant?.repeats[0];
+      expect(repeat?.actionId).toBe("a");
+      expect(repeat?.matchesRecorded).toBe(true);
+      expect(repeat?.parseError).toBeNull();
+      expect(repeat?.modelError).toBeNull();
+      expect(repeat?.memoryOps).toHaveLength(1);
+      expect(repeat?.memoryOps[0]?.ok).toBe(true);
+      expect(output.attemptedCalls).toBe(1);
+      expect(output.failedCalls).toBe(0);
+      expect(apply).not.toHaveBeenCalled();
+
+      const request = model.requests[0];
+      expect(request?.responseSchema).toBeNull();
+      expect(request?.tools).toEqual([chooseActionTool(true)]);
+      expect(request?.messages).toHaveLength(5);
+    } finally {
+      apply.mockRestore();
+    }
+  });
+
+  it("builds the report without a model in a dry run", async () => {
+    const records = recordWindow();
+    const output = await replayDecision({
+      runId: "run-1",
+      seq: 3,
+      records,
+      config: testConfig({ answerFormat: "tool" }),
+      systemPrompt: {
+        text: "SYSTEM",
+        files: [{ path: "prompts/system.md", sha256: "abc", recordedSha256: "abc", match: true }],
+        allMatch: true,
+      },
+      variants: REPLAY_VARIANTS,
+      repeat: 1,
+      dryRun: true,
+      savePrompts: true,
+      model: null,
+    });
+    expect(output.attemptedCalls).toBe(0);
+    expect(output.report.recordedActionId).toBe("y");
+    expect(output.report.target.summaryTurnNumber).toBe(2);
+    expect(output.report.offeredActions.map((action) => action.id)).toEqual(["x", "y"]);
+    expect(output.report.variants.map((variant) => variant.messageCount)).toEqual([2, 3, 8]);
+    const full = output.report.variants[2];
+    expect(full?.historyLengthMatches).toBe(true);
+    expect(full?.messages).toHaveLength(8);
+    expect(full?.repeats).toEqual([]);
+  });
+});

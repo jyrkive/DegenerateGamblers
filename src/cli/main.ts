@@ -31,6 +31,8 @@ const USAGE = `usage:
   npm run cli -- agent [--config <path>] [--runs <n>] [--profile <name>] [--max-decisions <n>]
                        [--stub-model first|random] [--seed <n>]
   npm run cli -- view <run id> [--port <n>]
+  npm run cli -- replay-decision <run id> --seq <n> [--variants fresh,summary,full] [--repeat <n>]
+                                 [--out <path>] [--dry-run] [--save-prompts]
   npm run cli -- runs list
   npm run cli -- runs export <run id> [--out <dir>]
   npm run cli -- import-logs
@@ -82,6 +84,11 @@ async function main(): Promise<void> {
   if (command.kind === "view") {
     const { runView } = await import("../viewer/view.js");
     process.exitCode = await runView(command.options);
+    return;
+  }
+  if (command.kind === "replay-decision") {
+    const { runReplayDecision } = await import("./replay-commands.js");
+    process.exitCode = await runReplayDecision(command.options);
     return;
   }
   if (command.kind === "runs-list" || command.kind === "runs-export" || command.kind === "import-logs") {

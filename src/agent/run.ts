@@ -5,9 +5,6 @@ import { BridgeConnectionError, BridgeError, BridgeProtocolError } from "../brid
 import { launchGame, type GameLaunch } from "../launcher/index.js";
 import { AGENT_RUNS_DIR, LOGS_DB_PATH } from "../logs/paths.js";
 import { LogStore } from "../logs/store.js";
-import { DeepSeekClient } from "../deepseek/client.js";
-import { OllamaClient } from "../ollama/client.js";
-import { OpenRouterClient } from "../openrouter/client.js";
 import { StubModel, type StubKind } from "../chat/stub.js";
 import type { ChatModel } from "../chat/types.js";
 import { isAlwaysMemory } from "../memory/conditions.js";
@@ -20,6 +17,7 @@ import type { ViewerEventBody } from "../viewer/events.js";
 import { RunArtifacts, readGitCommit, readPromptFiles, type PromptFileHash } from "./artifacts.js";
 import { loadAgentConfig, type AgentConfig } from "./config.js";
 import { loadEnvFileIfPresent } from "./env.js";
+import { backendLabel, createModel } from "./model.js";
 import type { RunOutcome } from "./outcome.js";
 import { runAgentRun, type RunSummary } from "./loop.js";
 import { alwaysMemoriesSection, buildSystemPrompt, memoryIndexSection } from "./prompt.js";
@@ -198,7 +196,7 @@ async function runOnce(
 ): Promise<RunOutcome> {
   const startedAt = new Date();
   const seed = setup.seed === undefined ? undefined : setup.seed + runIndex - 1;
-  const model = createModel(setup, seed);
+  const model = createRunModel(setup, seed);
   const config: AgentConfig = setup.stubKind === undefined ? setup.config : { ...setup.config, model: model.id };
   const artifacts = RunArtifacts.create({
     store: logs,
@@ -347,34 +345,11 @@ function finishViewer(sink: RunViewer, summary: RunSummary): void {
   sink.emit(finished);
 }
 
-function backendLabel(backend: AgentConfig["backend"]): string {
-  switch (backend) {
-    case "openrouter":
-      return "OpenRouter";
-    case "deepseek":
-      return "DeepSeek";
-    case "ollama":
-      return "Ollama";
-  }
-}
-
-function createModel(setup: AgentSetup, seed: number | undefined): ChatModel {
+function createRunModel(setup: AgentSetup, seed: number | undefined): ChatModel {
   if (setup.stubKind !== undefined) {
     return new StubModel(setup.stubKind, seed ?? 0);
   }
-  const options = {
-    apiKey: setup.apiKey,
-    requestTimeoutMs: setup.config.requestTimeoutMs,
-    httpRetries: setup.config.httpRetries,
-  };
-  switch (setup.config.backend) {
-    case "openrouter":
-      return new OpenRouterClient(options);
-    case "deepseek":
-      return new DeepSeekClient(options);
-    case "ollama":
-      return new OllamaClient(options);
-  }
+  return createModel(setup.config, setup.apiKey);
 }
 
 function configRecord(

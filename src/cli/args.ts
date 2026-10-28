@@ -2,6 +2,7 @@ import type { LaunchOptions } from "../launcher/index.js";
 import type { MemoryViewOptions } from "../viewer/memory-view.js";
 import type { ViewOptions } from "../viewer/view.js";
 import { STUB_KINDS, type StubKind } from "../chat/stub.js";
+import { REPLAY_VARIANTS, type ReplayVariant } from "../agent/replay.js";
 
 export const DEFAULT_SMOKE_PROFILE = "smoke";
 export const DEFAULT_MAX_DECISIONS = 200;
@@ -61,6 +62,22 @@ export interface LaunchViewerOptions {
   port: number | undefined;
 }
 
+// One stored decision replayed through its run's model (src/agent/replay.ts).
+export interface ReplayDecisionOptions {
+  runId: string;
+  seq: number;
+  // The context variants to rebuild; at least one.
+  variants: ReplayVariant[];
+  // How many times each variant is sent to the model.
+  repeat: number;
+  // The report path as given. Undefined means output/replay/<run id>-seq<n>.json.
+  outPath: string | undefined;
+  // Build the variants and the report without reading the key or calling the model.
+  dryRun: boolean;
+  // Keep the full messages in the report.
+  savePrompts: boolean;
+}
+
 export type CliCommand =
   | { kind: "help" }
   | { kind: "launch"; options: LaunchOptions; viewer: LaunchViewerOptions }
@@ -75,7 +92,8 @@ export type CliCommand =
   | { kind: "memory-clear" }
   | { kind: "memory-delete"; paths: string[] }
   | { kind: "memory-view"; options: MemoryViewOptions }
-  | { kind: "choices-list" };
+  | { kind: "choices-list" }
+  | { kind: "replay-decision"; options: ReplayDecisionOptions };
 
 export function parseCliArgs(argv: readonly string[]): CliCommand {
   const [command, ...rest] = argv;
@@ -97,6 +115,9 @@ export function parseCliArgs(argv: readonly string[]): CliCommand {
   }
   if (command === "view") {
     return { kind: "view", options: parseViewOptions(rest) };
+  }
+  if (command === "replay-decision") {
+    return { kind: "replay-decision", options: parseReplayDecisionOptions(rest) };
   }
   if (command === "runs") {
     return parseRunsCommand(rest);
@@ -139,6 +160,81 @@ function parseViewOptions(args: readonly string[]): ViewOptions {
     throw new Error("view needs a run id, e.g. view <run id> (see runs list)");
   }
   return { run, port };
+}
+
+function parseReplayDecisionOptions(args: readonly string[]): ReplayDecisionOptions {
+  let runId: string | undefined;
+  let seq: number | undefined;
+  let variants: ReplayVariant[] = [...REPLAY_VARIANTS];
+  let repeat = 1;
+  let outPath: string | undefined;
+  let dryRun = false;
+  let savePrompts = false;
+  for (let index = 0; index < args.length; index += 1) {
+    const flag = args[index] ?? "";
+    switch (flag) {
+      case "--seq":
+        seq = parsePositiveInteger(readValue(args, index, flag), flag);
+        index += 1;
+        break;
+      case "--variants":
+        variants = parseReplayVariants(readValue(args, index, flag));
+        index += 1;
+        break;
+      case "--repeat":
+        repeat = parsePositiveInteger(readValue(args, index, flag), flag);
+        index += 1;
+        break;
+      case "--out":
+        outPath = readValue(args, index, flag);
+        index += 1;
+        break;
+      case "--dry-run":
+        dryRun = true;
+        break;
+      case "--save-prompts":
+        savePrompts = true;
+        break;
+      default:
+        if (flag.startsWith("--")) {
+          throw new Error(`unknown option "${flag}"`);
+        }
+        if (runId === undefined) {
+          runId = flag;
+        } else {
+          throw new Error(`unexpected argument "${flag}"`);
+        }
+    }
+  }
+  if (runId === undefined) {
+    throw new Error("replay-decision needs a run id, e.g. replay-decision <run id> --seq <n> (see runs list)");
+  }
+  if (seq === undefined) {
+    throw new Error("replay-decision needs --seq <n>, the seq of the recorded decision");
+  }
+  return { runId, seq, variants, repeat, outPath, dryRun, savePrompts };
+}
+
+// The variants to replay, in the order given. A repeated name is replayed once.
+function parseReplayVariants(text: string): ReplayVariant[] {
+  const names = text
+    .split(",")
+    .map((part) => part.trim())
+    .filter((part) => part !== "");
+  if (names.length === 0) {
+    throw new Error(`--variants needs at least one of ${REPLAY_VARIANTS.join(", ")}`);
+  }
+  const variants: ReplayVariant[] = [];
+  for (const name of names) {
+    const found = REPLAY_VARIANTS.find((variant) => variant === name);
+    if (found === undefined) {
+      throw new Error(`--variants must list ${REPLAY_VARIANTS.join(", ")}, got "${name}"`);
+    }
+    if (!variants.includes(found)) {
+      variants.push(found);
+    }
+  }
+  return variants;
 }
 
 function parseRunsCommand(args: readonly string[]): CliCommand {

@@ -302,6 +302,66 @@ describe("parseCliArgs runs and import-logs", () => {
   });
 });
 
+describe("parseCliArgs replay-decision", () => {
+  it("uses the defaults: a run id, --seq, and all three variants once", () => {
+    expect(parseCliArgs(["replay-decision", "20261028T161055Z-1", "--seq", "558"])).toEqual({
+      kind: "replay-decision",
+      options: {
+        runId: "20261028T161055Z-1",
+        seq: 558,
+        variants: ["fresh", "summary", "full"],
+        repeat: 1,
+        outPath: undefined,
+        dryRun: false,
+        savePrompts: false,
+      },
+    });
+  });
+
+  it("parses every flag and keeps the variant order, dropping a repeated name", () => {
+    expect(
+      parseCliArgs([
+        "replay-decision",
+        "run-1",
+        "--seq",
+        "12",
+        "--variants",
+        "full, fresh,full",
+        "--repeat",
+        "3",
+        "--out",
+        "E:/reports/run-1.json",
+        "--dry-run",
+        "--save-prompts",
+      ]),
+    ).toEqual({
+      kind: "replay-decision",
+      options: {
+        runId: "run-1",
+        seq: 12,
+        variants: ["full", "fresh"],
+        repeat: 3,
+        outPath: "E:/reports/run-1.json",
+        dryRun: true,
+        savePrompts: true,
+      },
+    });
+  });
+
+  it("rejects a missing run id, a missing seq, an unknown variant and bad numbers", () => {
+    expect(() => parseCliArgs(["replay-decision", "--seq", "1"])).toThrow(/needs a run id/);
+    expect(() => parseCliArgs(["replay-decision", "run-1"])).toThrow(/needs --seq/);
+    expect(() => parseCliArgs(["replay-decision", "run-1", "--seq", "1", "--variants", "long"])).toThrow(
+      /--variants must list/,
+    );
+    expect(() => parseCliArgs(["replay-decision", "run-1", "--seq", "1", "--variants", ","])).toThrow(/at least one/);
+    expect(() => parseCliArgs(["replay-decision", "run-1", "--seq", "0"])).toThrow(/positive number/);
+    expect(() => parseCliArgs(["replay-decision", "run-1", "--seq", "1", "--repeat", "0"])).toThrow(/positive number/);
+    expect(() => parseCliArgs(["replay-decision", "run-1", "--seq", "1", "--nope"])).toThrow(/unknown option/);
+    expect(() => parseCliArgs(["replay-decision", "run-1", "run-2", "--seq", "1"])).toThrow(/unexpected argument/);
+  });
+});
+
 describe("parseCliArgs memory", () => {
   it("parses memory list and memory clear", () => {
     expect(parseCliArgs(["memory", "list"])).toEqual({ kind: "memory-list" });
