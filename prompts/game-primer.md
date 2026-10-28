@@ -31,8 +31,6 @@ An encounter is a game of blackjack against one foe, played in rounds. Each of y
 - Click a Unique Chip that is clickable (`activate_relic`). This only works with some Unique Chips and costs either chips or HP.
 - Click a Lucky Charm that is clickable (`activate_charm`). This costs nothing.
 
-Each of these uses up your turn and passes play to the foe.
-
 **End of round.** When both of you have stood, the scores are compared and *damage is dealt according to the difference between the two scores.* The higher score wins, and the loser takes damage equal to the difference ("DAMAGE IS EQUAL TO SCORE DIFFERENCE" on the Tavern mat). Equal scores are a tie ("Tie!") and nobody takes damage. Some cards react to ties, wins, or taking damage.
 
 **Shields and HP.** "When damage is taken, shields are damaged before health." Shields reset to 0 in every encounter. Psychic damage ignores shields. Cards can add to or multiply damage.
