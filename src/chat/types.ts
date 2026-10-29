@@ -27,11 +27,6 @@ export interface ChatMessage {
   toolName?: string;
 }
 
-export interface ResponseSchemaSpec {
-  name: string;
-  schema: object;
-}
-
 export interface ChatRequest {
   model: string;
   messages: readonly ChatMessage[];
@@ -42,8 +37,6 @@ export interface ChatRequest {
   providerRouting: Record<string, unknown>;
   // The tools the model may call. Empty means no tools and no tool-call history.
   tools: readonly ToolSpec[];
-  // Null sends no response_format; the answer is then parsed from the text alone.
-  responseSchema: ResponseSchemaSpec | null;
   // Asks for a server-sent event stream. Only the wire request changes; the result is the same.
   stream: boolean;
 }
@@ -81,6 +74,6 @@ export interface ChatResult {
 
 export interface ChatModel {
   readonly id: string;
-  // onDelta receives the text of each streamed chunk as it arrives. It is never called for a plain JSON reply.
+  // onDelta receives the text of each streamed chunk as it arrives. It is never called when the request does not stream.
   complete(req: ChatRequest, signal?: AbortSignal, onDelta?: (delta: ChatDelta) => void): Promise<ChatResult>;
 }

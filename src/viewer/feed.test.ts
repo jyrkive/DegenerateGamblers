@@ -58,7 +58,7 @@ describe("applyEvent", () => {
     const state = run(emptyFeed(), [
       started(),
       observation(1, 1100, "1.png"),
-      { type: "request_started", seq: 1, kind: "move", attempt: 1, structuredOutput: true, t: 1101 },
+      { type: "request_started", seq: 1, kind: "move", attempt: 1, t: 1101 },
       reply(1, 1200),
       { type: "answer", seq: 1, actionId: "a", label: "Hit", invalid: null, t: 1201 },
       {
@@ -141,12 +141,12 @@ describe("applyEvent", () => {
   it("follows the status through thinking, acting, summarizing and finishing", () => {
     let state = run(emptyFeed(), [started()]);
     expect(statusText(state)).toBe("STARTING");
-    state = applyEvent(state, { type: "request_started", seq: 1, kind: "move", attempt: 1, structuredOutput: false, t: 1 });
+    state = applyEvent(state, { type: "request_started", seq: 1, kind: "move", attempt: 1, t: 1 });
     expect(statusText(state)).toBe("THINKING");
     expect(state.pending).toEqual({ kind: "move", since: 1 });
     state = applyEvent(state, reply(1, 2));
     expect(statusText(state)).toBe("ACTING");
-    state = applyEvent(state, { type: "request_started", seq: 1, kind: "summary", attempt: 1, structuredOutput: false, t: 3 });
+    state = applyEvent(state, { type: "request_started", seq: 1, kind: "summary", attempt: 1, t: 3 });
     expect(statusText(state)).toBe("SUMMARIZING");
     state = applyEvent(state, {
       type: "run_finished",
@@ -332,7 +332,7 @@ describe("applyEvent", () => {
     expect(state.touched).toEqual(["d3"]);
     const next = applyEvent(state, { type: "answer", seq: 3, actionId: "a", label: "Hit", invalid: null, t: 3 });
     expect(next.touched).toEqual(["d3"]);
-    expect(applyEvent(next, { type: "request_started", seq: 3, kind: "move", attempt: 1, structuredOutput: true, t: 4 }).touched).toEqual([]);
+    expect(applyEvent(next, { type: "request_started", seq: 3, kind: "move", attempt: 1, t: 4 }).touched).toEqual([]);
   });
 
   it("starts over on a new run, so a second run in one stream gets its own feed", () => {
@@ -370,7 +370,7 @@ function streamDelta(overrides: Partial<Extract<ViewerEvent, { type: "reply_delt
 }
 
 function requestStarted(seq: number, kind: "move" | "summary", t: number): ViewerEvent {
-  return { type: "request_started", seq, kind, attempt: 1, structuredOutput: false, t };
+  return { type: "request_started", seq, kind, attempt: 1, t };
 }
 
 function provisionalCard(state: FeedState): Extract<FeedState["cards"][number], { kind: "provisional" }> | undefined {
@@ -514,7 +514,7 @@ describe("final turn", () => {
   // A won run: one decision, then the final turn at the won phase, offering only rejoice.
   const finalTurn: ViewerEvent[] = [
     { type: "observation", seq: 2, observation: makeObservation(2, ["rejoice"], { phase: "run_won" }), frame: null, t: 4 },
-    { type: "request_started", seq: 2, kind: "final", attempt: 1, structuredOutput: false, t: 5 },
+    { type: "request_started", seq: 2, kind: "final", attempt: 1, t: 5 },
     reply(2, 6, { kind: "final", reasoning: "looked back", content: '{"actionId":"rejoice"}' }),
     { type: "answer", seq: 2, actionId: "rejoice", label: "Rejoice", invalid: null, t: 7 },
   ];

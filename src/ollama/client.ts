@@ -96,9 +96,8 @@ export function wireThinking(effort: string): false | "max" | "high" | "low" {
 }
 
 // Builds the native /api/chat body. stream is always sent, because Ollama's default is true and a plain request must
-// say false. Temperature sits inside options and is omitted when null; format carries the response JSON Schema when
-// one is requested. A message's thinking and tool calls reach the wire in the native shape; providerRouting is not an
-// Ollama field.
+// say false. Temperature sits inside options and is omitted when null. A message's thinking and tool calls reach the
+// wire in the native shape; providerRouting is not an Ollama field.
 export function buildChatBody(req: ChatRequest): Record<string, unknown> {
   const messages = req.messages.map((message) => wireMessage(message));
   const options: [string, unknown][] = [["num_predict", req.maxOutputTokens]];
@@ -114,9 +113,6 @@ export function buildChatBody(req: ChatRequest): Record<string, unknown> {
   ];
   if (req.tools.length > 0) {
     pairs.push(["tools", req.tools.map((spec) => wireToolSpec(spec))]);
-  }
-  if (req.responseSchema !== null) {
-    pairs.push(["format", req.responseSchema.schema]);
   }
   return wireRecord<unknown>(pairs);
 }

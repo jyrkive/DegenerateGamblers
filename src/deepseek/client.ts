@@ -131,10 +131,9 @@ function wireReasoningEffort(effort: string): "max" | "high" | "low" | "none" {
   }
 }
 
-// Builds the chat-completions body. Temperature is omitted when null; response_format is omitted without a schema;
-// stream and its usage option are sent only when requested. A message's reasoning is sent back as reasoning_content
-// only while tools are offered, which is the thinking-mode rule with tool calls; tools and the tool-call history are
-// sent in the OpenAI shape.
+// Builds the chat-completions body. Temperature is omitted when null; stream and its usage option are sent only when
+// requested. A message's reasoning is sent back as reasoning_content only while tools are offered, which is the
+// thinking-mode rule with tool calls; tools and the tool-call history are sent in the OpenAI shape.
 export function buildChatBody(req: ChatRequest): Record<string, unknown> {
   const toolsOn = req.tools.length > 0;
   const messages = req.messages.map((message) => wireMessage(message, toolsOn));
@@ -153,9 +152,6 @@ export function buildChatBody(req: ChatRequest): Record<string, unknown> {
   }
   if (toolsOn) {
     pairs.push(["tools", req.tools.map((spec) => wireToolSpec(spec))]);
-  }
-  if (req.responseSchema !== null) {
-    pairs.push(["response_format", wireRecord([["type", "json_object"]])]);
   }
   return wireRecord<unknown>(pairs);
 }

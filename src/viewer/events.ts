@@ -39,7 +39,6 @@ export interface RequestStartedEvent {
   seq: number;
   kind: TurnKind;
   attempt: number;
-  structuredOutput: boolean;
 }
 
 export interface ReplyEvent {

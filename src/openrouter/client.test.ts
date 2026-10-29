@@ -20,7 +20,6 @@ const request: ChatRequest = {
   temperature: null,
   providerRouting: wire([["require_parameters", true]]),
   tools: [],
-  responseSchema: null,
   stream: false,
 };
 
@@ -110,16 +109,6 @@ describe("buildChatBody", () => {
     expect(buildChatBody({ ...request, temperature: 0.5 })).toHaveProperty("temperature", 0.5);
   });
 
-  it("omits response_format without a schema and sends json_schema with one", () => {
-    expect(buildChatBody(request)).not.toHaveProperty("response_format");
-    const body = buildChatBody({ ...request, responseSchema: { name: "move", schema: { type: "object" } } });
-    expect(body.response_format).toEqual(
-      wire([
-        ["type", "json_schema"],
-        ["json_schema", wire([["name", "move"], ["strict", true], ["schema", { type: "object" }]])],
-      ]),
-    );
-  });
 
   it("sends reasoning effort, usage accounting and the provider object", () => {
     const body = buildChatBody(request);

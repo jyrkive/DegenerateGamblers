@@ -4,14 +4,11 @@ import { HIDDEN_PILES, modelObservation } from "./model-view.js";
 import {
   alwaysMemoriesSection,
   autoLoadedSection,
-  buildMoveSchema,
   buildSystemPrompt,
   memoryIndexSection,
-  memoryReAskMessage,
   memoryResultSection,
   moveMessage,
   observationSection,
-  reAskMessage,
   renderLogEntry,
   resultSection,
   setupSection,
@@ -47,31 +44,26 @@ describe("move messages", () => {
   const view = modelObservation(observation, HIDDEN_PILES);
 
   it("opens with the observation alone when there is no previous result", () => {
-    expect(moveMessage(observation, null, "json")).toBe(observationSection(view, "json"));
-    expect(observationSection(view, "json").startsWith('## Observation\n```json\n{"seq":7,"settled":true,')).toBe(true);
-    expect(observationSection(view, "json").endsWith(
-      'Answer with one JSON object: {"actionId": <one of decision.actions[].id>}.',
-    )).toBe(true);
+    expect(moveMessage(observation, null)).toBe(observationSection(view));
+    expect(observationSection(view).startsWith('## Observation\n```json\n{"seq":7,"settled":true,')).toBe(true);
   });
 
-  it("asks for a choose_action call instead of JSON in tool mode", () => {
-    const section = observationSection(view, "tool");
-    expect(section.startsWith('## Observation\n```json\n{"seq":7,')).toBe(true);
+  it("ends the observation with the instruction to call choose_action exactly once", () => {
+    const section = observationSection(view);
     expect(section.endsWith("Call choose_action exactly once with one of decision.actions[].id.")).toBe(true);
-    expect(section).not.toContain("one JSON object");
-    expect(moveMessage(observation, null, "tool")).toBe(section);
+    expect(section).not.toContain("JSON object");
   });
 
   it("sends the observation as compact JSON inside the fence", () => {
-    const section = moveMessage(observation, null, "json");
+    const section = moveMessage(observation, null);
     expect(section).not.toContain("\n  ");
     expect(section).toContain(`\`\`\`json\n${JSON.stringify(view)}\n\`\`\``);
   });
 
   it("shows the deck only when the show options ask for it", () => {
     const withDeck = makeObservation(8, ["a"], { run: runState("Floor 1", 1, { deck: [cardView("c1")] }) });
-    expect(moveMessage(withDeck, null, "json")).not.toContain('"deck"');
-    expect(moveMessage(withDeck, null, "json", null, null, null, { decks: true, piles: false, sleeve: false })).toContain(
+    expect(moveMessage(withDeck, null)).not.toContain('"deck"');
+    expect(moveMessage(withDeck, null, null, null, null, { decks: true, piles: false, sleeve: false })).toContain(
       '"deck":[{"id":"c1","name":"card c1","suit":"hearts","value":5,"x":1}]',
     );
   });
@@ -82,11 +74,11 @@ describe("move messages", () => {
         player: sideState({ hand: [cardView("h1")], drawPile: [cardView("p1")], discardPile: [cardView("p2")] }),
       }),
     });
-    const normal = moveMessage(withPiles, null, "json");
+    const normal = moveMessage(withPiles, null);
     expect(normal).not.toContain("drawPile");
     expect(normal).not.toContain("discardPile");
     expect(normal).not.toContain('"hand":[{"id":"h1"');
-    const shown = moveMessage(withPiles, null, "json", null, null, null, { decks: false, piles: true, sleeve: true });
+    const shown = moveMessage(withPiles, null, null, null, null, { decks: false, piles: true, sleeve: true });
     expect(shown).toContain('"drawPile":[{"id":"p1"');
     expect(shown).toContain('"discardPile":[{"id":"p2"');
     expect(shown).toContain('"hand":[{"id":"h1"');
@@ -94,13 +86,13 @@ describe("move messages", () => {
 
   it("puts the previous result before the observation", () => {
     const result = resultSection({ kind: "accepted", actionId: "a", label: "label a" }, ["- x"]);
-    expect(moveMessage(observation, result, "json")).toBe(`${result}\n\n${observationSection(view, "json")}`);
+    expect(moveMessage(observation, result)).toBe(`${result}\n\n${observationSection(view)}`);
   });
 
   it("puts the setup section after the result and before the memories and the observation", () => {
     const setup = setupSection(["Play the Glitched deck"]) ?? "";
-    expect(moveMessage(observation, "RESULT", "json", "MEMORIES", setup)).toBe(
-      `RESULT\n\n${setup}\n\nMEMORIES\n\n${observationSection(view, "json")}`,
+    expect(moveMessage(observation, "RESULT", "MEMORIES", setup)).toBe(
+      `RESULT\n\n${setup}\n\nMEMORIES\n\n${observationSection(view)}`,
     );
   });
 
@@ -172,17 +164,14 @@ describe("move messages", () => {
     );
   });
 
-  it("builds the re-ask and summary messages", () => {
-    expect(reAskMessage("the answer was empty.", ["a", "b"])).toBe(
-      "Your answer was invalid: the answer was empty. Valid ids: a, b. Answer again with one JSON object.",
-    );
-    expect(summaryMessage("S", "P")).toBe("## Summary of the run so far\n\nS\n\nP");
-  });
-
   it("asks for the tool answer again with the valid ids", () => {
     expect(toolReAskMessage("the answer contained no tool call.", ["a", "b"])).toBe(
       "Your answer was invalid: the answer contained no tool call. Valid ids: a, b. Call choose_action exactly once with one of them.",
     );
+  });
+
+  it("builds the summary message from the summary and the pending move", () => {
+    expect(summaryMessage("S", "P")).toBe("## Summary of the run so far\n\nS\n\nP");
   });
 
   it("puts the memory block of a summary's ops after the summary and before the index", () => {
@@ -194,62 +183,12 @@ describe("move messages", () => {
     );
   });
 
-  it("composes the summary request with the memory prompt after a blank line only when memory is on", () => {
-    expect(summaryRequestText("Summarize.\n", null, false)).toBe("Summarize.\n");
-    expect(summaryRequestText("Summarize.\n", "Write memory first.\n", false)).toBe("Summarize.\n\nWrite memory first.");
-  });
-
-  it("ends a tool-mode summary request with the note not to call the tool", () => {
-    expect(summaryRequestText("Summarize.\n", null, true)).toBe(`Summarize.\n\n${SUMMARY_TOOL_NOTE}`);
-    expect(summaryRequestText("Summarize.\n", "Write memory first.\n", true)).toBe(
+  it("composes the summary request with the memory prompt after a blank line, then the note that asks for plain text", () => {
+    expect(summaryRequestText("Summarize.\n", null)).toBe(`Summarize.\n\n${SUMMARY_TOOL_NOTE}`);
+    expect(summaryRequestText("Summarize.\n", "Write memory first.\n")).toBe(
       `Summarize.\n\nWrite memory first.\n\n${SUMMARY_TOOL_NOTE}`,
     );
     expect(SUMMARY_TOOL_NOTE).toBe("Write the summary as plain text. Do not call any tool in this request.");
-  });
-});
-
-describe("buildMoveSchema", () => {
-  it("offers exactly the given ids and nothing else", () => {
-    const { name, schema } = buildMoveSchema(["x", "y"], false);
-    expect(name).toBe("move");
-    expect(schema).toEqual({
-      type: "object",
-      properties: { actionId: { type: "string", enum: ["x", "y"] } },
-      required: ["actionId"],
-      additionalProperties: false,
-    });
-  });
-
-  it("adds a memory list with every property required and every op key present, when memory is on", () => {
-    const { schema } = buildMoveSchema(["x"], true);
-    const root = schema as { properties: Record<string, object>; required: string[]; additionalProperties: boolean };
-    expect(root.required).toEqual(["actionId", "memory"]);
-    expect(Object.keys(root.properties)).toEqual(["actionId", "memory"]);
-    expect(root.additionalProperties).toBe(false);
-    const { memory: memoryShape } = root.properties;
-    const ops = JSON.stringify(memoryShape);
-    for (const name of ["save", "edit", "conditions", "delete", "load"]) {
-      expect(ops).toContain(`"enum":["${name}"]`);
-    }
-    // Each of the five op shapes lists all nine keys as required, strict mode.
-    const allKeys = '"required":["op","path","title","text","conditions","add","remove","old","new"]';
-    expect(ops.split(allKeys)).toHaveLength(6);
-    expect(ops).toContain('"additionalProperties":false');
-  });
-
-  it("gives the conditions op nullable add and remove lists of conditions, and null for the rest of its keys", () => {
-    const { schema } = buildMoveSchema(["x"], true);
-    const root = schema as { properties: { memory: { anyOf: { items: { anyOf: { properties: Record<string, unknown> }[] } }[] } } };
-    const shapes = root.properties.memory.anyOf[1]?.items.anyOf ?? [];
-    const conditionsOp = shapes.find((shape) => JSON.stringify(shape.properties.op) === '{"type":"string","enum":["conditions"]}');
-    expect(conditionsOp?.properties).toMatchObject({
-      path: { type: "string" },
-      title: { type: "null" },
-      conditions: { type: "null" },
-      old: { type: "null" },
-      add: { anyOf: [{ type: "null" }, { type: "array", items: { required: ["kind", "id"], additionalProperties: false } }] },
-      remove: { anyOf: [{ type: "null" }, { type: "array", items: { required: ["kind", "id"], additionalProperties: false } }] },
-    });
   });
 });
 
@@ -325,17 +264,7 @@ describe("memory sections", () => {
     );
   });
 
-  it("asks for the corrected ops in the re-ask, naming only the failed ones", () => {
-    const outcomes: MemoryOpOutcome[] = [
-      { ok: true, op: "save", path: "a" },
-      { ok: false, op: "delete", path: "b", error: "has child memories" },
-    ];
-    expect(memoryReAskMessage(outcomes, "rejoice")).toBe(
-      'Some of your memory operations failed:\n- error in op 2: has child memories\nAnswer again with one JSON object: {"actionId": "rejoice", "memory": [...]} with the corrected operations.',
-    );
-  });
-
-  it("asks for the corrected ops through the tool in the final turn's re-ask", () => {
+  it("asks for the corrected ops through the tool in the final turn's re-ask, naming only the failed ones", () => {
     const outcomes: MemoryOpOutcome[] = [
       { ok: true, op: "save", path: "a" },
       { ok: false, op: "delete", path: "b", error: "has child memories" },

@@ -11,12 +11,6 @@ const NEVER_RANDOM = new Set(["main_menu", "try_again"]);
 
 const STUB_TOOL_CALL_ID = "stub-call-1";
 
-const actionIdEnumSchema = z.object({
-  properties: z.object({
-    actionId: z.object({ enum: z.array(z.string()) }),
-  }),
-});
-
 // The observation block of a move message: the fenced JSON that follows "## Observation".
 const observationFencePattern = /```json\n([\s\S]*?)\n```/;
 
@@ -26,8 +20,8 @@ const observationActionsSchema = z.object({
   }),
 });
 
-// Local stand-in for the OpenRouter client (testing only). It answers in the same JSON text format the real model
-// is asked for, so the loop's parsing and artifacts run unchanged.
+// Local stand-in for the OpenRouter client (testing only). It answers a move with a choose_action call, as the real model
+// is asked to, so the loop's parsing and artifacts run unchanged.
 export class StubModel implements ChatModel {
   readonly id: string;
   private readonly kind: StubKind;
@@ -67,17 +61,10 @@ export class StubModel implements ChatModel {
   }
 
   private answer(req: ChatRequest): StubAnswer {
-    if (req.responseSchema !== null) {
-      const actionId = this.pick(legalIdsFromSchema(req.responseSchema.schema));
-      return { content: JSON.stringify({ actionId }), toolCalls: [], finishReason: "stop", thought: `picked ${actionId}` };
-    }
     if (asksForMove(req)) {
       const actionId = this.pick(legalIdsFromObservation(req));
-      if (req.tools.length > 0) {
-        const call: ToolCall = { id: STUB_TOOL_CALL_ID, name: CHOOSE_ACTION, arguments: JSON.stringify({ actionId }) };
-        return { content: null, toolCalls: [call], finishReason: "tool_calls", thought: `picked ${actionId}` };
-      }
-      return { content: JSON.stringify({ actionId }), toolCalls: [], finishReason: "stop", thought: `picked ${actionId}` };
+      const call: ToolCall = { id: STUB_TOOL_CALL_ID, name: CHOOSE_ACTION, arguments: JSON.stringify({ actionId }) };
+      return { content: null, toolCalls: [call], finishReason: "tool_calls", thought: `picked ${actionId}` };
     }
     // A summary request. Its usage reports no prompt tokens, so the loop estimates them from the history.
     return {
@@ -120,23 +107,15 @@ function deliverStubDeltas(onDelta: ((delta: ChatDelta) => void) | undefined, re
   }
 }
 
-// A move request asks for one action, either with the JSON answer line or with the tool instruction. The summary
-// prompt never does: its note says "call choose_action" in lower case, which does not match.
+// A move request ends with the instruction to call choose_action. The summary prompt never does: its note says "call
+// any tool" in lower case, which does not match.
 function asksForMove(req: ChatRequest): boolean {
   const last = req.messages.at(-1)?.content ?? "";
-  return last.includes("one JSON object") || last.includes(`Call ${CHOOSE_ACTION}`);
+  return last.includes(`Call ${CHOOSE_ACTION}`);
 }
 
-function legalIdsFromSchema(schema: object): string[] {
-  const parsed = actionIdEnumSchema.safeParse(schema);
-  if (!parsed.success) {
-    throw new Error("the stub model needs a response schema with an actionId enum");
-  }
-  return nonEmptyIds(parsed.data.properties.actionId.enum);
-}
-
-// Without a schema, the offered ids come from the most recent observation block in the conversation: the fenced JSON
-// after "## Observation" in the move message that opened the current decision.
+// The offered ids come from the most recent observation block in the conversation: the fenced JSON after
+// "## Observation" in the move message that opened the current decision.
 function legalIdsFromObservation(req: ChatRequest): string[] {
   for (let index = req.messages.length - 1; index >= 0; index -= 1) {
     const content = req.messages[index]?.content ?? "";

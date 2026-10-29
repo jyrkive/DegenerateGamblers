@@ -17,6 +17,18 @@ afterEach(async () => {
   await rm(dir, { recursive: true, force: true });
 });
 
+// The committed config/agent.json as an object.
+async function committedConfig(): Promise<Record<string, unknown>> {
+  return JSON.parse(await readFile(join(REPO_ROOT, "config", "agent.json"), "utf8")) as Record<string, unknown>;
+}
+
+// A copy of the committed config with the given fields set (or removed, for undefined), written to the temp dir.
+async function configWith(fields: Record<string, unknown>): Promise<string> {
+  const path = join(dir, "agent.json");
+  await writeFile(path, JSON.stringify({ ...(await committedConfig()), ...fields }));
+  return path;
+}
+
 describe("loadAgentConfig", () => {
   // The user changes the model of the default config often, so this test only checks what does not change with it.
   it("loads the committed config/agent.json with a backend that matches its key and the agreed defaults", async () => {
@@ -30,8 +42,6 @@ describe("loadAgentConfig", () => {
     expect(config.apiKeyEnv).toBe(keyEnvByBackend[config.backend]);
     expect(config.model.length).toBeGreaterThan(0);
     expect(REASONING_EFFORTS).toContain(config.reasoningEffort);
-    expect([true, false, "auto"]).toContain(config.structuredOutput);
-    expect(["json", "tool"]).toContain(config.answerFormat);
     expect(config.envFile).toBe(".env");
     expect(config.summarizeAtTokens).toBe(262144);
     expect(config.summaryMaxOutputTokens).toBe(16384);
@@ -46,27 +56,23 @@ describe("loadAgentConfig", () => {
     expect(config.model).toBe("xiaomi/mimo-v2.6-flash");
     expect(config.apiKeyEnv).toBe("OPENROUTER_API_KEY");
     expect(config.reasoningEffort).toBe("high");
-    expect(config.structuredOutput).toBe("auto");
-    expect(config.answerFormat).toBe("json");
     expect(config.includeReasoningInHistory).toBe(true);
   });
 
-  it("loads config/agent.memtest.json with the DeepSeek backend", async () => {
+  it("loads config/agent.memtest.json with the DeepSeek backend and the reasoning passback on", async () => {
     const config = await loadAgentConfig(join(REPO_ROOT, "config", "agent.memtest.json"));
     expect(config.backend).toBe("deepseek");
     expect(config.model).toBe("deepseek-flash");
     expect(config.apiKeyEnv).toBe("DEEPSEEK_API_KEY");
     expect(config.reasoningEffort).toBe("high");
-    expect(config.structuredOutput).toBe("auto");
-    expect(config.answerFormat).toBe("json");
-    expect(config.includeReasoningInHistory).toBe(false);
+    expect(config.includeReasoningInHistory).toBe(true);
     expect(config.profile).toBe("memtest");
     expect(config.unlockAll).toBe(true);
     expect(config.memory.database).toBe("data/memory-test.sqlite");
   });
 
   it("rejects an unknown or missing backend", async () => {
-    const original = JSON.parse(await readFile(join(REPO_ROOT, "config", "agent.json"), "utf8")) as Record<string, unknown>;
+    const original = await committedConfig();
     const path = join(dir, "agent.json");
     await writeFile(path, JSON.stringify({ ...original, backend: "gemini" }));
     await expect(loadAgentConfig(path)).rejects.toThrow(/backend/);
@@ -77,7 +83,7 @@ describe("loadAgentConfig", () => {
   });
 
   it("accepts stream as true or false and requires it to be a boolean", async () => {
-    const original = JSON.parse(await readFile(join(REPO_ROOT, "config", "agent.json"), "utf8")) as Record<string, unknown>;
+    const original = await committedConfig();
     const path = join(dir, "agent.json");
     for (const stream of [true, false]) {
       await writeFile(path, JSON.stringify({ ...original, stream }));
@@ -87,19 +93,8 @@ describe("loadAgentConfig", () => {
     await expect(loadAgentConfig(path)).rejects.toThrow(/stream/);
   });
 
-  it("accepts structuredOutput as true, false or \"auto\" and rejects other values", async () => {
-    const original = JSON.parse(await readFile(join(REPO_ROOT, "config", "agent.json"), "utf8")) as Record<string, unknown>;
-    const path = join(dir, "agent.json");
-    for (const mode of [true, false, "auto"]) {
-      await writeFile(path, JSON.stringify({ ...original, structuredOutput: mode }));
-      expect((await loadAgentConfig(path)).structuredOutput).toBe(mode);
-    }
-    await writeFile(path, JSON.stringify({ ...original, structuredOutput: "sometimes" }));
-    await expect(loadAgentConfig(path)).rejects.toThrow(/structuredOutput/);
-  });
-
   it("accepts finalTurnPromptFile as a path or null and rejects an empty string", async () => {
-    const original = JSON.parse(await readFile(join(REPO_ROOT, "config", "agent.json"), "utf8")) as Record<string, unknown>;
+    const original = await committedConfig();
     const path = join(dir, "agent.json");
     expect((await loadAgentConfig(join(REPO_ROOT, "config", "agent.json"))).finalTurnPromptFile).toBe("prompts/final-turn.md");
     await writeFile(path, JSON.stringify({ ...original, finalTurnPromptFile: null }));
@@ -109,7 +104,7 @@ describe("loadAgentConfig", () => {
   });
 
   it("requires summaryMemoryPromptFile to be a non-empty path", async () => {
-    const original = JSON.parse(await readFile(join(REPO_ROOT, "config", "agent.json"), "utf8")) as Record<string, unknown>;
+    const original = await committedConfig();
     const path = join(dir, "agent.json");
     const withoutField: Record<string, unknown> = { ...original };
     delete withoutField.summaryMemoryPromptFile;
@@ -120,7 +115,7 @@ describe("loadAgentConfig", () => {
   });
 
   it("rejects unknown keys, including the removed history and notes keys", async () => {
-    const original = JSON.parse(await readFile(join(REPO_ROOT, "config", "agent.json"), "utf8")) as Record<string, unknown>;
+    const original = await committedConfig();
     const path = join(dir, "agent.json");
     await writeFile(path, JSON.stringify({ ...original, historyTurns: 40 }));
     await expect(loadAgentConfig(path)).rejects.toThrow(/is invalid/);
@@ -134,37 +129,24 @@ describe("loadAgentConfig", () => {
   });
 });
 
-describe("loadAgentConfig answerFormat", () => {
-  // The committed config with the given fields set.
-  async function configWith(fields: Record<string, unknown>): Promise<string> {
-    const original = JSON.parse(await readFile(join(REPO_ROOT, "config", "agent.json"), "utf8")) as Record<string, unknown>;
-    const path = join(dir, "agent.json");
-    await writeFile(path, JSON.stringify({ ...original, ...fields }));
-    return path;
-  }
-
-  it("accepts json and tool, and rejects anything else", async () => {
-    expect((await loadAgentConfig(await configWith({ answerFormat: "json" }))).answerFormat).toBe("json");
-    expect((await loadAgentConfig(await configWith({ answerFormat: "tool" }))).answerFormat).toBe("tool");
-    await expect(loadAgentConfig(await configWith({ answerFormat: "text" }))).rejects.toThrow(/answerFormat/);
+describe("loadAgentConfig removed JSON answer format", () => {
+  it("rejects the answerFormat and structuredOutput keys as unknown", async () => {
+    await expect(loadAgentConfig(await configWith({ answerFormat: "tool" }))).rejects.toThrow(/answerFormat/);
+    await expect(loadAgentConfig(await configWith({ answerFormat: "json" }))).rejects.toThrow(/answerFormat/);
+    await expect(loadAgentConfig(await configWith({ structuredOutput: true }))).rejects.toThrow(/structuredOutput/);
+    await expect(loadAgentConfig(await configWith({ structuredOutput: "auto" }))).rejects.toThrow(/structuredOutput/);
   });
 
-  it("requires the reasoning passback in DeepSeek tool mode", async () => {
-    const refused = await configWith({
-      backend: "deepseek",
-      answerFormat: "tool",
-      includeReasoningInHistory: false,
-    });
+  it("requires the reasoning passback with the DeepSeek backend", async () => {
+    const refused = await configWith({ backend: "deepseek", model: "deepseek-flash", apiKeyEnv: "DEEPSEEK_API_KEY", includeReasoningInHistory: false });
     await expect(loadAgentConfig(refused)).rejects.toThrow(/includeReasoningInHistory/);
-    await expect(loadAgentConfig(refused)).rejects.toThrow(
-      /must be true when answerFormat is tool with the DeepSeek backend/,
-    );
-    const accepted = await configWith({ backend: "deepseek", answerFormat: "tool", includeReasoningInHistory: true });
-    expect((await loadAgentConfig(accepted)).answerFormat).toBe("tool");
+    await expect(loadAgentConfig(refused)).rejects.toThrow(/must be true with the DeepSeek backend/);
+    const accepted = await configWith({ backend: "deepseek", model: "deepseek-flash", apiKeyEnv: "DEEPSEEK_API_KEY", includeReasoningInHistory: true });
+    expect((await loadAgentConfig(accepted)).includeReasoningInHistory).toBe(true);
   });
 
-  it("leaves the DeepSeek JSON mode valid without the reasoning passback", async () => {
-    const path = await configWith({ backend: "deepseek", answerFormat: "json", includeReasoningInHistory: false });
+  it("does not require the reasoning passback with the other backends", async () => {
+    const path = await configWith({ backend: "openrouter", apiKeyEnv: "OPENROUTER_API_KEY", includeReasoningInHistory: false });
     expect((await loadAgentConfig(path)).includeReasoningInHistory).toBe(false);
   });
 });
@@ -176,7 +158,7 @@ describe("loadAgentConfig viewer", () => {
   });
 
   it("rejects a port outside 1..65535 and an fps above 60", async () => {
-    const original = JSON.parse(await readFile(join(REPO_ROOT, "config", "agent.json"), "utf8")) as Record<string, unknown>;
+    const original = await committedConfig();
     const path = join(dir, "agent.json");
     const viewer = { enabled: true, port: 47800, fps: 5, saveDecisionFrames: true };
     for (const bad of [{ ...viewer, port: 0 }, { ...viewer, port: 65536 }, { ...viewer, port: 1.5 }, { ...viewer, fps: 61 }]) {
@@ -186,7 +168,7 @@ describe("loadAgentConfig viewer", () => {
   });
 
   it("rejects unknown keys inside the viewer block", async () => {
-    const original = JSON.parse(await readFile(join(REPO_ROOT, "config", "agent.json"), "utf8")) as Record<string, unknown>;
+    const original = await committedConfig();
     const path = join(dir, "agent.json");
     await writeFile(path, JSON.stringify({ ...original, viewer: { enabled: true, port: 47800, fps: 5, saveDecisionFrames: true, quality: 80 } }));
     await expect(loadAgentConfig(path)).rejects.toThrow(/quality/);
@@ -198,7 +180,7 @@ describe("loadAgentConfig viewer", () => {
   });
 
   it("rejects a memory block with a bad text limit, an empty database path or unknown keys, and one that is missing", async () => {
-    const original = JSON.parse(await readFile(join(REPO_ROOT, "config", "agent.json"), "utf8")) as Record<string, unknown>;
+    const original = await committedConfig();
     const path = join(dir, "agent.json");
     const memory = { enabled: true, database: "data/memory.sqlite", maxTextChars: 2000 };
     for (const bad of [
@@ -216,14 +198,6 @@ describe("loadAgentConfig viewer", () => {
 });
 
 describe("loadAgentConfig startingDeck and unlockAll", () => {
-  // The committed config with the given fields set (or removed, for undefined).
-  async function configWith(fields: Record<string, unknown>): Promise<string> {
-    const original = JSON.parse(await readFile(join(REPO_ROOT, "config", "agent.json"), "utf8")) as Record<string, unknown>;
-    const path = join(dir, "agent.json");
-    await writeFile(path, JSON.stringify({ ...original, ...fields }));
-    return path;
-  }
-
   it("accepts mode model with no priority and a null difficulty, and unlockAll as a boolean", async () => {
     const path = await configWith({ startingDeck: { mode: "model", priority: [], difficulty: null }, unlockAll: true });
     const config = await loadAgentConfig(path);
@@ -270,14 +244,6 @@ describe("loadAgentConfig startingDeck and unlockAll", () => {
 });
 
 describe("loadAgentConfig stopAfterFloor", () => {
-  // The committed config with the given fields set (or removed, for undefined).
-  async function configWith(fields: Record<string, unknown>): Promise<string> {
-    const original = JSON.parse(await readFile(join(REPO_ROOT, "config", "agent.json"), "utf8")) as Record<string, unknown>;
-    const path = join(dir, "agent.json");
-    await writeFile(path, JSON.stringify({ ...original, ...fields }));
-    return path;
-  }
-
   it("accepts null (off) and a floor name", async () => {
     expect((await loadAgentConfig(await configWith({ stopAfterFloor: null }))).stopAfterFloor).toBeNull();
     expect((await loadAgentConfig(await configWith({ stopAfterFloor: "tavern" }))).stopAfterFloor).toBe("tavern");

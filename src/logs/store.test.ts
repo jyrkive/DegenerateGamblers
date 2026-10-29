@@ -20,7 +20,6 @@ function turn(seq: number, content: string): TurnRecord {
     attempt: 1,
     model: "test-model",
     historyLength: 2,
-    structuredOutput: true,
     appended: [],
     content,
     reasoning: null,

@@ -36,7 +36,6 @@ function turn(content: string | null, provider: string | null = null): TurnRecor
     attempt: 1,
     model: "test-model",
     historyLength: 2,
-    structuredOutput: true,
     appended: [],
     content,
     reasoning: null,

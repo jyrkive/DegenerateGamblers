@@ -115,9 +115,8 @@ const streamChunkSchema = z.looseObject({
   usage: usageSchema,
 });
 
-// Builds the chat-completions body. Temperature is omitted when null; response_format is omitted without a schema;
-// stream is sent only when requested; tools and the tool-call history are sent in the OpenAI shape, and an assistant
-// message's reasoning is always sent back as reasoning.
+// Builds the chat-completions body. Temperature is omitted when null; stream is sent only when requested; tools and the
+// tool-call history are sent in the OpenAI shape, and an assistant message's reasoning is always sent back as reasoning.
 export function buildChatBody(req: ChatRequest): Record<string, unknown> {
   const pairs: [string, unknown][] = [
     ["model", req.model],
@@ -135,14 +134,6 @@ export function buildChatBody(req: ChatRequest): Record<string, unknown> {
   }
   if (req.tools.length > 0) {
     pairs.push(["tools", req.tools.map((spec) => wireToolSpec(spec))]);
-  }
-  if (req.responseSchema !== null) {
-    const jsonSchema = wireRecord<unknown>([
-      ["name", req.responseSchema.name],
-      ["strict", true],
-      ["schema", req.responseSchema.schema],
-    ]);
-    pairs.push(["response_format", wireRecord<unknown>([["type", "json_schema"], ["json_schema", jsonSchema]])]);
   }
   return wireRecord<unknown>(pairs);
 }

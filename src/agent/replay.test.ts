@@ -14,6 +14,7 @@ import {
   buildRunStartMemoryPrompt,
   offeredActionIds,
   parseObservationMessage,
+  parseRunConfigRecord,
   replayDecision,
   replayMemoryNote,
   selectReplayTarget,
@@ -72,7 +73,6 @@ function record(overrides: Partial<TurnRecord> & Pick<TurnRecord, "kind" | "seq"
     attempt: 1,
     model: "test/model",
     historyLength: 2,
-    structuredOutput: false,
     appended: [],
     content: null,
     reasoning: null,
@@ -495,7 +495,7 @@ describe("replay: the run-start memory prompt", () => {
       runId: "run-1",
       seq: 3,
       records: recordWindow(),
-      config: testConfig({ answerFormat: "tool" }),
+      config: testConfig(),
       systemPrompt,
       variants: ["full"],
       repeat: 1,
@@ -551,7 +551,7 @@ describe("replay: the probe", () => {
         runId: "run-1",
         seq: 2,
         records,
-        config: testConfig({ answerFormat: "tool", memory: { enabled: true, database: ":memory:", maxTextChars: 2000 } }),
+        config: testConfig({ memory:{ enabled: true, database: ":memory:", maxTextChars: 2000 } }),
         systemPrompt: noMemoryPrompt(),
         variants: ["full"],
         repeat: 1,
@@ -575,7 +575,6 @@ describe("replay: the probe", () => {
       expect(apply).not.toHaveBeenCalled();
 
       const request = model.requests[0];
-      expect(request?.responseSchema).toBeNull();
       expect(request?.tools).toEqual([chooseActionTool(true), viewCardsTool()]);
       expect(request?.messages).toHaveLength(5);
     } finally {
@@ -589,7 +588,7 @@ describe("replay: the probe", () => {
       runId: "run-1",
       seq: 3,
       records,
-      config: testConfig({ answerFormat: "tool" }),
+      config: testConfig(),
       systemPrompt: systemPromptWithoutMemory(
         {
           text: "SYSTEM",
@@ -613,5 +612,34 @@ describe("replay: the probe", () => {
     expect(full?.historyLengthMatches).toBe(true);
     expect(full?.messages).toHaveLength(8);
     expect(full?.repeats).toEqual([]);
+  });
+});
+
+describe("parseRunConfigRecord", () => {
+  const hashes = [{ path: "prompts/system.md", sha256: "abc" }];
+
+  it("drops the removed answerFormat and structuredOutput keys of an older run's config", () => {
+    const stored = { ...testConfig(), answerFormat: "tool", structuredOutput: "auto" };
+    const parsed = parseRunConfigRecord({ config: stored, promptFiles: hashes, memoryCount: 3 });
+    expect(parsed.config).toEqual(testConfig());
+    expect(parsed.promptFiles).toEqual(hashes);
+    expect(parsed.memoryCount).toBe(3);
+  });
+
+  it("refuses a run that used the JSON answer format, by name", () => {
+    const stored = { ...testConfig(), answerFormat: "json" };
+    expect(() => parseRunConfigRecord({ config: stored, promptFiles: hashes })).toThrow(
+      /the run used the removed JSON answer format \(answerFormat json\), so it cannot be replayed; only tool-format runs can/,
+    );
+  });
+
+  it("refuses a config that is invalid for another reason with the schema's message", () => {
+    expect(() => parseRunConfigRecord({ config: { ...testConfig(), backend: "gemini" }, promptFiles: hashes })).toThrow(
+      /the run's stored config cannot be replayed: config\.backend/,
+    );
+  });
+
+  it("refuses a record with no config", () => {
+    expect(() => parseRunConfigRecord({ promptFiles: hashes })).toThrow(/the run's stored config cannot be replayed/);
   });
 });

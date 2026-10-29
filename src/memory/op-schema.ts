@@ -1,7 +1,7 @@
 import { CONDITION_KINDS } from "./types.js";
 
-// The JSON Schema of the memory ops an answer or a tool call may carry (architecture.md section 5.7). The strict move
-// schema and the choose_action tool share it, so the two answer formats offer exactly the same ops.
+// The JSON Schema of the memory ops an answer may carry (architecture.md section 5.7). The choose_action tool offers it
+// as the shape of its memory argument.
 
 // One memory op's shape in strict mode: every property is required, and the ones an op does not use are null.
 function memoryOpShape(op: string, used: Record<string, object>): object {

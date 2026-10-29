@@ -28,22 +28,9 @@ const answerSchema = z
   })
   .strict();
 
-// Parses the model's text answer. The first balanced JSON object in the text wins, so code fences and prose around
-// it are skipped. The action id must be one of the offered ids. The memory ops are parsed too, but a malformed op never
-// fails the answer: it comes back as an error entry. The error is one sentence; the re-ask adds the ids.
-export function parseAnswer(content: string | null, legalIds: readonly string[]): AnswerParse {
-  if (content === null || content.trim() === "") {
-    return { ok: false, error: "the answer was empty." };
-  }
-  const json = firstJsonObject(content);
-  if (json === undefined) {
-    return { ok: false, error: "the answer contained no JSON object." };
-  }
-  return parseAnswerObject(json, legalIds);
-}
-
-// Checks an answer object: the same shape and memory rules whether it came from the reply text or from a tool call's
-// arguments. The error is one sentence; the re-ask adds the ids.
+// Checks an answer object: the arguments of a choose_action call. The action id must be one of the offered ids. The
+// memory ops are parsed too, but a malformed op never fails the answer: it comes back as an error entry. The error is
+// one sentence; the re-ask adds the ids.
 export function parseAnswerObject(value: unknown, legalIds: readonly string[]): AnswerParse {
   const parsed = answerSchema.safeParse(value);
   if (!parsed.success) {
@@ -56,10 +43,9 @@ export function parseAnswerObject(value: unknown, legalIds: readonly string[]): 
   return { ok: true, actionId, memory: parseMemoryOps(parsed.data.memory) };
 }
 
-// Parses a tool-mode reply. The view_cards calls are read first; they never make the reply invalid. Of the other calls,
-// exactly one choose_action call is the answer, and its arguments are checked as a JSON answer object, so the action id
-// and the memory ops follow the same rules as in JSON mode. A reply of view calls alone is a views-only round. Every
-// error is one sentence.
+// Parses a reply. The view_cards calls are read first; they never make the reply invalid. Of the other calls, exactly
+// one choose_action call is the answer, and its arguments are checked as an answer object. A reply of view calls alone
+// is a views-only round. Every error is one sentence.
 export function parseToolAnswer(calls: readonly ToolCall[], legalIds: readonly string[]): ToolAnswerParse {
   if (calls.length === 0) {
     return { ok: false, error: "the answer contained no tool call." };
@@ -117,58 +103,4 @@ export function parseViewCall(call: ToolCall): ViewRequest {
 
 function isPileName(value: string): value is PileName {
   return PILE_NAMES.some((name) => name === value);
-}
-
-// Returns the first balanced {...} span that parses as a JSON object, or undefined. Strings and escapes are tracked
-// so braces inside string values do not confuse the scan.
-function firstJsonObject(text: string): unknown {
-  for (let start = text.indexOf("{"); start !== -1; start = text.indexOf("{", start + 1)) {
-    const end = matchingBrace(text, start);
-    if (end === -1) {
-      continue;
-    }
-    const parsed = tryParse(text.slice(start, end + 1));
-    if (parsed !== undefined && typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
-      return parsed;
-    }
-  }
-  return undefined;
-}
-
-function matchingBrace(text: string, start: number): number {
-  let depth = 0;
-  let inString = false;
-  let escaped = false;
-  for (let index = start; index < text.length; index += 1) {
-    const char = text.charAt(index);
-    if (inString) {
-      if (escaped) {
-        escaped = false;
-      } else if (char === "\\") {
-        escaped = true;
-      } else if (char === '"') {
-        inString = false;
-      }
-      continue;
-    }
-    if (char === '"') {
-      inString = true;
-    } else if (char === "{") {
-      depth += 1;
-    } else if (char === "}") {
-      depth -= 1;
-      if (depth === 0) {
-        return index;
-      }
-    }
-  }
-  return -1;
-}
-
-function tryParse(text: string): unknown {
-  try {
-    return JSON.parse(text);
-  } catch {
-    return undefined;
-  }
 }

@@ -18,7 +18,6 @@ function turn(): TurnRecord {
     attempt: 1,
     model: "model-a",
     historyLength: 2,
-    structuredOutput: true,
     appended: [],
     content: "{}",
     reasoning: null,

@@ -1,45 +1,31 @@
 import { describe, expect, it } from "vitest";
 import { StubModel } from "./stub.js";
-import type { ChatDelta, ChatMessage, ChatRequest } from "./types.js";
+import type { ChatDelta, ChatMessage, ChatRequest, ChatResult } from "./types.js";
 
-function moveRequest(ids: string[]): ChatRequest {
+// A move request: the observation in the messages, and the choose_action tool offered.
+function moveRequest(ids: string[], messages?: ChatMessage[]): ChatRequest {
   return {
     model: "ignored",
-    messages: [{ role: "user", content: "move" }],
+    messages: messages ?? [toolObservationMessage(ids)],
     reasoningEffort: "high",
     maxOutputTokens: 100,
     temperature: null,
     providerRouting: {},
-    tools: [],
-    stream: false,
-    responseSchema: {
-      name: "move",
-      schema: {
-        type: "object",
-        properties: { actionId: { type: "string", enum: ids } },
-        required: ["actionId"],
-        additionalProperties: false,
-      },
-    },
-  };
-}
-
-// A tool-mode move request: no response schema, and the choose_action tool offered.
-function toolRequest(ids: string[], messages?: ChatMessage[]): ChatRequest {
-  return {
-    ...moveRequest(ids),
-    responseSchema: null,
     tools: [{ name: "choose_action", description: "Choose one action.", parameters: { type: "object" } }],
-    messages: messages ?? [toolObservationMessage(ids)],
+    stream: false,
   };
 }
 
-async function pickedIds(model: StubModel, ids: string[], count: number): Promise<string[]> {
-  const picks: string[] = [];
+// The actionId of the first choose_action call of a result.
+function pickedId(result: ChatResult): string | undefined {
+  const call = result.toolCalls[0];
+  return call === undefined ? undefined : (JSON.parse(call.arguments) as { actionId: string }).actionId;
+}
+
+async function pickedIds(model: StubModel, ids: string[], count: number): Promise<(string | undefined)[]> {
+  const picks: (string | undefined)[] = [];
   for (let index = 0; index < count; index += 1) {
-    const result = await model.complete(moveRequest(ids));
-    const parsed = JSON.parse(result.content ?? "{}") as { actionId: string };
-    picks.push(parsed.actionId);
+    picks.push(pickedId(await model.complete(moveRequest(ids))));
   }
   return picks;
 }
@@ -72,48 +58,25 @@ describe("StubModel", () => {
     expect(result.usage.promptTokens).toBe(0);
   });
 
-  it("answers a request without a schema with a summary of the message count", async () => {
-    const request: ChatRequest = { ...moveRequest(["a"]), responseSchema: null, messages: [{ role: "user", content: "1" }, { role: "user", content: "2" }] };
+  it("answers a request whose last message does not ask for a call with text and no call", async () => {
+    const request = moveRequest(["a"], [{ role: "user", content: "1" }, { role: "user", content: "2" }]);
     const result = await new StubModel("first", 1).complete(request);
     expect(result.content).toBe("stub summary of 2 messages");
+    expect(result.toolCalls).toEqual([]);
   });
 
-  it("takes the offered ids from the observation of a move request without a schema", async () => {
-    const request: ChatRequest = {
-      ...moveRequest(["a"]),
-      responseSchema: null,
-      messages: [{ role: "system", content: "sys" }, observationMessage(["x", "y"])],
-    };
+  it("takes the offered ids from the observation of the move", async () => {
+    const request = moveRequest(["a"], [{ role: "system", content: "sys" }, toolObservationMessage(["x", "y"])]);
     const result = await new StubModel("first", 1).complete(request);
-    expect(result.content).toBe('{"actionId":"x"}');
+    expect(result.toolCalls).toEqual([{ id: "stub-call-1", name: "choose_action", arguments: '{"actionId":"x"}' }]);
   });
 
-  it("uses the most recent observation when a re-ask follows it", async () => {
-    const request: ChatRequest = {
-      ...moveRequest(["a"]),
-      responseSchema: null,
-      messages: [
-        observationMessage(["old"]),
-        { role: "assistant", content: "not json" },
-        observationMessage(["new", "other"]),
-        { role: "assistant", content: "not json" },
-        { role: "user", content: "Your answer was invalid: the answer contained no JSON object. Answer again with one JSON object." },
-      ],
-    };
-    const result = await new StubModel("first", 1).complete(request);
-    expect(result.content).toBe('{"actionId":"new"}');
-  });
-
-  it("answers the final turn with its one offered id, with or without a schema", async () => {
-    const withSchema = await new StubModel("first", 1).complete(moveRequest(["rejoice"]));
-    expect(withSchema.content).toBe('{"actionId":"rejoice"}');
-    const request: ChatRequest = {
-      ...moveRequest(["grieve"]),
-      responseSchema: null,
-      messages: [{ role: "system", content: "sys" }, observationMessage(["grieve"])],
-    };
-    const withoutSchema = await new StubModel("random", 9).complete(request);
-    expect(withoutSchema.content).toBe('{"actionId":"grieve"}');
+  it("answers the final turn with its one offered id, whichever kind of stub", async () => {
+    const withOneId = await new StubModel("first", 1).complete(moveRequest(["rejoice"]));
+    expect(pickedId(withOneId)).toBe("rejoice");
+    const request = moveRequest(["grieve"], [{ role: "system", content: "sys" }, toolObservationMessage(["grieve"])]);
+    const withRandom = await new StubModel("random", 9).complete(request);
+    expect(pickedId(withRandom)).toBe("grieve");
   });
 
   it("reports no provider or generation id", async () => {
@@ -122,8 +85,8 @@ describe("StubModel", () => {
     expect(result.generationId).toBeNull();
   });
 
-  it("answers a tool-mode move with one choose_action call from the observation", async () => {
-    const result = await new StubModel("first", 1).complete(toolRequest(["x", "y"]));
+  it("answers a move with one choose_action call from the observation", async () => {
+    const result = await new StubModel("first", 1).complete(moveRequest(["x", "y"]));
     expect(result.content).toBeNull();
     expect(result.toolCalls).toEqual([
       { id: "stub-call-1", name: "choose_action", arguments: '{"actionId":"x"}' },
@@ -131,7 +94,7 @@ describe("StubModel", () => {
     expect(result.finishReason).toBe("tool_calls");
   });
 
-  it("finds the offered ids of a tool-mode re-ask in the latest observation", async () => {
+  it("finds the offered ids of a re-ask in the latest observation", async () => {
     const messages: ChatMessage[] = [
       toolObservationMessage(["old"]),
       { role: "assistant", content: "bad" },
@@ -142,24 +105,21 @@ describe("StubModel", () => {
         content: "Your answer was invalid: bad Valid ids: new, other. Call choose_action exactly once with one of them.",
       },
     ];
-    const result = await new StubModel("first", 1).complete(toolRequest(["new", "other"], messages));
+    const result = await new StubModel("first", 1).complete(moveRequest(["new", "other"], messages));
     expect(result.toolCalls).toEqual([
       { id: "stub-call-1", name: "choose_action", arguments: '{"actionId":"new"}' },
     ]);
   });
 
   it("still answers a summary with text and no call when tools are offered", async () => {
-    const request: ChatRequest = {
-      ...toolRequest(["a"]),
-      messages: [
-        { role: "system", content: "sys" },
-        { role: "user", content: "summary please" },
-        {
-          role: "user",
-          content: "Write the summary as plain text. Do not call choose_action in this request.",
-        },
-      ],
-    };
+    const request = moveRequest(["a"], [
+      { role: "system", content: "sys" },
+      { role: "user", content: "summary please" },
+      {
+        role: "user",
+        content: "Write the summary as plain text. Do not call choose_action in this request.",
+      },
+    ]);
     const result = await new StubModel("first", 1).complete(request);
     expect(result.content).toBe("stub summary of 3 messages");
     expect(result.toolCalls).toEqual([]);
@@ -176,7 +136,8 @@ describe("StubModel", () => {
       { httpAttempt: 1, reasoning: "picked a", content: "" },
     ]);
     expect(result.reasoning).toBe("stub reasoning: picked a");
-    expect(result.content).toBe('{"actionId":"a"}');
+    expect(result.content).toBeNull();
+    expect(pickedId(result)).toBe("a");
   });
 
   it("streams a summary's reasoning as its own text", async () => {
@@ -184,7 +145,6 @@ describe("StubModel", () => {
     const request: ChatRequest = {
       ...moveRequest(["a"]),
       stream: true,
-      responseSchema: null,
       messages: [{ role: "user", content: "summarize" }],
     };
     const result = await new StubModel("first", 1).complete(request, undefined, (delta) => {
@@ -207,20 +167,12 @@ describe("StubModel", () => {
     const result = await new StubModel("first", 1).complete({ ...moveRequest(["a"]), stream: true }, undefined, () => {
       throw new Error("listener failed");
     });
-    expect(result.content).toBe('{"actionId":"a"}');
+    expect(pickedId(result)).toBe("a");
   });
 });
 
-// A user message shaped like the loop's move message: the observation in a fenced JSON block after "## Observation".
-function observationMessage(ids: string[]): ChatMessage {
-  const observation = { seq: 1, decision: { phase: "encounter", prompt: "Choose", actions: ids.map((id) => ({ id, label: id })) } };
-  return {
-    role: "user",
-    content: `## Observation\n\`\`\`json\n${JSON.stringify(observation, null, 2)}\n\`\`\`\n\nAnswer with one JSON object: {"actionId": <one of decision.actions[].id>}.`,
-  };
-}
-
-// The same move message in tool mode: it ends with the choose_action instruction instead of the JSON one.
+// A user message shaped like the loop's move message: the observation in a fenced JSON block after "## Observation",
+// then the instruction to call choose_action.
 function toolObservationMessage(ids: string[]): ChatMessage {
   const observation = { seq: 1, decision: { phase: "encounter", prompt: "Choose", actions: ids.map((id) => ({ id, label: id })) } };
   return {

@@ -31,8 +31,6 @@ export function testConfig(overrides: Partial<AgentConfig> = {}): AgentConfig {
     summaryPromptFile: "prompts/summarize.md",
     summaryMemoryPromptFile: "prompts/summarize-memory.md",
     finalTurnPromptFile: "prompts/final-turn.md",
-    structuredOutput: false,
-    answerFormat: "json",
     stream: true,
     includeReasoningInHistory: false,
     maxInvalidRetries: 3,
@@ -168,7 +166,7 @@ export function reply(
 // A tool-mode reply: one choose_action call carrying the given action id and, when given, the memory ops.
 export function toolReply(
   actionId: string,
-  options: { reasoning?: string | null; memory?: unknown; promptTokens?: number } = {},
+  options: { reasoning?: string | null; memory?: unknown; promptTokens?: number; costUsd?: number | null } = {},
 ): ChatResult {
   const args: Record<string, unknown> = { actionId };
   if (options.memory !== undefined) {
@@ -184,7 +182,7 @@ export function toolReply(
       completionTokens: 5,
       reasoningTokens: 2,
       cachedTokens: 0,
-      costUsd: 0,
+      costUsd: options.costUsd === undefined ? 0 : options.costUsd,
     },
     latencyMs: 1,
     provider: null,

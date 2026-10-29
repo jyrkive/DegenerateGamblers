@@ -1,43 +1,35 @@
 import type { JsonRecord, LogEntry, Observation } from "../protocol/index.js";
 import type { Memory, MemoryCondition, MemoryOpOutcome } from "../memory/types.js";
 import { conditionKey, describeCondition } from "../memory/conditions.js";
-import { memoryOpsValueSchema } from "../memory/op-schema.js";
-import type { AnswerFormat } from "./config.js";
 import { HIDDEN_PILES, modelObservation, type ModelViewOptions } from "./model-view.js";
 import type { EndedOutcome } from "./outcome.js";
 import { CHOOSE_ACTION } from "./tool.js";
-
-export const SCHEMA_NAME = "move";
-
-const JSON_ANSWER_INSTRUCTION = 'Answer with one JSON object: {"actionId": <one of decision.actions[].id>}.';
-const TOOL_ANSWER_INSTRUCTION = `Call ${CHOOSE_ACTION} exactly once with one of decision.actions[].id.`;
 
 // Concatenates the prompt files, in config order, into the system message.
 export function buildSystemPrompt(texts: readonly string[]): string {
   return texts.join("\n\n");
 }
 
+const ANSWER_INSTRUCTION = `Call ${CHOOSE_ACTION} exactly once with one of decision.actions[].id.`;
+
 // The observation section that ends every user message that asks for a move. The view is the model view of the
-// observation (model-view.ts), printed as compact JSON. The answer instruction that follows it depends on the answer format.
-export function observationSection(view: JsonRecord, format: AnswerFormat): string {
-  const instruction = format === "tool" ? TOOL_ANSWER_INSTRUCTION : JSON_ANSWER_INSTRUCTION;
-  return ["## Observation", "```json", JSON.stringify(view), "```", "", instruction].join("\n");
+// observation (model-view.ts), printed as compact JSON.
+export function observationSection(view: JsonRecord): string {
+  return ["## Observation", "```json", JSON.stringify(view), "```", "", ANSWER_INSTRUCTION].join("\n");
 }
 
 // The user message that asks for a move: the result of the previous move (if any), the setup the harness did (if any),
 // the memories auto-loaded for this move (if any), the choice history (when the screen offers a tracked choice), then
-// the observation as the model reads it. The show options say which decks, piles and sleeve the view includes. The answer
-// format is always given: a caller cannot fall back to JSON by leaving it out.
+// the observation as the model reads it. The show options say which decks, piles and sleeve the view includes.
 export function moveMessage(
   observation: Observation,
   previousResult: string | null,
-  format: AnswerFormat,
   memories: string | null = null,
   setup: string | null = null,
   choices: string | null = null,
   show: ModelViewOptions = HIDDEN_PILES,
 ): string {
-  const section = observationSection(modelObservation(observation, show), format);
+  const section = observationSection(modelObservation(observation, show));
   const parts = [previousResult, setup, memories, choices, section];
   return parts.filter((part): part is string => part !== null).join("\n\n");
 }
@@ -148,34 +140,13 @@ export function renderLogEntry(entry: LogEntry): string {
   }
 }
 
-// The user message that replaces an invalid answer. The error is one sentence, as parseAnswer returns it.
-export function reAskMessage(error: string, legalIds: readonly string[]): string {
-  return `Your answer was invalid: ${error} Valid ids: ${legalIds.join(", ")}. Answer again with one JSON object.`;
-}
-
-// The user message that asks the final turn once more when some of its memory ops failed. The action is the one the
-// final turn offers; the errors are the failed ops' lines from the memory block.
-export function memoryReAskMessage(outcomes: readonly MemoryOpOutcome[], actionId: string): string {
-  const lines = outcomes.flatMap((outcome, index): string[] => {
-    if (outcome.ok) {
-      return [];
-    }
-    return [`- error in op ${String(index + 1)}: ${outcome.error}`];
-  });
-  return [
-    "Some of your memory operations failed:",
-    ...lines,
-    `Answer again with one JSON object: {"actionId": "${actionId}", "memory": [...]} with the corrected operations.`,
-  ].join("\n");
-}
-
-// The user message that replaces an invalid tool-mode answer. The error is one sentence, as parseToolAnswer returns it.
+// The user message that replaces an invalid answer. The error is one sentence, as parseToolAnswer returns it.
 export function toolReAskMessage(error: string, legalIds: readonly string[]): string {
   return `Your answer was invalid: ${error} Valid ids: ${legalIds.join(", ")}. Call ${CHOOSE_ACTION} exactly once with one of them.`;
 }
 
-// The user message that asks the final turn once more when some of its memory ops failed, in tool mode. The action is
-// the one the final turn offers; the errors are the failed ops' lines from the memory block.
+// The user message that asks the final turn once more when some of its memory ops failed. The action is the one the
+// final turn offers; the errors are the failed ops' lines from the memory block.
 export function toolMemoryReAskMessage(outcomes: readonly MemoryOpOutcome[], actionId: string): string {
   const lines = outcomes.flatMap((outcome, index): string[] => {
     if (outcome.ok) {
@@ -210,11 +181,11 @@ export function finalTurnToolResult(actionId: string, label: string): string {
   return `Recorded: ${actionId} (${label}). The game is not acted on.`;
 }
 
-// The text of a summary request: the summary prompt, then the memory prompt after a blank line when memory is on. In
-// tool mode the summary note follows, because every request of the run carries the tools.
-export function summaryRequestText(summaryPrompt: string, memoryPrompt: string | null, toolMode: boolean): string {
+// The text of a summary request: the summary prompt, then the memory prompt after a blank line when memory is on, then
+// the note that asks for plain text. Every request of the run carries the tools, so the note is always given.
+export function summaryRequestText(summaryPrompt: string, memoryPrompt: string | null): string {
   const base = memoryPrompt === null ? summaryPrompt : `${summaryPrompt.trimEnd()}\n\n${memoryPrompt.trim()}`;
-  return toolMode ? `${base.trimEnd()}\n\n${SUMMARY_TOOL_NOTE}` : base;
+  return `${base.trimEnd()}\n\n${SUMMARY_TOOL_NOTE}`;
 }
 
 // The single user message that opens the history after a summary: the summary, the memory block of the ops the summary
@@ -237,28 +208,4 @@ export function finalAction(outcome: EndedOutcome): { id: string; label: string 
 // The final turn's prompt: the prompt file's text with its {outcome} placeholder replaced by won or lost.
 export function finalPromptText(template: string, outcome: EndedOutcome): string {
   return template.replaceAll("{outcome}", outcome);
-}
-
-export interface MoveSchema {
-  name: string;
-  schema: object;
-}
-
-// The per-decision response schema: the actionId is one of the offered ids. With memory on, the answer also carries a
-// memory list (null for none) of the op shapes; with memory off, the answer is the actionId alone. Nothing else is allowed.
-export function buildMoveSchema(actionIds: readonly string[], withMemory: boolean): MoveSchema {
-  const memory = withMemory ? { memory: memoryOpsValueSchema() } : {};
-  const properties: Record<string, object> = {
-    actionId: { type: "string", enum: [...actionIds] },
-    ...memory,
-  };
-  return {
-    name: SCHEMA_NAME,
-    schema: {
-      type: "object",
-      properties,
-      required: Object.keys(properties),
-      additionalProperties: false,
-    },
-  };
 }

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { ChatMessage, ChatModel, ChatRequest, ChatResult, ToolCall } from "../chat/types.js";
 import type { ActResult, Observation, RunState } from "../protocol/index.js";
 import type { AgentConfig } from "./config.js";
-import { buildMoveSchema, SUMMARY_TOOL_NOTE, SUMMARY_TOOL_RETRY_NOTE } from "./prompt.js";
+import { SUMMARY_TOOL_NOTE, SUMMARY_TOOL_RETRY_NOTE } from "./prompt.js";
 import { chooseActionTool, viewCardsTool } from "./tool.js";
 import {
   estimatePromptTokens,
@@ -36,8 +36,6 @@ import {
   toolReply,
 } from "./test-support.js";
 
-const ANSWER_A = '{"actionId":"a"}';
-const ANSWER_B = '{"actionId":"b"}';
 const SYSTEM = "SYSTEM PROMPT";
 const SUMMARY_PROMPT = "SUMMARIZE NOW";
 const SUMMARY_MEMORY_PROMPT = "WRITE MEMORY FIRST";
@@ -139,7 +137,7 @@ describe("runAgentRun: moves", () => {
   it("plays moves until the run is lost", async () => {
     const out = await run({
       waits: [makeObservation(1, ["a", "b"])],
-      replies: [reply(ANSWER_A), reply(ANSWER_A)],
+      replies: [toolReply("a"), toolReply("a")],
       acts: [
         actOk(makeObservation(2, ["a"]), [{ kind: "dialogue", text: "one" }]),
         actOk(terminal(3, "run_lost")),
@@ -155,7 +153,7 @@ describe("runAgentRun: moves", () => {
   it("keeps one growing history: each request extends the previous one exactly", async () => {
     const out = await run({
       waits: [makeObservation(1, ["a", "b"])],
-      replies: [reply(ANSWER_A), reply(ANSWER_B), reply(ANSWER_A)],
+      replies: [toolReply("a"), toolReply("b"), toolReply("a")],
       acts: [
         actOk(makeObservation(2, ["a", "b"]), [{ kind: "dialogue", text: "one" }]),
         actOk(makeObservation(3, ["a", "b"]), [{ kind: "phase", from: "encounter", to: "run_won" }]),
@@ -170,32 +168,47 @@ describe("runAgentRun: moves", () => {
     expect(first[0]).toEqual({ role: "system", content: SYSTEM });
     expect(first[1]?.content).toBe(
       `## Observation\n\`\`\`json\n${JSON.stringify(makeObservation(1, ["a", "b"]))}\n\`\`\`\n\n` +
-        'Answer with one JSON object: {"actionId": <one of decision.actions[].id>}.',
+        "Call choose_action exactly once with one of decision.actions[].id.",
     );
 
     const second = messagesAt(out.model, 1);
     expect(second.slice(0, first.length)).toEqual(first);
-    expect(second.slice(first.length)).toEqual([{ role: "assistant", content: ANSWER_A }, expect.anything()]);
-    expect(at(second, 3).content).toContain("## Result\nAccepted: a (label a)\n- one\n\n## Observation\n");
+    expect(second.slice(first.length)).toEqual([
+      { role: "assistant", content: "", toolCalls: [{ id: "call-1", name: "choose_action", arguments: '{"actionId":"a"}' }] },
+      { role: "tool", content: "## Result\nAccepted: a (label a)\n- one", toolName: "choose_action", toolCallId: "call-1" },
+      expect.anything(),
+    ]);
+    expect(at(second, 4).content).toContain("## Observation\n");
 
     const third = messagesAt(out.model, 2);
     expect(third.slice(0, second.length)).toEqual(second);
-    expect(third.map((message) => message.role)).toEqual(["system", "user", "assistant", "user", "assistant", "user"]);
-    expect(at(third, 5).content).toContain("## Result\nAccepted: b (label b)\n- phase encounter -> run_won\n\n## Observation\n");
-    expect(out.recorder.turns.map((turn) => turn.historyLength)).toEqual([2, 4, 6]);
+    expect(third.map((message) => message.role)).toEqual([
+      "system",
+      "user",
+      "assistant",
+      "tool",
+      "user",
+      "assistant",
+      "tool",
+      "user",
+    ]);
+    expect(at(third, 6).content).toBe("## Result\nAccepted: b (label b)\n- phase encounter -> run_won");
+    expect(at(third, 7).content).toContain("## Observation\n");
+    expect(out.recorder.turns.map((turn) => turn.historyLength)).toEqual([2, 5, 8]);
   });
 
   it("reports a refused action in the next Result section and asks again on a fresh observation", async () => {
     const out = await run({
       waits: [makeObservation(1, ["a", "b"]), makeObservation(2, ["a", "b"])],
-      replies: [reply(ANSWER_A), reply(ANSWER_B)],
+      replies: [toolReply("a"), toolReply("b")],
       acts: [bridgeError("action_rejected", "refused", { errorText: "nope" }), actOk(terminal(3, "run_won"))],
     });
     expect(out.summary.outcome).toBe("won");
     expect(out.summary.rejections).toBe(1);
     expect(out.bridge.waitTimeouts).toEqual([undefined, undefined]);
     const second = messagesAt(out.model, 1);
-    expect(at(second, 3).content).toContain("## Result\nRefused (action_rejected): nope\n- (no messages)\n\n## Observation\n");
+    expect(at(second, 3).content).toBe("## Result\nRefused (action_rejected): nope\n- (no messages)");
+    expect(at(second, 4).content).toContain("## Observation\n");
     expect(out.recorder.turns[0]?.act).toEqual({ result: "action_rejected", error: "nope" });
   });
 
@@ -204,7 +217,7 @@ describe("runAgentRun: moves", () => {
     const out = await run({
       config: { maxConsecutiveRejections: 2 },
       waits: [makeObservation(1, ["a"]), makeObservation(2, ["a"]), makeObservation(3, ["a"])],
-      replies: [reply(ANSWER_A), reply(ANSWER_A)],
+      replies: [toolReply("a"), toolReply("a")],
       acts: [refusal(), refusal()],
     });
     expect(out.summary.outcome).toBe("rejections");
@@ -216,7 +229,7 @@ describe("runAgentRun: moves", () => {
     const out = await run({
       config: { maxDecisions: 1 },
       waits: [makeObservation(1, ["a"])],
-      replies: [reply(ANSWER_A)],
+      replies: [toolReply("a")],
       acts: [actOk(makeObservation(2, ["a"]))],
     });
     expect(out.summary.outcome).toBe("max_decisions");
@@ -228,7 +241,7 @@ describe("runAgentRun: moves", () => {
       config: { stopAfterFloor: "floor_1" },
       finalTurn: "FINAL TURN",
       waits: [onFloor(1, "floor_1", ["a"])],
-      replies: [reply(ANSWER_A), reply(ANSWER_A)],
+      replies: [toolReply("a"), toolReply("a")],
       acts: [actOk(onFloor(2, "floor_1", ["a"])), actOk(onFloor(3, "floor_2", ["a"]))],
     });
     expect(out.summary.outcome).toBe("floor_complete");
@@ -244,7 +257,7 @@ describe("runAgentRun: moves", () => {
     const out = await run({
       config: { stopAfterFloor: "floor_1" },
       waits: [onFloor(1, "floor_1", ["a"])],
-      replies: [reply(ANSWER_A)],
+      replies: [toolReply("a")],
       acts: [actOk(onFloor(2, "floor_1", ["a", "b"], "land_card_choice"))],
     });
     expect(out.summary.outcome).toBe("floor_complete");
@@ -258,7 +271,7 @@ describe("runAgentRun: moves", () => {
     const out = await run({
       config: { stopAfterFloor: "floor_1" },
       waits: [onFloor(1, "floor_2", ["a"], "land_card_choice")],
-      replies: [reply(ANSWER_A), reply(ANSWER_A)],
+      replies: [toolReply("a"), toolReply("a")],
       acts: [actOk(onFloor(2, "floor_3", ["a"])), actOk(terminal(3, "run_lost"))],
     });
     expect(out.summary.outcome).toBe("lost");
@@ -270,7 +283,7 @@ describe("runAgentRun: moves", () => {
     const out = await run({
       config: { stopAfterFloor: "floor_1" },
       waits: [onFloor(1, "floor_1", ["a"])],
-      replies: [reply(ANSWER_A), reply(ANSWER_A)],
+      replies: [toolReply("a"), toolReply("a")],
       acts: [actOk(makeObservation(2, ["a"])), actOk(terminal(3, "run_lost"))],
     });
     expect(out.summary.outcome).toBe("lost");
@@ -280,7 +293,7 @@ describe("runAgentRun: moves", () => {
   it("plays on through the floor and its land_card_choice when stopAfterFloor is null", async () => {
     const out = await run({
       waits: [onFloor(1, "floor_1", ["a"])],
-      replies: [reply(ANSWER_A), reply(ANSWER_A), reply(ANSWER_A)],
+      replies: [toolReply("a"), toolReply("a"), toolReply("a")],
       acts: [
         actOk(onFloor(2, "floor_1", ["a"], "land_card_choice")),
         actOk(onFloor(3, "floor_2", ["a"])),
@@ -296,7 +309,7 @@ describe("runAgentRun: moves", () => {
     const out = await run({
       config: { maxCostUsdPerRun: 0.5 },
       waits: [makeObservation(1, ["a"])],
-      replies: [reply(ANSWER_A, 0.6)],
+      replies: [toolReply("a", { costUsd: 0.6 })],
     });
     expect(out.summary.outcome).toBe("budget");
     expect(out.bridge.acts).toEqual([]);
@@ -306,7 +319,7 @@ describe("runAgentRun: moves", () => {
   it("warns once when the provider reports no cost and counts those requests as zero", async () => {
     const out = await run({
       waits: [makeObservation(1, ["a"])],
-      replies: [reply(ANSWER_A, null), reply(ANSWER_A, null)],
+      replies: [toolReply("a", { costUsd: null }), toolReply("a", { costUsd: null })],
       acts: [actOk(makeObservation(2, ["a"])), actOk(terminal(3, "run_won"))],
     });
     expect(out.summary.outcome).toBe("won");
@@ -319,7 +332,7 @@ describe("runAgentRun: invalid answers", () => {
   it("re-asks an invalid answer and keeps the bad answer and the re-ask in the history", async () => {
     const out = await run({
       waits: [makeObservation(1, ["a", "b"])],
-      replies: [reply("not json"), reply('{"actionId":"zzz"}'), reply(ANSWER_A)],
+      replies: [reply("I choose a"), toolReply("zzz"), toolReply("a")],
       acts: [actOk(terminal(2, "run_won"))],
     });
     expect(out.summary.outcome).toBe("won");
@@ -328,25 +341,30 @@ describe("runAgentRun: invalid answers", () => {
 
     const second = messagesAt(out.model, 1);
     expect(second.slice(-2)).toEqual([
-      { role: "assistant", content: "not json" },
+      { role: "assistant", content: "I choose a" },
       {
         role: "user",
         content:
-          "Your answer was invalid: the answer contained no JSON object. Valid ids: a, b. Answer again with one JSON object.",
+          "Your answer was invalid: the answer contained no tool call. Valid ids: a, b. Call choose_action exactly once with one of them.",
       },
     ]);
     const third = messagesAt(out.model, 2);
-    expect(third).toHaveLength(6);
-    expect(at(third, 2)).toEqual({ role: "assistant", content: "not json" });
-    expect(third.at(-2)).toEqual({ role: "assistant", content: '{"actionId":"zzz"}' });
+    expect(third).toHaveLength(7);
+    expect(at(third, 2)).toEqual({ role: "assistant", content: "I choose a" });
+    expect(at(third, 4)).toEqual({
+      role: "assistant",
+      content: "",
+      toolCalls: [{ id: "call-1", name: "choose_action", arguments: '{"actionId":"zzz"}' }],
+    });
+    expect(at(third, 5).content).toBe('Not executed: actionId "zzz" is not offered.');
     expect(third.at(-1)?.content).toContain('actionId "zzz" is not offered. Valid ids: a, b.');
-    expect(out.recorder.turns[0]?.parseError).toBe("the answer contained no JSON object.");
+    expect(out.recorder.turns[0]?.parseError).toBe("the answer contained no tool call.");
   });
 
   it("retries an empty answer with the identical request and adds nothing to the history", async () => {
     const out = await run({
       waits: [makeObservation(1, ["a"])],
-      replies: [reply(""), reply("  "), reply(ANSWER_A)],
+      replies: [reply(""), reply("  "), toolReply("a")],
       acts: [actOk(terminal(2, "run_won"))],
     });
     expect(out.summary.outcome).toBe("won");
@@ -366,10 +384,10 @@ describe("runAgentRun: invalid answers", () => {
     const out = await run({
       config: { maxInvalidRetries: 1 },
       waits: [makeObservation(1, ["a"])],
-      replies: [reply(""), reply("not json")],
+      replies: [reply(""), reply("I choose a")],
     });
     expect(out.summary.outcome).toBe("agent_error");
-    expect(out.summary.message).toBe("no valid answer after 2 requests: the answer contained no JSON object.");
+    expect(out.summary.message).toBe("no valid answer after 2 requests: the answer contained no tool call.");
     expect(out.bridge.acts).toEqual([]);
   });
 
@@ -425,141 +443,13 @@ describe("runAgentRun: invalid answers", () => {
   });
 });
 
-describe("runAgentRun: structured output", () => {
-  it("sends no response schema on move requests when structuredOutput is false", async () => {
-    const out = await run({
-      config: { structuredOutput: false },
-      waits: [makeObservation(1, ["a"])],
-      replies: [reply(ANSWER_A)],
-      acts: [actOk(terminal(2, "run_won"))],
-    });
-    expect(out.summary.outcome).toBe("won");
-    expect(requestAt(out.model, 0).responseSchema).toBeNull();
-  });
-
-  it("sends the move schema on move requests when structuredOutput is true", async () => {
-    const out = await run({
-      config: { structuredOutput: true },
-      waits: [makeObservation(1, ["a", "b"])],
-      replies: [reply(ANSWER_A)],
-      acts: [actOk(terminal(2, "run_won"))],
-    });
-    expect(out.summary.outcome).toBe("won");
-    expect(requestAt(out.model, 0).responseSchema).toEqual(buildMoveSchema(["a", "b"], false));
-  });
-
-  it("auto: an empty answer to a schema request is resent without the schema, history unchanged", async () => {
-    const out = await run({
-      config: { structuredOutput: "auto", maxInvalidRetries: 0 },
-      waits: [makeObservation(1, ["a"])],
-      replies: [{ ...reply(""), provider: "Io Net" }, reply(ANSWER_A)],
-      acts: [actOk(terminal(2, "run_won"))],
-    });
-    expect(out.summary.outcome).toBe("won");
-    expect(out.summary.reAsks).toBe(0);
-    expect(requestAt(out.model, 0).responseSchema).not.toBeNull();
-    expect(requestAt(out.model, 1).responseSchema).toBeNull();
-    expect(messagesAt(out.model, 1)).toEqual(messagesAt(out.model, 0));
-    expect(out.recorder.turns.map((turn) => [turn.structuredOutput, turn.parseError])).toEqual([
-      [true, "the answer was empty."],
-      [false, null],
-    ]);
-    expect(out.logs.filter((line) => line.startsWith("structured output"))).toEqual([
-      "structured output switched off: empty answer with schema (provider Io Net)",
-    ]);
-  });
-
-  it("auto: the switch resend does not consume the retry budget", async () => {
-    const out = await run({
-      config: { structuredOutput: "auto", maxInvalidRetries: 0 },
-      waits: [makeObservation(1, ["a"])],
-      replies: [reply(""), reply(ANSWER_A)],
-      acts: [actOk(terminal(2, "run_won"))],
-    });
-    expect(out.summary.outcome).toBe("won");
-    expect(out.summary.requests).toBe(2);
-  });
-
-  it("auto: empty answers without the schema count against the retry budget", async () => {
-    const out = await run({
-      config: { structuredOutput: "auto", maxInvalidRetries: 0 },
-      waits: [makeObservation(1, ["a"])],
-      replies: [reply(""), reply("")],
-    });
-    expect(out.summary.outcome).toBe("agent_error");
-    expect(out.summary.message).toBe("no valid answer after 2 requests: the answer was empty.");
-    expect(out.summary.requests).toBe(2);
-    expect(requestAt(out.model, 1).responseSchema).toBeNull();
-  });
-
-  it("auto: later decisions in the same run send no schema", async () => {
-    const out = await run({
-      config: { structuredOutput: "auto" },
-      waits: [makeObservation(1, ["a"])],
-      replies: [reply(""), reply(ANSWER_A), reply(ANSWER_A)],
-      acts: [actOk(makeObservation(2, ["a"])), actOk(terminal(3, "run_won"))],
-    });
-    expect(out.summary.outcome).toBe("won");
-    expect(out.model.requests.map((request) => request.responseSchema === null)).toEqual([false, true, true]);
-    expect(out.recorder.turns.map((turn) => turn.structuredOutput)).toEqual([true, false, false]);
-  });
-
-  it("auto: the schema is sent again after a summary reset", async () => {
-    const out = await run({
-      config: { structuredOutput: "auto", summarizeAtTokens: 100, summaryMaxOutputTokens: 777 },
-      waits: [makeObservation(1, ["a", "b"])],
-      replies: [
-        reply("", 0, 150),
-        reply(ANSWER_A, 0, 10),
-        reply("A SUMMARY", 0, 9000),
-        reply(ANSWER_A, 0, 10),
-      ],
-      acts: [actOk(makeObservation(2, ["a", "b"])), actOk(terminal(3, "run_won"))],
-    });
-    expect(out.summary.outcome).toBe("won");
-    expect(out.recorder.turns.map((turn) => [turn.kind, turn.structuredOutput])).toEqual([
-      ["move", true],
-      ["move", false],
-      ["summary", false],
-      ["move", true],
-    ]);
-    expect(requestAt(out.model, 3).responseSchema).toEqual(buildMoveSchema(["a", "b"], false));
-    expect(out.logs).toContain("structured output re-enabled after summary");
-  });
-
-  it("true: the schema is sent on every move request, empty answers included", async () => {
-    const out = await run({
-      config: { structuredOutput: true, maxInvalidRetries: 1 },
-      waits: [makeObservation(1, ["a"])],
-      replies: [reply(""), reply(ANSWER_A)],
-      acts: [actOk(terminal(2, "run_won"))],
-    });
-    expect(out.summary.outcome).toBe("won");
-    expect(out.summary.reAsks).toBe(1);
-    expect(out.model.requests.map((request) => request.responseSchema !== null)).toEqual([true, true]);
-    expect(out.logs.some((line) => line.startsWith("structured output"))).toBe(false);
-  });
-
-  it("false: no schema is sent, and an empty answer is retried as usual", async () => {
-    const out = await run({
-      config: { structuredOutput: false, maxInvalidRetries: 1 },
-      waits: [makeObservation(1, ["a"])],
-      replies: [reply(""), reply(ANSWER_A)],
-      acts: [actOk(terminal(2, "run_won"))],
-    });
-    expect(out.summary.outcome).toBe("won");
-    expect(out.model.requests.map((request) => request.responseSchema)).toEqual([null, null]);
-    expect(out.recorder.turns.map((turn) => turn.structuredOutput)).toEqual([false, false]);
-  });
-});
-
 describe("runAgentRun: provenance", () => {
   it("records the serving provider and generation id of each answered turn", async () => {
     const out = await run({
       waits: [makeObservation(1, ["a"])],
       replies: [
-        { ...reply(ANSWER_A), provider: "Io Net", generationId: "gen-1" },
-        { ...reply(ANSWER_A), provider: null, generationId: null },
+        { ...toolReply("a"), provider: "Io Net", generationId: "gen-1" },
+        { ...toolReply("a"), provider: null, generationId: null },
       ],
       acts: [actOk(makeObservation(2, ["a"])), actOk(terminal(3, "run_won"))],
     });
@@ -572,7 +462,7 @@ describe("runAgentRun: provenance", () => {
   it("records the provider of an empty answer that is retried", async () => {
     const out = await run({
       waits: [makeObservation(1, ["a"])],
-      replies: [{ ...reply(""), provider: "Io Net", generationId: "gen-0" }, reply(ANSWER_A)],
+      replies: [{ ...reply(""), provider: "Io Net", generationId: "gen-0" }, toolReply("a")],
       acts: [actOk(terminal(2, "run_won"))],
     });
     expect(out.recorder.turns[0]).toMatchObject({ provider: "Io Net", generationId: "gen-0", chosenActionId: null });
@@ -583,7 +473,7 @@ describe("runAgentRun: bridge stalls and failures", () => {
   it("waits again after a timed-out act and carries on", async () => {
     const out = await run({
       waits: [makeObservation(1, ["a"]), terminal(2, "run_won")],
-      replies: [reply(ANSWER_A)],
+      replies: [toolReply("a")],
       acts: [bridgeError("timeout", "slow")],
     });
     expect(out.summary.outcome).toBe("won");
@@ -595,7 +485,7 @@ describe("runAgentRun: bridge stalls and failures", () => {
     const timeout = (): Error => bridgeError("timeout", "slow");
     const out = await run({
       waits: [makeObservation(1, ["a"]), timeout(), timeout(), timeout()],
-      replies: [reply(ANSWER_A)],
+      replies: [toolReply("a")],
       acts: [timeout()],
     });
     expect(out.summary.outcome).toBe("bridge_error");
@@ -613,7 +503,7 @@ describe("runAgentRun: bridge stalls and failures", () => {
   it("stops with bridge_error and no dump when an act fails outright", async () => {
     const out = await run({
       waits: [makeObservation(1, ["a"])],
-      replies: [reply(ANSWER_A)],
+      replies: [toolReply("a")],
       acts: [new Error("socket gone")],
     });
     expect(out.summary.outcome).toBe("bridge_error");
@@ -627,13 +517,13 @@ describe("runAgentRun: reasoning in the history", () => {
     const out = await run({
       config: { includeReasoningInHistory: include },
       waits: [makeObservation(1, ["a"])],
-      replies: [reply(ANSWER_A, 0, 10, "THINK"), reply(ANSWER_A)],
+      replies: [toolReply("a", { reasoning: "THINK" }), toolReply("a")],
       acts: [actOk(makeObservation(2, ["a"])), actOk(terminal(3, "run_won"))],
     });
+    const call = [{ id: "call-1", name: "choose_action", arguments: '{"actionId":"a"}' }];
     const assistant = at(messagesAt(out.model, 1), 2);
-    expect(assistant.content).toBe(ANSWER_A);
     if (include) {
-      expect(assistant).toEqual({ role: "assistant", content: ANSWER_A, reasoning: "THINK" });
+      expect(assistant).toEqual({ role: "assistant", content: "", toolCalls: call, reasoning: "THINK" });
     } else {
       expect(assistant).not.toHaveProperty("reasoning");
     }
@@ -645,7 +535,7 @@ describe("runAgentRun: summaries", () => {
     const out = await run({
       config: { summarizeAtTokens: 100, summaryMaxOutputTokens: 777 },
       waits: [makeObservation(1, ["a", "b"])],
-      replies: [reply(ANSWER_A, 0, 150), reply("A SUMMARY", 0, 9000), reply(ANSWER_A, 0, 10)],
+      replies: [toolReply("a", { promptTokens: 150 }), reply("A SUMMARY", 0, 9000), toolReply("a")],
       acts: [actOk(makeObservation(2, ["a", "b"])), actOk(terminal(3, "run_won"))],
     });
     expect(out.summary.outcome).toBe("won");
@@ -654,11 +544,14 @@ describe("runAgentRun: summaries", () => {
 
     const first = messagesAt(out.model, 0);
     const summaryRequest = requestAt(out.model, 1);
-    expect(summaryRequest.responseSchema).toBeNull();
     expect(summaryRequest.maxOutputTokens).toBe(777);
-    expect(summaryRequest.messages.at(-1)).toEqual({ role: "user", content: SUMMARY_PROMPT });
-    expect(summaryRequest.messages.slice(0, -1)).toEqual([...first, { role: "assistant", content: ANSWER_A }]);
-    expect(out.recorder.turns[1]?.historyLength).toBe(4);
+    expect(summaryRequest.messages.at(-1)).toEqual({ role: "user", content: `${SUMMARY_PROMPT}\n\n${SUMMARY_TOOL_NOTE}` });
+    expect(summaryRequest.messages.slice(0, -1)).toEqual([
+      ...first,
+      { role: "assistant", content: "", toolCalls: [{ id: "call-1", name: "choose_action", arguments: '{"actionId":"a"}' }] },
+      { role: "tool", content: "## Result\nAccepted: a (label a)\n- (no messages)", toolName: "choose_action", toolCallId: "call-1" },
+    ]);
+    expect(out.recorder.turns[1]?.historyLength).toBe(5);
     expect(out.recorder.turns[1]?.content).toBe("A SUMMARY");
 
     const afterSummary = messagesAt(out.model, 2);
@@ -675,7 +568,7 @@ describe("runAgentRun: summaries", () => {
     const out = await run({
       config: { summarizeAtTokens: 100, maxInvalidRetries: 1 },
       waits: [makeObservation(1, ["a"])],
-      replies: [reply(ANSWER_A, 0, 150), reply(""), reply("A SUMMARY"), reply(ANSWER_A)],
+      replies: [toolReply("a", { promptTokens: 150 }), reply(""), reply("A SUMMARY"), toolReply("a")],
       acts: [actOk(makeObservation(2, ["a"])), actOk(terminal(3, "run_won"))],
     });
     expect(out.summary.outcome).toBe("won");
@@ -690,7 +583,7 @@ describe("runAgentRun: summaries", () => {
     const out = await run({
       config: { summarizeAtTokens: 100, maxInvalidRetries: 1 },
       waits: [makeObservation(1, ["a"])],
-      replies: [reply(ANSWER_A, 0, 150), reply(""), reply("   ")],
+      replies: [toolReply("a", { promptTokens: 150 }), reply(""), reply("   ")],
       acts: [actOk(makeObservation(2, ["a"]))],
     });
     expect(out.summary.outcome).toBe("agent_error");
@@ -703,7 +596,7 @@ describe("runAgentRun: summaries", () => {
     const out = await run({
       config: { summarizeAtTokens: 1 },
       waits: [makeObservation(1, ["a"])],
-      replies: [reply(ANSWER_A, 0, 0), reply("A SUMMARY", 0, 0), reply(ANSWER_A, 0, 0)],
+      replies: [toolReply("a", { promptTokens: 0 }), reply("A SUMMARY", 0, 0), toolReply("a", { promptTokens: 0 })],
       acts: [actOk(makeObservation(2, ["a"])), actOk(terminal(3, "run_won"))],
     });
     expect(out.recorder.turns.map((turn) => turn.kind)).toEqual(["move", "summary", "move"]);
@@ -714,7 +607,7 @@ describe("runAgentRun: summaries", () => {
     const out = await run({
       config: { summarizeAtTokens: 100 },
       waits: [makeObservation(1, ["a"])],
-      replies: [reply(ANSWER_A, 0, 99), reply(ANSWER_A, 0, 99)],
+      replies: [toolReply("a", { promptTokens: 99 }), toolReply("a", { promptTokens: 99 })],
       acts: [actOk(makeObservation(2, ["a"])), actOk(terminal(3, "run_won"))],
     });
     expect(out.recorder.turns.map((turn) => turn.kind)).toEqual(["move", "move"]);
@@ -730,7 +623,7 @@ describe("runAgentRun: viewer events", () => {
   it("emits an accepted move as observation, request, reply, answer, then the result with its entries", async () => {
     const out = await run({
       waits: [makeObservation(1, ["a", "b"])],
-      replies: [reply(ANSWER_A, 0, 10, "think")],
+      replies: [toolReply("a", { reasoning: "think" })],
       acts: [
         actOk(terminal(2, "run_won"), [
           { kind: "dialogue", text: "You drew a 5." },
@@ -739,8 +632,8 @@ describe("runAgentRun: viewer events", () => {
       ],
     });
     expect(eventTypes(out)).toEqual(["observation", "request_started", "reply", "answer", "act_result"]);
-    expect(out.viewer.events[1]).toEqual({ type: "request_started", seq: 1, kind: "move", attempt: 1, structuredOutput: false });
-    expect(out.viewer.events[2]).toMatchObject({ type: "reply", seq: 1, kind: "move", attempt: 1, reasoning: "think", content: ANSWER_A });
+    expect(out.viewer.events[1]).toEqual({ type: "request_started", seq: 1, kind: "move", attempt: 1 });
+    expect(out.viewer.events[2]).toMatchObject({ type: "reply", seq: 1, kind: "move", attempt: 1, reasoning: "think", content: null });
     expect(out.viewer.events[3]).toEqual({ type: "answer", seq: 1, actionId: "a", label: "label a", invalid: null });
     expect(out.viewer.events[4]).toMatchObject({
       type: "act_result",
@@ -758,7 +651,7 @@ describe("runAgentRun: viewer events", () => {
   it("emits a re-ask as an invalid answer and a notice, then the next request and the accepted result", async () => {
     const out = await run({
       waits: [makeObservation(1, ["a", "b"])],
-      replies: [reply('{"actionId":"zzz"}'), reply(ANSWER_A)],
+      replies: [toolReply("zzz"), toolReply("a")],
       acts: [actOk(terminal(2, "run_won"))],
     });
     expect(eventTypes(out)).toEqual([
@@ -785,7 +678,7 @@ describe("runAgentRun: viewer events", () => {
   it("emits a refused act as a refused result with its kind, text and no entries", async () => {
     const out = await run({
       waits: [makeObservation(1, ["a", "b"]), makeObservation(2, ["a", "b"])],
-      replies: [reply(ANSWER_A), reply(ANSWER_B)],
+      replies: [toolReply("a"), toolReply("b")],
       acts: [bridgeError("action_rejected", "refused", { errorText: "nope" }), actOk(terminal(3, "run_won"))],
     });
     const results = out.viewer.events.filter((event) => event.type === "act_result");
@@ -799,14 +692,14 @@ describe("runAgentRun: viewer events", () => {
     const out = await run({
       config: { summarizeAtTokens: 100, summaryMaxOutputTokens: 777 },
       waits: [makeObservation(1, ["a", "b"])],
-      replies: [reply(ANSWER_A, 0, 150), reply("A SUMMARY", 0, 9000), reply(ANSWER_A, 0, 10)],
+      replies: [toolReply("a", { promptTokens: 150 }), reply("A SUMMARY", 0, 9000), toolReply("a")],
       acts: [actOk(makeObservation(2, ["a", "b"])), actOk(terminal(3, "run_won"))],
     });
     const requestKinds = out.viewer.events.flatMap((event) => (event.type === "request_started" ? [event.kind] : []));
     expect(requestKinds).toEqual(["move", "summary", "move"]);
     const summaryAt = out.viewer.events.findIndex((event) => event.type === "summary");
     expect(out.viewer.events.slice(summaryAt - 2, summaryAt + 1)).toMatchObject([
-      { type: "request_started", seq: 2, kind: "summary", attempt: 1, structuredOutput: false },
+      { type: "request_started", seq: 2, kind: "summary", attempt: 1 },
       { type: "reply", seq: 2, kind: "summary", content: "A SUMMARY" },
       { type: "summary", index: 1, text: "A SUMMARY" },
     ]);
@@ -821,7 +714,7 @@ describe("runAgentRun: streamed replies", () => {
     const out = await run({
       waits: [makeObservation(1, ["a", "b"])],
       replies: [
-        { result: reply(ANSWER_A, 0, 10, "picked a"), deltas: [{ reasoning: "pick" }, { reasoning: "ed a", content: ANSWER_A }] },
+        { result: toolReply("a", { reasoning: "picked a" }), deltas: [{ reasoning: "pick" }, { reasoning: "ed a", content: '{"actionId":"a"}' }] },
       ],
       acts: [actOk(terminal(2, "run_won"))],
     });
@@ -850,7 +743,7 @@ describe("runAgentRun: streamed replies", () => {
       attempt: 1,
       httpAttempt: 1,
       reasoning: "ed a",
-      content: ANSWER_A,
+      content: '{"actionId":"a"}',
     });
   });
 
@@ -858,8 +751,8 @@ describe("runAgentRun: streamed replies", () => {
     const out = await run({
       waits: [makeObservation(1, ["a", "b"])],
       replies: [
-        { result: reply("no json here"), deltas: [{ content: "no json" }] },
-        { result: reply(ANSWER_A), deltas: [{ reasoning: "second try" }] },
+        { result: reply("I choose a"), deltas: [{ content: "I choose" }] },
+        { result: toolReply("a"), deltas: [{ reasoning: "second try" }] },
       ],
       acts: [actOk(terminal(2, "run_won"))],
     });
@@ -873,7 +766,7 @@ describe("runAgentRun: streamed replies", () => {
 
 describe("runAgentRun: final turn", () => {
   const FINAL_PROMPT = "The run is over: you {outcome}. Look back.";
-  const ANSWER_INSTRUCTION = 'Answer with one JSON object: {"actionId": <one of decision.actions[].id>}.';
+  const ANSWER_INSTRUCTION = "Call choose_action exactly once with one of decision.actions[].id.";
   const ENDINGS = [
     { phase: "run_won", outcome: "won", id: "rejoice", label: "Rejoice" },
     { phase: "run_lost", outcome: "lost", id: "grieve", label: "Grieve" },
@@ -884,14 +777,14 @@ describe("runAgentRun: final turn", () => {
     return {
       config,
       waits: [makeObservation(1, ["a"])],
-      replies: [reply(ANSWER_A), finalReply],
+      replies: [toolReply("a"), finalReply],
       acts: [actOk(terminal(2, phase), [{ kind: "dialogue", text: "one" }])],
       finalTurn: FINAL_PROMPT,
     };
   }
 
   it.each(ENDINGS)("asks once more after a $outcome run, offering only $id, and sends no act", async (ending) => {
-    const out = await run(endedRun(ending.phase, reply(`{"actionId":"${ending.id}"}`)));
+    const out = await run(endedRun(ending.phase, toolReply(ending.id)));
     expect(out.summary.outcome).toBe(ending.outcome);
     expect(out.model.requests).toHaveLength(2);
     expect(out.bridge.acts).toEqual(["a"]);
@@ -904,22 +797,23 @@ describe("runAgentRun: final turn", () => {
         actions: [{ id: ending.id, label: ending.label }],
       },
     };
-    expect(messagesAt(out.model, 1).at(-1)).toEqual({
-      role: "user",
-      content: `## Result\nAccepted: a (label a)\n- one\n\n## Observation\n\`\`\`json\n${JSON.stringify(observation)}\n\`\`\`\n\n${ANSWER_INSTRUCTION}`,
+    const last = messagesAt(out.model, 1);
+    expect(at(last, 3)).toEqual({
+      role: "tool",
+      content: "## Result\nAccepted: a (label a)\n- one",
+      toolName: "choose_action",
+      toolCallId: "call-1",
     });
-  });
-
-  it("sends the schema with its one id when structured output is on", async () => {
-    const out = await run({ ...endedRun("run_won", reply('{"actionId":"rejoice"}')), config: { structuredOutput: true } });
-    expect(out.summary.outcome).toBe("won");
-    expect(requestAt(out.model, 1).responseSchema).toEqual(buildMoveSchema(["rejoice"], false));
+    expect(last.at(-1)).toEqual({
+      role: "user",
+      content: `## Observation\n\`\`\`json\n${JSON.stringify(observation)}\n\`\`\`\n\n${ANSWER_INSTRUCTION}`,
+    });
   });
 
   it("records a final turn as kind final with its answer and no act, counts its tokens, and not its decision", async () => {
     const out = await run({
       waits: [makeObservation(1, ["a"])],
-      replies: [reply(ANSWER_A, 0, 10), reply('{"actionId":"rejoice"}', 0, 40)],
+      replies: [toolReply("a"), toolReply("rejoice", { promptTokens: 40 })],
       acts: [actOk(terminal(2, "run_won"))],
       finalTurn: FINAL_PROMPT,
     });
@@ -932,31 +826,32 @@ describe("runAgentRun: final turn", () => {
       seq: 2,
       phase: "run_won",
       attempt: 1,
-      content: '{"actionId":"rejoice"}',
+      content: null,
       chosenActionId: "rejoice",
       parseError: null,
       act: { result: "not_attempted" },
+      toolCalls: [{ name: "choose_action", arguments: '{"actionId":"rejoice"}' }],
     });
   });
 
   it("shows the final turn to the viewer as an observation, a request, a reply and an answer, with no act result", async () => {
-    const out = await run(endedRun("run_won", reply('{"actionId":"rejoice"}')));
+    const out = await run(endedRun("run_won", toolReply("rejoice")));
     expect(out.viewer.events.map((event) => event.type).slice(-4)).toEqual(["observation", "request_started", "reply", "answer"]);
     expect(out.viewer.events.slice(-3)).toMatchObject([
       { type: "request_started", seq: 2, kind: "final", attempt: 1 },
-      { type: "reply", seq: 2, kind: "final", content: '{"actionId":"rejoice"}' },
+      { type: "reply", seq: 2, kind: "final", content: null },
       { type: "answer", seq: 2, actionId: "rejoice", label: "Rejoice", invalid: null },
     ]);
     expect(out.viewer.events.filter((event) => event.type === "act_result")).toHaveLength(1);
   });
 
   it("keeps the outcome when the final turn runs out of re-asks, and notes the failure", async () => {
-    const out = await run({ ...endedRun("run_won", reply("not json")), config: { maxInvalidRetries: 0 } });
+    const out = await run({ ...endedRun("run_won", reply("I choose a")), config: { maxInvalidRetries: 0 } });
     expect(out.summary.outcome).toBe("won");
     expect(out.summary.message).toBe(
-      "the run was won; the final turn failed: no valid answer after 1 requests: the answer contained no JSON object.",
+      "the run was won; the final turn failed: no valid answer after 1 requests: the answer contained no tool call.",
     );
-    expect(out.logs).toContain("final turn failed: no valid answer after 1 requests: the answer contained no JSON object.");
+    expect(out.logs).toContain("final turn failed: no valid answer after 1 requests: the answer contained no tool call.");
     expect(out.bridge.acts).toEqual(["a"]);
   });
 
@@ -968,7 +863,7 @@ describe("runAgentRun: final turn", () => {
   });
 
   it("is not asked when finalTurnPromptFile is null", async () => {
-    const out = await run({ ...endedRun("run_won", reply('{"actionId":"rejoice"}')), finalTurn: null });
+    const out = await run({ ...endedRun("run_won", toolReply("rejoice")), finalTurn: null });
     expect(out.summary.outcome).toBe("won");
     expect(out.model.requests).toHaveLength(1);
     expect(out.recorder.turns.map((turn) => turn.kind)).toEqual(["move"]);
@@ -1020,11 +915,16 @@ describe("runAgentRun: memory", () => {
     return String(messagesAt(model, index).at(-1)?.content);
   }
 
+  // The Result of the answer before the request's observation: the tool message just before the last message.
+  function resultOf(model: ScriptedModel, index: number): string {
+    return String(messagesAt(model, index).at(-2)?.content);
+  }
+
   it("auto-loads a memory whose condition holds, not again on the next move, and records it on the turn", async () => {
     const out = await run({
       memory: { store: storeWithFloor(), runId: "run-test" },
       waits: [offering(1)],
-      replies: [reply(ANSWER_A), reply(ANSWER_A)],
+      replies: [toolReply("a"), toolReply("a")],
       acts: [actOk(offering(2)), actOk(terminal(3, "run_lost"))],
     });
     expect(out.summary.outcome).toBe("lost");
@@ -1043,16 +943,14 @@ describe("runAgentRun: memory", () => {
       memory: { store, runId: "run-test" },
       waits: [makeObservation(1, ["a"])],
       replies: [
-        reply(
-          '{"actionId":"a","memory":[{"op":"conditions","path":"floor","add":[{"kind":"card_offered","id":"166"}],"remove":[{"kind":"floor_offered","id":"tavern"}]}]}',
-        ),
-        reply(ANSWER_A),
+        toolReply("a", { memory: [{"op":"conditions","path":"floor","add":[{"kind":"card_offered","id":"166"}],"remove":[{"kind":"floor_offered","id":"tavern"}]}] }),
+        toolReply("a"),
       ],
       acts: [actOk(offering(2)), actOk(terminal(3, "run_lost"))],
     });
     expect(out.summary.outcome).toBe("lost");
     expect(store.get("floor")).toMatchObject({ text: "Text of floor", conditions: [{ kind: "card_offered", id: "166" }] });
-    expect(lastContent(out.model, 1)).toContain(
+    expect(resultOf(out.model, 1)).toContain(
       "## Memory\n- conditions floor: added card_offered 166; removed floor_offered tavern",
     );
     expect(out.recorder.turns[0]?.memoryOps).toEqual([{ op: "conditions", path: "floor", ok: true }]);
@@ -1065,11 +963,11 @@ describe("runAgentRun: memory", () => {
     const out = await run({
       memory: { store: storeWithFloor(), runId: "run-test" },
       waits: [makeObservation(1, ["a"])],
-      replies: [reply('{"actionId":"a","memory":[{"op":"load","path":"floor"}]}'), reply(ANSWER_A)],
+      replies: [toolReply("a", { memory: [{"op":"load","path":"floor"}] }), toolReply("a")],
       acts: [actOk(offering(2)), actOk(terminal(3, "run_lost"))],
     });
     expect(out.summary.outcome).toBe("lost");
-    expect(lastContent(out.model, 1)).toContain("## Memory\n- loaded floor: Floor\n  Text of floor");
+    expect(resultOf(out.model, 1)).toContain("## Memory\n- loaded floor: Floor\n  Text of floor");
     expect(lastContent(out.model, 1)).not.toContain("## Memories");
     expect(out.recorder.turns[0]?.memoryOps).toEqual([{ op: "load", path: "floor", ok: true }]);
     expect(out.viewer.events).toContainEqual(
@@ -1082,9 +980,9 @@ describe("runAgentRun: memory", () => {
       memory: { store: storeWithFloor(), runId: "run-test" },
       waits: [makeObservation(1, ["a"])],
       replies: [
-        reply(ANSWER_A),
-        reply('{"actionId":"rejoice","memory":[{"op":"delete","path":"nope"}]}'),
-        reply('{"actionId":"rejoice"}'),
+        toolReply("a"),
+        toolReply("rejoice", { memory: [{"op":"delete","path":"nope"}] }),
+        toolReply("rejoice"),
       ],
       acts: [actOk(terminal(2, "run_won"))],
       finalTurn: "The run is over: you {outcome}. Look back.",
@@ -1103,16 +1001,14 @@ describe("runAgentRun: memory", () => {
       memory: { store, runId: "run-test" },
       waits: [makeObservation(1, ["a"])],
       replies: [
-        reply(
-          '{"actionId":"a","memory":[{"op":"save","path":"cards/glitched_card","title":"Glitched","text":"g","conditions":[]},{"op":"save","path":"cards/bard","title":"Bard","text":"b","conditions":[]}]}',
-        ),
-        reply(ANSWER_A),
+        toolReply("a", { memory: [{"op":"save","path":"cards/glitched_card","title":"Glitched","text":"g","conditions":[]},{"op":"save","path":"cards/bard","title":"Bard","text":"b","conditions":[]}] }),
+        toolReply("a"),
       ],
       acts: [actOk(offering(2)), actOk(terminal(3, "run_lost"))],
     });
     expect(out.summary.outcome).toBe("lost");
-    expect(lastContent(out.model, 1)).toContain(
-      "## Memory\n- saved cards/glitched_card (created cards)\n- saved cards/bard\n",
+    expect(resultOf(out.model, 1)).toContain(
+      "## Memory\n- saved cards/glitched_card (created cards)\n- saved cards/bard",
     );
     expect(out.recorder.turns[0]?.memoryOps).toEqual([
       { op: "save", path: "cards/glitched_card", ok: true, created: ["cards"] },
@@ -1137,7 +1033,7 @@ describe("runAgentRun: memory", () => {
       config: { summarizeAtTokens: 100 },
       memory: { store: storeWithFloor(), runId: "run-test" },
       waits: [offering(1)],
-      replies: [reply(ANSWER_A, 0, 150), reply("A SUMMARY", 0, 9000), reply(ANSWER_A, 0, 10)],
+      replies: [toolReply("a", { promptTokens: 150 }), reply("A SUMMARY", 0, 9000), toolReply("a")],
       acts: [actOk(offering(2)), actOk(terminal(3, "run_won"))],
     });
     expect(out.summary.summaries).toBe(1);
@@ -1152,13 +1048,9 @@ describe("runAgentRun: memory", () => {
       memory: { store: storeWithFloor(), runId: "run-test" },
       waits: [offering(1)],
       replies: [
-        reply(
-          '{"actionId":"a","memory":[{"op":"save","path":"other","title":"Other","text":"o","conditions":[]}]}',
-          0,
-          150,
-        ),
+        toolReply("a", { memory: [{"op":"save","path":"other","title":"Other","text":"o","conditions":[]}], promptTokens: 150 }),
         reply("A SUMMARY", 0, 9000),
-        reply(ANSWER_A, 0, 10),
+        toolReply("a"),
       ],
       acts: [actOk(offering(2)), actOk(terminal(3, "run_won"))],
     });
@@ -1184,7 +1076,7 @@ describe("runAgentRun: memory", () => {
     const out = await run({
       ...SUMMARY_LOOP,
       memory: { store, runId: "run-test" },
-      replies: [reply(ANSWER_A, 0, 150), reply(`${conditionsBlock}\n\nA SUMMARY`, 0, 9000), reply(ANSWER_A, 0, 10)],
+      replies: [toolReply("a", { promptTokens: 150 }), reply(`${conditionsBlock}\n\nA SUMMARY`, 0, 9000), toolReply("a")],
     });
     expect(out.summary.summaries).toBe(1);
     expect(out.recorder.turns[1]).toMatchObject({
@@ -1202,7 +1094,7 @@ describe("runAgentRun: memory", () => {
     const out = await run({
       ...SUMMARY_LOOP,
       memory: { store: storeWithFloor(), runId: "run-test" },
-      replies: [reply(ANSWER_A, 0, 150), reply(`${SAVE_OTHER_BLOCK}\n\nA SUMMARY`, 0, 9000), reply(ANSWER_A, 0, 10)],
+      replies: [toolReply("a", { promptTokens: 150 }), reply(`${SAVE_OTHER_BLOCK}\n\nA SUMMARY`, 0, 9000), toolReply("a")],
     });
     expect(out.summary.summaries).toBe(1);
     expect(out.recorder.turns[1]).toMatchObject({
@@ -1225,7 +1117,7 @@ describe("runAgentRun: memory", () => {
     const out = await run({
       ...SUMMARY_LOOP,
       memory: { store: storeWithFloor(), runId: "run-test" },
-      replies: [reply(ANSWER_A, 0, 150), reply('```memory\n[{"op":\n```\nA SUMMARY', 0, 9000), reply(ANSWER_A, 0, 10)],
+      replies: [toolReply("a", { promptTokens: 150 }), reply('```memory\n[{"op":\n```\nA SUMMARY', 0, 9000), toolReply("a")],
     });
     expect(out.summary.summaries).toBe(1);
     const ops = out.recorder.turns[1]?.memoryOps ?? [];
@@ -1242,10 +1134,10 @@ describe("runAgentRun: memory", () => {
       config: { summarizeAtTokens: 100, maxInvalidRetries: 1 },
       memory: { store, runId: "run-test" },
       replies: [
-        reply(ANSWER_A, 0, 150),
+        toolReply("a", { promptTokens: 150 }),
         reply(EDIT_FLOOR_BLOCK, 0, 9000),
         reply(`${EDIT_FLOOR_BLOCK}\n\nA SUMMARY`, 0, 9000),
-        reply(ANSWER_A, 0, 10),
+        toolReply("a"),
       ],
     });
     expect(out.summary.outcome).toBe("won");
@@ -1264,9 +1156,9 @@ describe("runAgentRun: memory", () => {
       ...SUMMARY_LOOP,
       memory: { store: storeWithFloor(), runId: "run-test" },
       replies: [
-        reply(ANSWER_A, 0, 150),
+        toolReply("a", { promptTokens: 150 }),
         reply('```memory\n[{"op":"load","path":"floor"}]\n```\nA SUMMARY', 0, 9000),
-        reply(ANSWER_A, 0, 10),
+        toolReply("a"),
       ],
     });
     expect(lastContent(out.model, 2)).toContain("## Summary of the run so far\n\nA SUMMARY\n\n## Memory\n- loaded floor: Floor\n  Text of floor\n\n## Result\n");
@@ -1279,7 +1171,7 @@ describe("runAgentRun: memory", () => {
       ...SUMMARY_LOOP,
       config: { summarizeAtTokens: 100, maxCostUsdPerRun: 5 },
       memory: { store, runId: "run-test" },
-      replies: [reply(ANSWER_A, 0, 150), reply(`${SAVE_OTHER_BLOCK}\n\nA SUMMARY`, 6, 9000)],
+      replies: [toolReply("a", { promptTokens: 150 }), reply(`${SAVE_OTHER_BLOCK}\n\nA SUMMARY`, 6, 9000)],
     });
     expect(out.summary.outcome).toBe("budget");
     expect(store.get("other")).toBeNull();
@@ -1290,30 +1182,30 @@ describe("runAgentRun: memory", () => {
     const out = await run({
       ...SUMMARY_LOOP,
       memory: { store: storeWithFloor(), runId: "run-test" },
-      replies: [reply(ANSWER_A, 0, 150), reply("A SUMMARY", 0, 9000), reply(ANSWER_A, 0, 10)],
+      replies: [toolReply("a", { promptTokens: 150 }), reply("A SUMMARY", 0, 9000), toolReply("a")],
     });
     expect(messagesAt(out.model, 1).at(-1)).toEqual({
       role: "user",
-      content: `${SUMMARY_PROMPT}\n\n${SUMMARY_MEMORY_PROMPT}`,
+      content: `${SUMMARY_PROMPT}\n\n${SUMMARY_MEMORY_PROMPT}\n\n${SUMMARY_TOOL_NOTE}`,
     });
   });
 
   it("leaves a memory block in the summary text when memory is off", async () => {
     const out = await run({
       ...SUMMARY_LOOP,
-      replies: [reply(ANSWER_A, 0, 150), reply(`${SAVE_OTHER_BLOCK}\n\nA SUMMARY`, 0, 9000), reply(ANSWER_A, 0, 10)],
+      replies: [toolReply("a", { promptTokens: 150 }), reply(`${SAVE_OTHER_BLOCK}\n\nA SUMMARY`, 0, 9000), toolReply("a")],
     });
     expect(out.summary.summaries).toBe(1);
     expect(out.viewer.events).toContainEqual(expect.objectContaining({ type: "summary", text: `${SAVE_OTHER_BLOCK}\n\nA SUMMARY` }));
     expect(out.recorder.turns[1]?.memoryOps).toEqual([]);
     expect(messagesAt(out.model, 2)[1]?.content).toContain(`## Summary of the run so far\n\n${SAVE_OTHER_BLOCK}\n\nA SUMMARY`);
-    expect(messagesAt(out.model, 1).at(-1)).toEqual({ role: "user", content: SUMMARY_PROMPT });
+    expect(messagesAt(out.model, 1).at(-1)).toEqual({ role: "user", content: `${SUMMARY_PROMPT}\n\n${SUMMARY_TOOL_NOTE}` });
   });
 
   it("ignores memory ops with a notice when memory is off", async () => {
     const out = await run({
       waits: [makeObservation(1, ["a"])],
-      replies: [reply('{"actionId":"a","memory":[{"op":"save","path":"x","title":"X","text":"t","conditions":[]}]}')],
+      replies: [toolReply("a", { memory: [{"op":"save","path":"x","title":"X","text":"t","conditions":[]}] })],
       acts: [actOk(terminal(2, "run_lost"))],
     });
     expect(out.summary.outcome).toBe("lost");
@@ -1351,7 +1243,7 @@ describe("runAgentRun: starting deck", () => {
         actOk(makeObservation(3, ["a"])),
         actOk(terminal(4, "run_won")),
       ],
-      replies: [reply(ANSWER_A)],
+      replies: [toolReply("a")],
       config: { maxDecisions: 1, startingDeck: HARNESS },
     });
     expect(out.summary.outcome).toBe("won");
@@ -1370,7 +1262,7 @@ describe("runAgentRun: starting deck", () => {
     const out = await run({
       waits: [deckScreen(1, ["deck:hearts", "deck:glitched", "back"])],
       acts: [actOk(deckScreen(2, ["difficulty:0"])), actOk(makeObservation(3, ["a"])), actOk(terminal(4, "run_won"))],
-      replies: [reply(ANSWER_A)],
+      replies: [toolReply("a")],
       config: { startingDeck: { mode: "weighted", priority: [], difficulty: 0 } },
       deckCounts: () => new Map([["hearts", 9]]),
       random: () => 0.5,
@@ -1393,7 +1285,7 @@ describe("runAgentRun: starting deck", () => {
         actOk(makeObservation(4, ["a"])),
         actOk(terminal(5, "run_won")),
       ],
-      replies: [reply(ANSWER_A), reply(ANSWER_A)],
+      replies: [toolReply("a"), toolReply("a")],
       config: { startingDeck: HARNESS },
     });
     expect(out.summary.outcome).toBe("won");
@@ -1409,7 +1301,7 @@ describe("runAgentRun: starting deck", () => {
     const out = await run({
       waits: [deckScreen(1, ["deck:hearts", "back"])],
       acts: [actOk(deckScreen(2, ["confirm_deck", "back"])), actOk(makeObservation(3, ["a"])), actOk(terminal(4, "run_won"))],
-      replies: [reply(ANSWER_A)],
+      replies: [toolReply("a")],
       config: { startingDeck: HARNESS },
     });
     expect(out.summary.outcome).toBe("won");
@@ -1431,7 +1323,7 @@ describe("runAgentRun: starting deck", () => {
         actOk(makeObservation(3, ["a"])),
         actOk(terminal(4, "run_won")),
       ],
-      replies: [reply(ANSWER_A)],
+      replies: [toolReply("a")],
       config: { startingDeck: { mode: "harness", priority: ["glitched"], difficulty: null } },
     });
     expect(out.bridge.acts).toEqual(["random_deck", "difficulty:1", "a"]);
@@ -1445,7 +1337,7 @@ describe("runAgentRun: starting deck", () => {
     const out = await run({
       waits: [deckScreen(1, ["back", "deck:clubs", "deck:hearts"])],
       acts: [actOk(deckScreen(2, ["confirm_deck"])), actOk(makeObservation(3, ["a"])), actOk(terminal(4, "run_won"))],
-      replies: [reply(ANSWER_A)],
+      replies: [toolReply("a")],
       config: { startingDeck: { mode: "harness", priority: ["glitched"], difficulty: 0 } },
     });
     expect(out.bridge.acts).toEqual(["deck:clubs", "confirm_deck", "a"]);
@@ -1481,7 +1373,7 @@ describe("runAgentRun: starting deck", () => {
     const out = await run({
       waits: [deckScreen(1, ["deck:hearts", "back"])],
       acts: [actOk(deckScreen(2, ["confirm_deck", "back"])), actOk(makeObservation(3, ["a"])), actOk(terminal(4, "run_won"))],
-      replies: [reply(ANSWER_A)],
+      replies: [toolReply("a")],
       config: { startingDeck: { mode: "harness", priority: ["hearts"], difficulty: null } },
     });
     expect(out.summary.outcome).toBe("won");
@@ -1553,7 +1445,7 @@ describe("runAgentRun: starting deck", () => {
     const out = await run({
       waits: [deckScreen(1, ["deck:hearts", "deck:glitched"])],
       acts: [actOk(terminal(2, "run_won"))],
-      replies: [reply('{"actionId":"deck:glitched"}')],
+      replies: [toolReply("deck:glitched")],
       config: { startingDeck: { mode: "model", priority: [], difficulty: null } },
     });
     expect(out.summary.outcome).toBe("won");
@@ -1605,7 +1497,7 @@ describe("runAgentRun: choice history", () => {
     const out = await run({
       waits: [charmScreen(1)],
       acts: [actOk(terminal(2, "run_won"))],
-      replies: [reply('{"actionId":"charm:0"}')],
+      replies: [toolReply("charm:0")],
       choices: HISTORY,
     });
     const message = String(messagesAt(out.model, 0).at(-1)?.content);
@@ -1620,7 +1512,7 @@ describe("runAgentRun: choice history", () => {
     const out = await run({
       waits: [makeObservation(1, ["hit", "stand"])],
       acts: [actOk(terminal(2, "run_won"))],
-      replies: [reply('{"actionId":"hit"}')],
+      replies: [toolReply("hit")],
       choices: HISTORY,
     });
     expect(String(messagesAt(out.model, 0).at(-1)?.content)).not.toContain("## Choice history");
@@ -1631,7 +1523,7 @@ describe("runAgentRun: choice history", () => {
     await run({
       waits: [charmScreen(1), charmScreen(2)],
       acts: [actOk(charmScreen(2)), actOk(terminal(3, "run_won"))],
-      replies: [reply('{"actionId":"charm:0"}'), reply('{"actionId":"charm:0"}')],
+      replies: [toolReply("charm:0"), toolReply("charm:0")],
       choices: history,
     });
     expect(history.stats.get("charm")?.get("Dream Catcher")).toMatchObject({ offered: 2, taken: 2 });
@@ -1643,7 +1535,7 @@ describe("runAgentRun: choice history", () => {
     await run({
       waits: [charmScreen(1)],
       acts: [bridgeError("action_rejected", "no")],
-      replies: [reply('{"actionId":"charm:0"}')],
+      replies: [toolReply("charm:0")],
       choices: history,
     });
     expect(history.stats.get("charm")?.get("Dream Catcher")).toMatchObject({ offered: 1, taken: 0 });
@@ -1655,7 +1547,7 @@ describe("runAgentRun: choice history", () => {
     await run({
       waits: [charmScreen(1)],
       acts: [actOk(terminal(2, "run_won"))],
-      replies: [reply('{"actionId":"charm:1"}')],
+      replies: [toolReply("charm:1")],
       choices: HISTORY,
       onChoicePicks: (picks) => picked.push(...picks),
     });
@@ -1671,7 +1563,7 @@ describe("runAgentRun: choice history", () => {
       config: { summarizeAtTokens: 100, summaryMaxOutputTokens: 777 },
       waits: [charmScreen(1), charmScreen(2)],
       acts: [actOk(charmScreen(2)), actOk(terminal(3, "run_won"))],
-      replies: [reply('{"actionId":"charm:0"}', 0, 150), reply("A SUMMARY", 0, 9000), reply('{"actionId":"charm:0"}')],
+      replies: [toolReply("charm:0", { promptTokens: 150 }), reply("A SUMMARY", 0, 9000), toolReply("charm:0")],
       choices: HISTORY,
     });
     const last = String(messagesAt(out.model, out.model.requests.length - 1).at(-1)?.content);
@@ -1689,7 +1581,6 @@ describe("runAgentRun: tool answers", () => {
 
   it("acts on a valid choose_action call and answers it with a tool message", async () => {
     const out = await run({
-      config: { answerFormat: "tool" },
       waits: [makeObservation(1, ["a", "b"])],
       replies: [toolReply("a"), toolReply("b")],
       acts: [
@@ -1699,11 +1590,9 @@ describe("runAgentRun: tool answers", () => {
     });
     expect(out.summary.outcome).toBe("won");
     expect(out.bridge.acts).toEqual(["a", "b"]);
-    expect(out.recorder.turns.map((turn) => turn.structuredOutput)).toEqual([false, false]);
 
     const first = requestAt(out.model, 0);
     expect(first.tools).toEqual([chooseActionTool(false), viewCardsTool()]);
-    expect(first.responseSchema).toBeNull();
     expect(String(first.messages.at(-1)?.content).endsWith(
       "Call choose_action exactly once with one of decision.actions[].id.",
     )).toBe(true);
@@ -1730,7 +1619,6 @@ describe("runAgentRun: tool answers", () => {
 
   it("re-asks an answer whose actionId is not offered", async () => {
     const out = await run({
-      config: { answerFormat: "tool" },
       waits: [makeObservation(1, ["a", "b"])],
       replies: [toolReply("zzz"), toolReply("b")],
       acts: [actOk(terminal(2, "run_won"))],
@@ -1759,7 +1647,6 @@ describe("runAgentRun: tool answers", () => {
 
   it("re-asks a non-empty reply that made no call, without a tool result", async () => {
     const out = await run({
-      config: { answerFormat: "tool" },
       waits: [makeObservation(1, ["a"])],
       replies: [reply("I choose a"), toolReply("a")],
       acts: [actOk(terminal(2, "run_won"))],
@@ -1779,7 +1666,6 @@ describe("runAgentRun: tool answers", () => {
 
   it("resends the identical request for a reply with no call and empty content", async () => {
     const out = await run({
-      config: { answerFormat: "tool" },
       waits: [makeObservation(1, ["a"])],
       replies: [reply(""), toolReply("a")],
       acts: [actOk(terminal(2, "run_won"))],
@@ -1796,7 +1682,6 @@ describe("runAgentRun: tool answers", () => {
       toolCalls: [callOf("a", "call-1"), callOf("b", "call-2")],
     };
     const out = await run({
-      config: { answerFormat: "tool" },
       waits: [makeObservation(1, ["a", "b"])],
       replies: [twoCalls, toolReply("b")],
       acts: [actOk(terminal(2, "run_won"))],
@@ -1816,7 +1701,6 @@ describe("runAgentRun: tool answers", () => {
 
   it("answers a refused act with its result in the tool message", async () => {
     const out = await run({
-      config: { answerFormat: "tool" },
       waits: [makeObservation(1, ["a", "b"]), makeObservation(2, ["a", "b"])],
       replies: [toolReply("a"), toolReply("b")],
       acts: [bridgeError("action_rejected", "refused", { errorText: "nope" }), actOk(terminal(3, "run_won"))],
@@ -1833,7 +1717,6 @@ describe("runAgentRun: tool answers", () => {
 
   it("answers a timed-out act with the timeout result in the tool message before the stall waits", async () => {
     const out = await run({
-      config: { answerFormat: "tool" },
       waits: [makeObservation(1, ["a"]), makeObservation(2, ["a"]), terminal(3, "run_won")],
       replies: [toolReply("a"), toolReply("a")],
       acts: [bridgeError("timeout", "slow"), actOk(terminal(3, "run_won"))],
@@ -1851,7 +1734,6 @@ describe("runAgentRun: tool answers", () => {
   it("offers the memory field and puts the ops' result in the tool message when memory is on", async () => {
     const store = MemoryStore.open(":memory:", { maxTextChars: 2000 });
     const out = await run({
-      config: { answerFormat: "tool" },
       memory: { store, runId: "run-test" },
       waits: [makeObservation(1, ["a"])],
       replies: [
@@ -1872,7 +1754,7 @@ describe("runAgentRun: tool answers", () => {
 
   it("carries the tool and the summary note in tool-mode summary requests, and repeats the act in the reset", async () => {
     const out = await run({
-      config: { answerFormat: "tool", summarizeAtTokens: 100, summaryMaxOutputTokens: 777 },
+      config: { summarizeAtTokens: 100, summaryMaxOutputTokens: 777 },
       waits: [makeObservation(1, ["a", "b"])],
       replies: [toolReply("a", { promptTokens: 150 }), reply("A SUMMARY", 0, 9000), toolReply("b")],
       acts: [
@@ -1884,7 +1766,6 @@ describe("runAgentRun: tool answers", () => {
     expect(out.recorder.turns.map((turn) => turn.kind)).toEqual(["move", "summary", "move"]);
     const summary = requestAt(out.model, 1);
     expect(summary.tools).toEqual([chooseActionTool(false), viewCardsTool()]);
-    expect(summary.responseSchema).toBeNull();
     expect(summary.maxOutputTokens).toBe(777);
     expect(summary.messages.at(-1)).toEqual({
       role: "user",
@@ -1896,7 +1777,7 @@ describe("runAgentRun: tool answers", () => {
 
   it("treats a summary that calls the tool as invalid, answers the call, and retries without repeating the instruction", async () => {
     const out = await run({
-      config: { answerFormat: "tool", summarizeAtTokens: 100, summaryMaxOutputTokens: 777 },
+      config: { summarizeAtTokens: 100, summaryMaxOutputTokens: 777 },
       waits: [makeObservation(1, ["a", "b"])],
       replies: [
         toolReply("a", { promptTokens: 150 }),
@@ -1947,7 +1828,7 @@ describe("runAgentRun: tool answers", () => {
 
   it("stops with agent_error when a summary keeps calling the tool", async () => {
     const out = await run({
-      config: { answerFormat: "tool", summarizeAtTokens: 100, maxInvalidRetries: 0 },
+      config: { summarizeAtTokens: 100, maxInvalidRetries: 0 },
       waits: [makeObservation(1, ["a"])],
       replies: [toolReply("a", { promptTokens: 150 }), toolReply("a")],
       acts: [actOk(makeObservation(2, ["a"]))],
@@ -1959,7 +1840,6 @@ describe("runAgentRun: tool answers", () => {
 
   it("asks the final turn with the tool, records the choice, and never acts on it", async () => {
     const out = await run({
-      config: { answerFormat: "tool" },
       waits: [makeObservation(1, ["a"])],
       replies: [toolReply("a"), toolReply("rejoice")],
       acts: [actOk(terminal(2, "run_won"), [{ kind: "dialogue", text: "one" }])],
@@ -1982,7 +1862,6 @@ describe("runAgentRun: tool answers", () => {
   it("answers the final turn's call with a tool result, then asks once more through the tool when a memory op failed", async () => {
     const store = MemoryStore.open(":memory:", { maxTextChars: 2000 });
     const out = await run({
-      config: { answerFormat: "tool" },
       memory: { store, runId: "run-test" },
       waits: [makeObservation(1, ["a"])],
       replies: [
@@ -2058,7 +1937,6 @@ describe("runAgentRun: view_cards", () => {
 
   it("shows the pile a view_cards call asks for as its tool result, asks again, and counts no invalid answer", async () => {
     const out = await run({
-      config: { answerFormat: "tool" },
       waits: [drawScreen(1, ["p1"])],
       replies: [viewReply("draw_pile"), toolReply("a")],
       acts: [actOk(terminal(2, "run_won"))],
@@ -2081,7 +1959,7 @@ describe("runAgentRun: view_cards", () => {
 
   it("gives a view_cards call with a bad pile the reason as its result, and the round goes on", async () => {
     const out = await run({
-      config: { answerFormat: "tool", maxInvalidRetries: 0 },
+      config: { maxInvalidRetries: 0 },
       waits: [drawScreen(1, ["p1"])],
       replies: [viewReply("hand", "draw_pile"), toolReply("a")],
       acts: [actOk(terminal(2, "run_won"))],
@@ -2103,7 +1981,6 @@ describe("runAgentRun: view_cards", () => {
 
   it("refuses a hidden draw pile and a deck outside a run, each with its reason, and the round goes on", async () => {
     const out = await run({
-      config: { answerFormat: "tool" },
       waits: [makeObservation(1, ["a", "b"], { encounter: encounterState({ player: sideState({ drawPile: null }) }) })],
       replies: [viewReply("draw_pile", "deck"), toolReply("a")],
       acts: [actOk(terminal(2, "run_won"))],
@@ -2116,7 +1993,6 @@ describe("runAgentRun: view_cards", () => {
 
   it("shows the discard piles of both sides as views, with no sorting note or shuffle line", async () => {
     const out = await run({
-      config: { answerFormat: "tool" },
       waits: [
         makeObservation(1, ["a", "b"], {
           encounter: encounterState({
@@ -2138,7 +2014,6 @@ describe("runAgentRun: view_cards", () => {
 
   it("shows the sleeve as a view in the hand's order, and the round goes on past a refused deck", async () => {
     const out = await run({
-      config: { answerFormat: "tool" },
       waits: [
         makeObservation(1, ["a", "b"], {
           encounter: encounterState({ player: sideState({ hand: [cardView("h2"), cardView("h1")] }) }),
@@ -2156,7 +2031,6 @@ describe("runAgentRun: view_cards", () => {
 
   it("refuses the sleeve outside an encounter, with its reason", async () => {
     const out = await run({
-      config: { answerFormat: "tool" },
       waits: [makeObservation(1, ["a", "b"])],
       replies: [viewReply("sleeve"), toolReply("a")],
       acts: [actOk(terminal(2, "run_won"))],
@@ -2167,7 +2041,6 @@ describe("runAgentRun: view_cards", () => {
 
   it("refuses the discard piles outside an encounter, each with its reason, and the round goes on", async () => {
     const out = await run({
-      config: { answerFormat: "tool" },
       waits: [makeObservation(1, ["a", "b"])],
       replies: [viewReply("discard_pile", "opponent_discard_pile"), toolReply("a")],
       acts: [actOk(terminal(2, "run_won"))],
@@ -2180,7 +2053,7 @@ describe("runAgentRun: view_cards", () => {
 
   it("does not count views-only rounds toward maxInvalidRetries", async () => {
     const out = await run({
-      config: { answerFormat: "tool", maxInvalidRetries: 0 },
+      config: { maxInvalidRetries: 0 },
       waits: [drawScreen(1, ["p1"])],
       replies: [viewReply("draw_pile"), viewReply("draw_pile"), toolReply("a")],
       acts: [actOk(terminal(2, "run_won"))],
@@ -2193,7 +2066,6 @@ describe("runAgentRun: view_cards", () => {
 
   it("answers an act and its view calls in call order, reading the views from the observation the act settles on", async () => {
     const out = await run({
-      config: { answerFormat: "tool" },
       waits: [drawScreen(1, ["p1"])],
       replies: [{ ...toolReply("a"), toolCalls: [chooseCallOf("a"), viewCallOf("draw_pile")] }, toolReply("b")],
       acts: [actOk(drawScreen(2, ["p2"])), actOk(terminal(3, "run_won"))],
@@ -2211,7 +2083,6 @@ describe("runAgentRun: view_cards", () => {
 
   it("reads the views of a refused act from the observation the decision was asked on", async () => {
     const out = await run({
-      config: { answerFormat: "tool" },
       waits: [drawScreen(1, ["p1"]), drawScreen(2, ["p9"])],
       replies: [{ ...toolReply("a"), toolCalls: [chooseCallOf("a"), viewCallOf("draw_pile")] }, toolReply("b")],
       acts: [bridgeError("action_rejected", "refused", { errorText: "nope" }), actOk(terminal(3, "run_won"))],
@@ -2223,7 +2094,6 @@ describe("runAgentRun: view_cards", () => {
 
   it("reads the views of a timed-out act from the observation the decision was asked on, before the stall waits", async () => {
     const out = await run({
-      config: { answerFormat: "tool" },
       waits: [drawScreen(1, ["p1"]), drawScreen(2, ["p9"]), terminal(3, "run_won")],
       replies: [{ ...toolReply("a"), toolCalls: [chooseCallOf("a"), viewCallOf("draw_pile")] }, toolReply("a")],
       acts: [bridgeError("timeout", "slow"), actOk(terminal(3, "run_won"))],
@@ -2236,7 +2106,6 @@ describe("runAgentRun: view_cards", () => {
 
   it("records no tool results for a reply that made no view call", async () => {
     const out = await run({
-      config: { answerFormat: "tool" },
       waits: [drawScreen(1, ["p1"])],
       replies: [toolReply("a")],
       acts: [actOk(terminal(2, "run_won"))],
@@ -2251,7 +2120,6 @@ describe("runAgentRun: view_cards", () => {
       run: runState("Floor 1", 1, { deck: [cardView("c9")] }),
     });
     const out = await run({
-      config: { answerFormat: "tool" },
       waits: [drawScreen(1, ["p1"])],
       replies: [
         toolReply("a"),
@@ -2300,7 +2168,7 @@ describe("runAgentRun: decks and draw piles shown", () => {
   it("shows the decks and the sleeve on the run's first move and on each new encounter, and no pile", async () => {
     const out = await run({
       waits: [encounterScreen(1, 1)],
-      replies: [reply(ANSWER_A), reply(ANSWER_A), reply(ANSWER_A)],
+      replies: [toolReply("a"), toolReply("a"), toolReply("a")],
       acts: [actOk(encounterScreen(2, 1)), actOk(encounterScreen(3, 2)), actOk(terminal(4, "run_won"))],
     });
     expect(out.summary.outcome).toBe("won");
@@ -2324,7 +2192,7 @@ describe("runAgentRun: decks and draw piles shown", () => {
     const out = await run({
       config: { summarizeAtTokens: 100 },
       waits: [encounterScreen(1, 1)],
-      replies: [reply(ANSWER_A, 0, 150), reply("A SUMMARY", 0, 9000), reply(ANSWER_A, 0, 10)],
+      replies: [toolReply("a", { promptTokens: 150 }), reply("A SUMMARY", 0, 9000), toolReply("a")],
       acts: [actOk(encounterScreen(2, 1)), actOk(terminal(3, "run_won"))],
     });
     expect(out.summary.summaries).toBe(1);

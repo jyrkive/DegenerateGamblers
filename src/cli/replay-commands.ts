@@ -118,10 +118,7 @@ function printReport(report: ReplayReport, outPath: string): void {
     `replay-decision: run ${report.runId}, seq ${String(report.seq)} (${report.target.kind}, ${report.target.phase}, ` +
       `turn ${String(report.target.turnNumber)})`,
   );
-  console.log(
-    `model: ${report.backend}/${report.model}; answer format ${report.answerFormat}; ` +
-      `structured output ${String(report.structuredOutput)}; stream ${String(report.stream)}`,
-  );
+  console.log(`model: ${report.backend}/${report.model}; stream ${String(report.stream)}`);
   console.log(`recorded action: ${report.recordedActionId ?? "-"}`);
   console.log(
     `prompt files: ${report.systemPrompt.promptFiles

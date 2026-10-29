@@ -9,7 +9,7 @@ import {
   type MemoryOpParse,
 } from "../memory/types.js";
 import { legalActionSchema, type LegalAction, type Phase } from "../protocol/index.js";
-import { parseAnswer, parseToolAnswer } from "./answer.js";
+import { parseToolAnswer } from "./answer.js";
 import { readPromptFiles, type PromptFileHash } from "./artifacts.js";
 import { agentConfigSchema, type AgentConfig } from "./config.js";
 import { estimatePromptTokens, type TurnRecord } from "./loop.js";
@@ -210,10 +210,14 @@ export interface StoredRunConfig {
   memoryCount: number | null;
 }
 
+// The config keys the removed JSON answer format left in older runs' stored configs.
+const REMOVED_CONFIG_KEYS: readonly string[] = ["answerFormat", "structuredOutput"];
+
 // The config record the run wrote: the effective AgentConfig and the prompt file hashes. A run without one cannot be
-// replayed; a record written by another version of the harness is refused with the schema's own message.
+// replayed; a record written by another version of the harness is refused with the schema's own message. A run that
+// used the JSON answer format is refused by name, and the two obsolete keys of other older runs are dropped first.
 export function parseRunConfigRecord(value: unknown): StoredRunConfig {
-  const parsed = runConfigRecordSchema.safeParse(value);
+  const parsed = runConfigRecordSchema.safeParse(withoutRemovedConfigKeys(value));
   if (!parsed.success) {
     const issues = parsed.error.issues.map((issue) => `${issue.path.join(".") || "(root)"}: ${issue.message}`).join("; ");
     throw new Error(`the run's stored config cannot be replayed: ${issues}`);
@@ -223,6 +227,25 @@ export function parseRunConfigRecord(value: unknown): StoredRunConfig {
     promptFiles: parsed.data.promptFiles,
     memoryCount: parsed.data.memoryCount ?? null,
   };
+}
+
+// The record with the removed keys taken out of its config. Throws for a run that answered in JSON text, whose replay
+// would need the removed answer path.
+function withoutRemovedConfigKeys(value: unknown): unknown {
+  if (typeof value !== "object" || value === null || !("config" in value)) {
+    return value;
+  }
+  const { config } = value;
+  if (typeof config !== "object" || config === null) {
+    return value;
+  }
+  if ("answerFormat" in config && config.answerFormat === "json") {
+    throw new Error(
+      "the run used the removed JSON answer format (answerFormat json), so it cannot be replayed; only tool-format runs can",
+    );
+  }
+  const stored = Object.fromEntries(Object.entries(config).filter(([key]) => !REMOVED_CONFIG_KEYS.includes(key)));
+  return { ...value, config: stored };
 }
 
 function isTurnKind(value: unknown): value is TurnKind {
@@ -676,7 +699,7 @@ export interface ReplayProbeInput {
 }
 
 // Sends one variant's messages to the model `repeat` times and records every reply. A model error is recorded for
-// that repeat only. The answer is parsed with the same rules the loop uses, and its memory ops are kept unapplied.
+// that repeat only. The reply is parsed with the same rules the loop uses, and its memory ops are kept unapplied.
 export async function runReplayProbes(input: ReplayProbeInput): Promise<ReplayRepeat[]> {
   const request: ChatRequest = {
     model: input.config.model,
@@ -685,19 +708,14 @@ export async function runReplayProbes(input: ReplayProbeInput): Promise<ReplayRe
     maxOutputTokens: input.config.maxOutputTokens,
     temperature: input.config.temperature,
     providerRouting: input.config.providerRouting,
-    tools: input.config.answerFormat === "tool" ? [chooseActionTool(input.config.memory.enabled), viewCardsTool()] : [],
-    // The diagnostic replays the recorded request shape. This run's config has structuredOutput false, so no schema.
-    responseSchema: null,
+    tools: [chooseActionTool(input.config.memory.enabled), viewCardsTool()],
     stream: input.config.stream,
   };
   const results: ReplayRepeat[] = [];
   for (let repeat = 1; repeat <= input.repeat; repeat += 1) {
     try {
       const result = await input.model.complete(request, input.signal);
-      const parsed =
-        input.config.answerFormat === "tool"
-          ? parseToolAnswer(result.toolCalls, input.legalIds)
-          : parseAnswer(result.content, input.legalIds);
+      const parsed = parseToolAnswer(result.toolCalls, input.legalIds);
       // A views-only reply chose no action and carries no memory ops: the probe does not answer its view calls.
       const actionId = "actionId" in parsed ? parsed.actionId : null;
       results.push({
@@ -767,8 +785,6 @@ export interface ReplayReport {
   dryRun: boolean;
   model: string;
   backend: AgentConfig["backend"];
-  answerFormat: AgentConfig["answerFormat"];
-  structuredOutput: AgentConfig["structuredOutput"];
   stream: boolean;
   recordedActionId: string | null;
   target: ReplayTargetReport;
@@ -861,8 +877,6 @@ export async function replayDecision(input: ReplayDecisionInput): Promise<Replay
       dryRun: input.dryRun,
       model: input.config.model,
       backend: input.config.backend,
-      answerFormat: input.config.answerFormat,
-      structuredOutput: input.config.structuredOutput,
       stream: input.config.stream,
       recordedActionId: window.target.chosenActionId,
       target: {

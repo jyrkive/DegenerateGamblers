@@ -12,7 +12,7 @@ const CHOOSE_ACTION_DESCRIPTION =
   "to take from decision.actions[].id in the latest observation.";
 
 // The tool that shows the current contents of one pile (architecture.md section 5.15). It is offered on every request of
-// a tool-mode run, summaries included, so the prompt prefix does not change.
+// a run, summaries included, so the prompt prefix does not change.
 export const VIEW_CARDS = "view_cards";
 
 const VIEW_CARDS_DESCRIPTION =
@@ -20,8 +20,8 @@ const VIEW_CARDS_DESCRIPTION =
   "opponent's draw pile, discard pile or deck. The sleeve, the draw and discard piles and the opponent's cards are " +
   "shown only during an encounter.";
 
-// The tool offered on every request of a run. With memory on, the call also carries the same op list a JSON answer does;
-// with it off, the call has actionId alone.
+// The tool offered on every request of a run. With memory on, the call also carries the memory op list; with it off,
+// the call has actionId alone.
 export function chooseActionTool(withMemory: boolean): ToolSpec {
   const properties: Record<string, object> = {
     actionId: { type: "string", description: "One of decision.actions[].id from the latest observation." },
