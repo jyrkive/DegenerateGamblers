@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { makeObservation } from "./test-support.js";
+import { cardView, encounterState, makeObservation, runState, sideState } from "./test-support.js";
+import { HIDDEN_PILES, modelObservation } from "./model-view.js";
 import {
   alwaysMemoriesSection,
   autoLoadedSection,
@@ -43,32 +44,63 @@ describe("buildSystemPrompt", () => {
 
 describe("move messages", () => {
   const observation = makeObservation(7, ["a"]);
+  const view = modelObservation(observation, HIDDEN_PILES);
 
   it("opens with the observation alone when there is no previous result", () => {
-    expect(moveMessage(observation, null, "json")).toBe(observationSection(observation, "json"));
-    expect(observationSection(observation, "json").startsWith("## Observation\n```json\n{\n")).toBe(true);
-    expect(observationSection(observation, "json").endsWith(
+    expect(moveMessage(observation, null, "json")).toBe(observationSection(view, "json"));
+    expect(observationSection(view, "json").startsWith('## Observation\n```json\n{"seq":7,"settled":true,')).toBe(true);
+    expect(observationSection(view, "json").endsWith(
       'Answer with one JSON object: {"actionId": <one of decision.actions[].id>}.',
     )).toBe(true);
   });
 
   it("asks for a choose_action call instead of JSON in tool mode", () => {
-    const section = observationSection(observation, "tool");
-    expect(section.startsWith("## Observation\n```json\n{\n")).toBe(true);
+    const section = observationSection(view, "tool");
+    expect(section.startsWith('## Observation\n```json\n{"seq":7,')).toBe(true);
     expect(section.endsWith("Call choose_action exactly once with one of decision.actions[].id.")).toBe(true);
     expect(section).not.toContain("one JSON object");
     expect(moveMessage(observation, null, "tool")).toBe(section);
   });
 
+  it("sends the observation as compact JSON inside the fence", () => {
+    const section = moveMessage(observation, null, "json");
+    expect(section).not.toContain("\n  ");
+    expect(section).toContain(`\`\`\`json\n${JSON.stringify(view)}\n\`\`\``);
+  });
+
+  it("shows the deck only when the show options ask for it", () => {
+    const withDeck = makeObservation(8, ["a"], { run: runState("Floor 1", 1, { deck: [cardView("c1")] }) });
+    expect(moveMessage(withDeck, null, "json")).not.toContain('"deck"');
+    expect(moveMessage(withDeck, null, "json", null, null, null, { decks: true, piles: false, sleeve: false })).toContain(
+      '"deck":[{"id":"c1","name":"card c1","suit":"hearts","value":5,"x":1}]',
+    );
+  });
+
+  it("shows neither the draw piles, the discard piles nor the sleeve in a normal move, and each when shown", () => {
+    const withPiles = makeObservation(9, ["a"], {
+      encounter: encounterState({
+        player: sideState({ hand: [cardView("h1")], drawPile: [cardView("p1")], discardPile: [cardView("p2")] }),
+      }),
+    });
+    const normal = moveMessage(withPiles, null, "json");
+    expect(normal).not.toContain("drawPile");
+    expect(normal).not.toContain("discardPile");
+    expect(normal).not.toContain('"hand":[{"id":"h1"');
+    const shown = moveMessage(withPiles, null, "json", null, null, null, { decks: false, piles: true, sleeve: true });
+    expect(shown).toContain('"drawPile":[{"id":"p1"');
+    expect(shown).toContain('"discardPile":[{"id":"p2"');
+    expect(shown).toContain('"hand":[{"id":"h1"');
+  });
+
   it("puts the previous result before the observation", () => {
     const result = resultSection({ kind: "accepted", actionId: "a", label: "label a" }, ["- x"]);
-    expect(moveMessage(observation, result, "json")).toBe(`${result}\n\n${observationSection(observation, "json")}`);
+    expect(moveMessage(observation, result, "json")).toBe(`${result}\n\n${observationSection(view, "json")}`);
   });
 
   it("puts the setup section after the result and before the memories and the observation", () => {
     const setup = setupSection(["Play the Glitched deck"]) ?? "";
     expect(moveMessage(observation, "RESULT", "json", "MEMORIES", setup)).toBe(
-      `RESULT\n\n${setup}\n\nMEMORIES\n\n${observationSection(observation, "json")}`,
+      `RESULT\n\n${setup}\n\nMEMORIES\n\n${observationSection(view, "json")}`,
     );
   });
 
@@ -172,7 +204,7 @@ describe("move messages", () => {
     expect(summaryRequestText("Summarize.\n", "Write memory first.\n", true)).toBe(
       `Summarize.\n\nWrite memory first.\n\n${SUMMARY_TOOL_NOTE}`,
     );
-    expect(SUMMARY_TOOL_NOTE).toBe("Write the summary as plain text. Do not call choose_action in this request.");
+    expect(SUMMARY_TOOL_NOTE).toBe("Write the summary as plain text. Do not call any tool in this request.");
   });
 });
 

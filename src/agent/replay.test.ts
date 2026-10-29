@@ -4,7 +4,7 @@ import { MemoryStore } from "../memory/store.js";
 import type { Memory, MemoryCondition } from "../memory/types.js";
 import { toolReply, makeObservation, testConfig } from "./test-support.js";
 import type { TurnRecord } from "./loop.js";
-import { chooseActionTool } from "./tool.js";
+import { chooseActionTool, viewCardsTool } from "./tool.js";
 import {
   REPLAY_MEMORY_NOTE,
   REPLAY_VARIANTS,
@@ -247,7 +247,7 @@ describe("replay: turning recorded turns into a history", () => {
     const full = buildReplayVariants(records, window, "SYSTEM", false, ["full"])[0];
     expect(full?.messages.at(-1)?.content).toBe("RETRY");
     // The observation of the decision comes from the message that opened attempt 1, not from the re-ask.
-    expect(parseObservationMessage(String(full?.messages[1]?.content))?.seq).toBe(1);
+    expect(String(full?.messages[1]?.content)).toContain('"seq": 1,');
   });
 
   it("leaves out an empty answer's record, which added nothing to the history", () => {
@@ -341,6 +341,92 @@ function snapshotMemories(): Memory[] {
     memoryAt("strategy/always", "2026-10-28T09:00:00.000Z", [{ kind: "always", id: null }]),
   ];
 }
+
+describe("replay: view rounds", () => {
+  const PILE = "## Draw pile (1 card, sorted, not in draw order)\n```json\n[]\n```";
+  const viewCall = { name: "view_cards", arguments: '{"pile":"draw_pile"}' };
+  const chooseCall = { name: "choose_action", arguments: '{"actionId":"a"}' };
+
+  // The opening move of a decision that then made a view call: the move's message, the view's result, and no choice.
+  function viewRound(seq: number, ids: readonly string[]): TurnRecord {
+    return record({
+      kind: "move",
+      seq,
+      appended: [userMessage(moveText(seq, ids))],
+      toolCalls: [viewCall],
+      toolResults: [PILE],
+      historyLength: 2,
+    });
+  }
+
+  // The choice that followed the view round: it adds no messages of its own.
+  function choiceAfterViews(seq: number, historyLength: number): TurnRecord {
+    return record({
+      kind: "move",
+      seq,
+      attempt: 2,
+      appended: [],
+      toolCalls: [chooseCall],
+      chosenActionId: "a",
+      act: { result: "ok", log: [] },
+      historyLength,
+    });
+  }
+
+  it("builds fresh and full from the opening move, with the view exchange, for a choice made after a view round", () => {
+    const records = [viewRound(2, ["a", "b"]), choiceAfterViews(2, 4)];
+    const window = selectReplayTarget(records, 2);
+    expect(window.targetIndex).toBe(1);
+    const built = buildReplayVariants(records, window, "SYSTEM", false, ["fresh", "summary", "full"]);
+    const fresh = built.find((variant) => variant.name === "fresh");
+    expect(fresh?.messages.map((message) => message.role)).toEqual(["system", "user", "assistant", "tool"]);
+    expect(fresh?.messages[3]).toEqual({ role: "tool", content: PILE, toolName: "view_cards" });
+    // Without a summary the summary variant is the fresh one.
+    expect(built.find((variant) => variant.name === "summary")?.messages).toEqual(fresh?.messages);
+    const full = built.find((variant) => variant.name === "full");
+    expect(full?.messages).toEqual(fresh?.messages);
+    expect(full?.historyLengthMatches).toBe(true);
+    expect(full?.warning).toBeNull();
+  });
+
+  it("warns when the rebuilt history of a choice after a view round is not the length the request had", () => {
+    const records = [viewRound(2, ["a", "b"]), choiceAfterViews(2, 5)];
+    const window = selectReplayTarget(records, 2);
+    const full = buildReplayVariants(records, window, "SYSTEM", false, ["full"])[0];
+    expect(full?.messages).toHaveLength(4);
+    expect(full?.historyLengthMatches).toBe(false);
+    expect(full?.warning).toBe("full has 4 messages but the target request had 5");
+  });
+
+  it("gives each tool call of a record its own recorded text, and derives the text for a record with none", () => {
+    const recorded = record({
+      kind: "move",
+      seq: 1,
+      appended: [userMessage(moveText(1, ["a"]))],
+      toolCalls: [chooseCall, viewCall],
+      toolResults: ["## Result\nAccepted: a (label a)", PILE],
+      chosenActionId: "a",
+      act: { result: "ok", log: [] },
+    });
+    expect(toolResultMessages(recorded, null)).toEqual([
+      { role: "tool", content: "## Result\nAccepted: a (label a)", toolName: "choose_action" },
+      { role: "tool", content: PILE, toolName: "view_cards" },
+    ]);
+
+    const derived = record({
+      kind: "move",
+      seq: 1,
+      toolCalls: [chooseCall, viewCall],
+      chosenActionId: "a",
+      act: { result: "ok", log: [] },
+    });
+    const text = "## Result\nAccepted: a (a)\n- (no messages)";
+    expect(toolResultMessages(derived, null)).toEqual([
+      { role: "tool", content: text, toolName: "choose_action" },
+      { role: "tool", content: text, toolName: "view_cards" },
+    ]);
+  });
+});
 
 describe("replay: the run-start memory prompt", () => {
   it("keeps the memories created at or before the start and puts the always ones in the full-text section", () => {
@@ -490,7 +576,7 @@ describe("replay: the probe", () => {
 
       const request = model.requests[0];
       expect(request?.responseSchema).toBeNull();
-      expect(request?.tools).toEqual([chooseActionTool(true)]);
+      expect(request?.tools).toEqual([chooseActionTool(true), viewCardsTool()]);
       expect(request?.messages).toHaveLength(5);
     } finally {
       apply.mockRestore();

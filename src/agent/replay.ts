@@ -8,7 +8,7 @@ import {
   type MemoryOpOutcome,
   type MemoryOpParse,
 } from "../memory/types.js";
-import { observationSchema, type Observation, type Phase } from "../protocol/index.js";
+import { legalActionSchema, type LegalAction, type Phase } from "../protocol/index.js";
 import { parseAnswer, parseToolAnswer } from "./answer.js";
 import { readPromptFiles, type PromptFileHash } from "./artifacts.js";
 import { agentConfigSchema, type AgentConfig } from "./config.js";
@@ -23,7 +23,7 @@ import {
   resultSection,
   TOOL_TIMEOUT_RESULT,
 } from "./prompt.js";
-import { chooseActionTool } from "./tool.js";
+import { chooseActionTool, viewCardsTool } from "./tool.js";
 
 // The context variants replay-decision rebuilds (architecture.md is the source of truth for the loop's history shape).
 export const REPLAY_VARIANTS = ["fresh", "summary", "full"] as const;
@@ -32,6 +32,17 @@ export type ReplayVariant = (typeof REPLAY_VARIANTS)[number];
 const OBSERVATION_MARKER = "## Observation";
 // The observation block of a move message: the fenced JSON that follows "## Observation" (see chat/stub.ts).
 const OBSERVATION_FENCE = /```json\n([\s\S]*?)\n```/;
+
+// The parts of a stored observation the replay reads: the decision's actions. Older records hold the whole observation
+// and newer ones the model view, so the schema checks only these and passes the rest through.
+const replayObservationSchema = z.looseObject({
+  decision: z.looseObject({ prompt: z.string(), actions: z.array(legalActionSchema) }).nullable(),
+});
+
+// The observation as the replay reads it.
+export interface ReplayObservation {
+  decision: { actions: LegalAction[] } | null;
+}
 // The loop's parse error for an answer that was resent with the identical request; nothing is added to the history.
 const EMPTY_ANSWER_ERROR = "the answer was empty.";
 
@@ -308,7 +319,7 @@ export function selectReplayTarget(records: readonly TurnRecord[], seq: number):
   };
 }
 
-function observationAt(content: string, marker: number): Observation | null {
+function observationAt(content: string, marker: number): ReplayObservation | null {
   const fenced = OBSERVATION_FENCE.exec(content.slice(marker));
   const json = fenced?.[1];
   if (json === undefined) {
@@ -320,7 +331,7 @@ function observationAt(content: string, marker: number): Observation | null {
   } catch {
     return null;
   }
-  const parsed = observationSchema.safeParse(value);
+  const parsed = replayObservationSchema.safeParse(value);
   return parsed.success ? parsed.data : null;
 }
 
@@ -338,12 +349,12 @@ function observationMarker(content: string): number {
   }
 }
 
-export function parseObservationMessage(content: string): Observation | null {
+export function parseObservationMessage(content: string): ReplayObservation | null {
   const marker = observationMarker(content);
   return marker === -1 ? null : observationAt(content, marker);
 }
 
-export function observationFromMessages(messages: readonly ChatMessage[]): Observation | null {
+export function observationFromMessages(messages: readonly ChatMessage[]): ReplayObservation | null {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index];
     if (message === undefined) {
@@ -359,7 +370,7 @@ export function observationFromMessages(messages: readonly ChatMessage[]): Obser
 
 // The observation of the decision the target turn answered. A re-ask record's appended message is the re-ask text, not
 // the observation, so the search walks back to the message that opened the decision.
-export function findTargetObservation(records: readonly TurnRecord[], targetIndex: number): Observation | null {
+export function findTargetObservation(records: readonly TurnRecord[], targetIndex: number): ReplayObservation | null {
   for (let index = targetIndex; index >= 0; index -= 1) {
     const record = records[index];
     if (record === undefined) {
@@ -374,7 +385,7 @@ export function findTargetObservation(records: readonly TurnRecord[], targetInde
 }
 
 // The offered action ids of an observation; empty when it has no decision.
-export function offeredActionIds(observation: Observation): string[] {
+export function offeredActionIds(observation: ReplayObservation): string[] {
   const decision = observation.decision;
   return decision === null ? [] : decision.actions.map((action) => action.id);
 }
@@ -432,7 +443,7 @@ function joinNonEmptySections(...sections: (string | null)[]): string {
 }
 
 // The text of the tool message that answered one move: the act's ## Result section, then the answer's ## Memory block.
-export function toolResultText(record: TurnRecord, observation: Observation | null): string {
+export function toolResultText(record: TurnRecord, observation: ReplayObservation | null): string {
   const memory = memoryResultSection(record.memoryOps.map(memoryOutcomeFromLog));
   const act = record.act;
   switch (act.result) {
@@ -453,14 +464,18 @@ export function toolResultText(record: TurnRecord, observation: Observation | nu
   }
 }
 
-// One tool message per stored call, all with the same text, as the loop answers every call of a tool-mode reply.
-export function toolResultMessages(record: TurnRecord, observation: Observation | null): ChatMessage[] {
+// One tool message per stored call, as the loop answered it. A record that made view calls keeps the text of each call;
+// any other record gives every call the act's text, as the loop did before view calls existed.
+export function toolResultMessages(record: TurnRecord, observation: ReplayObservation | null): ChatMessage[] {
   const calls = record.toolCalls ?? [];
   if (calls.length === 0) {
     return [];
   }
-  const content = toolResultText(record, observation);
-  return calls.map((call): ChatMessage => ({ role: "tool", content, toolName: call.name }));
+  const recorded = record.toolResults;
+  const derived = toolResultText(record, observation);
+  return calls.map(
+    (call, index): ChatMessage => ({ role: "tool", content: recorded?.[index] ?? derived, toolName: call.name }),
+  );
 }
 
 // An empty answer is resent with the identical request and adds nothing to the history, so its record is left out of
@@ -477,17 +492,19 @@ export interface BuiltReplayVariant {
   warning: string | null;
 }
 
-// Every appended message and assistant reply from the first move after the last summary up to the target's appended
-// messages, with one tool message after each prior move's assistant message. The target's own reply is left out.
-function buildFullMessages(
+// The messages of the move records from index `from` up to `to` (not included): each record's appended messages, its
+// assistant message and its tool messages, one tool message per call. An empty resend is left out, as the loop never
+// added it. The tool messages without recorded text render from the last observation seen, starting at `from`.
+function historyMessages(
   records: readonly TurnRecord[],
-  window: ReplayWindow,
-  systemMessage: ChatMessage,
+  from: number,
+  to: number,
   includeReasoning: boolean,
 ): ChatMessage[] {
-  const messages: ChatMessage[] = [systemMessage];
-  let observation = observationFromMessages(window.firstPostSummaryMove.appended);
-  for (let index = window.firstPostSummaryMoveIndex; index < window.targetIndex; index += 1) {
+  const messages: ChatMessage[] = [];
+  const first = records[from];
+  let observation = first === undefined ? null : observationFromMessages(first.appended);
+  for (let index = from; index < to; index += 1) {
     const record = records[index];
     if (record?.kind !== "move") {
       continue;
@@ -503,8 +520,32 @@ function buildFullMessages(
     messages.push(assistantMessageFromRecord(record, includeReasoning));
     messages.push(...toolResultMessages(record, observation));
   }
-  messages.push(...window.target.appended);
   return messages;
+}
+
+// Every appended message and assistant reply from the first move after the last summary up to the target's appended
+// messages, with the tool messages after each prior move's assistant message. The target's own reply is left out.
+function buildFullMessages(
+  records: readonly TurnRecord[],
+  window: ReplayWindow,
+  systemMessage: ChatMessage,
+  includeReasoning: boolean,
+): ChatMessage[] {
+  const history = historyMessages(records, window.firstPostSummaryMoveIndex, window.targetIndex, includeReasoning);
+  return [systemMessage, ...history, ...window.target.appended];
+}
+
+// The index of the move record that opened the target's decision: the first record of the target's seq in the window
+// that has messages of its own. A target with none came after a view round, and the decision's history starts there.
+// Throws when the log has no such record.
+function openingIndexOf(records: readonly TurnRecord[], window: ReplayWindow): number {
+  for (let index = window.firstPostSummaryMoveIndex; index <= window.targetIndex; index += 1) {
+    const record = records[index];
+    if (record?.kind === "move" && record.seq === window.target.seq && record.appended.length > 0) {
+      return index;
+    }
+  }
+  throw new Error(`the decision at seq ${String(window.target.seq)} has no move record that opened it`);
 }
 
 function freshVariant(name: ReplayVariant, messages: ChatMessage[]): BuiltReplayVariant {
@@ -520,21 +561,33 @@ export function buildReplayVariants(
 ): BuiltReplayVariant[] {
   const systemMessage: ChatMessage = { role: "system", content: systemPrompt };
   const targetMessages = [...window.target.appended];
+  // A target with no messages of its own came after a view round. Its decision's history starts at the record that
+  // opened the decision, so fresh and summary carry the view exchange as well.
+  const openingIndex = targetMessages.length === 0 ? openingIndexOf(records, window) : null;
+  const decisionMessages =
+    openingIndex === null ? [] : historyMessages(records, openingIndex, window.targetIndex, includeReasoning);
   // The last summary precedes the window's first move; without one, summary falls back to fresh.
   const firstPostSummaryMessages = window.summary === null ? [] : window.firstPostSummaryMove.appended;
+  const prelude = firstPostSummaryMessages.map(
+    (message): ChatMessage => ({ ...message, content: stripObservationSection(message.content) }),
+  );
   const fullMessages = buildFullMessages(records, window, systemMessage, includeReasoning);
   return variantNames.map((name): BuiltReplayVariant => {
     switch (name) {
       case "fresh":
-        return freshVariant("fresh", [systemMessage, ...targetMessages]);
+        return freshVariant("fresh", [systemMessage, ...(openingIndex === null ? targetMessages : decisionMessages)]);
       case "summary": {
         if (window.summary === null) {
-          return freshVariant("summary", [systemMessage, ...targetMessages]);
+          return freshVariant("summary", [systemMessage, ...(openingIndex === null ? targetMessages : decisionMessages)]);
         }
-        const prelude = firstPostSummaryMessages.map(
-          (message): ChatMessage => ({ ...message, content: stripObservationSection(message.content) }),
-        );
-        return freshVariant("summary", [systemMessage, ...prelude, ...targetMessages]);
+        if (openingIndex === null) {
+          return freshVariant("summary", [systemMessage, ...prelude, ...targetMessages]);
+        }
+        // The opening move is the first move after the summary, so its own message already carries the summary.
+        if (openingIndex === window.firstPostSummaryMoveIndex) {
+          return freshVariant("summary", [systemMessage, ...decisionMessages]);
+        }
+        return freshVariant("summary", [systemMessage, ...prelude, ...decisionMessages]);
       }
       case "full": {
         const matches = fullMessages.length === window.target.historyLength;
@@ -554,7 +607,7 @@ export function buildReplayVariants(
 
 export interface ReplayCase {
   window: ReplayWindow;
-  observation: Observation;
+  observation: ReplayObservation;
   legalIds: string[];
   variants: BuiltReplayVariant[];
 }
@@ -632,7 +685,7 @@ export async function runReplayProbes(input: ReplayProbeInput): Promise<ReplayRe
     maxOutputTokens: input.config.maxOutputTokens,
     temperature: input.config.temperature,
     providerRouting: input.config.providerRouting,
-    tools: input.config.answerFormat === "tool" ? [chooseActionTool(input.config.memory.enabled)] : [],
+    tools: input.config.answerFormat === "tool" ? [chooseActionTool(input.config.memory.enabled), viewCardsTool()] : [],
     // The diagnostic replays the recorded request shape. This run's config has structuredOutput false, so no schema.
     responseSchema: null,
     stream: input.config.stream,
@@ -645,7 +698,8 @@ export async function runReplayProbes(input: ReplayProbeInput): Promise<ReplayRe
         input.config.answerFormat === "tool"
           ? parseToolAnswer(result.toolCalls, input.legalIds)
           : parseAnswer(result.content, input.legalIds);
-      const actionId = parsed.ok ? parsed.actionId : null;
+      // A views-only reply chose no action and carries no memory ops: the probe does not answer its view calls.
+      const actionId = "actionId" in parsed ? parsed.actionId : null;
       results.push({
         repeat,
         actionId,
@@ -660,7 +714,7 @@ export async function runReplayProbes(input: ReplayProbeInput): Promise<ReplayRe
         generationId: result.generationId,
         parseError: parsed.ok ? null : parsed.error,
         modelError: null,
-        memoryOps: parsed.ok ? parsed.memory : [],
+        memoryOps: "memory" in parsed ? parsed.memory : [],
       });
     } catch (error: unknown) {
       results.push({

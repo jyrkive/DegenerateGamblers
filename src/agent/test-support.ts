@@ -1,7 +1,16 @@
 // Shared fakes for the agent tests: a scripted chat model, a scripted bridge, an in-memory recorder and builders.
 import { BridgeError } from "../bridge-client/index.js";
 import type { ChatDelta, ChatModel, ChatRequest, ChatResult } from "../chat/types.js";
-import type { ActResult, ErrorCode, LogEntry, Observation } from "../protocol/index.js";
+import type {
+  ActResult,
+  CardView,
+  EncounterState,
+  ErrorCode,
+  LogEntry,
+  Observation,
+  RunState,
+  SideState,
+} from "../protocol/index.js";
 import type { ViewerEventBody, ViewerSink } from "../viewer/events.js";
 import type { AgentConfig } from "./config.js";
 import type { AgentBridge, RunRecorder, TurnRecord } from "./loop.js";
@@ -68,6 +77,73 @@ export function makeObservation(seq: number, actionIds: readonly string[], overr
 
 export function terminal(seq: number, phase: "run_won" | "run_lost"): Observation {
   return makeObservation(seq, [], { phase, decision: null });
+}
+
+// A card as the bridge sends it: the defaults are the ones a plain card shows (no foil, no text, no flags).
+export function cardView(id: string, overrides: Partial<CardView> = {}): CardView {
+  return {
+    id,
+    name: `card ${id}`,
+    suit: "hearts",
+    value: 5,
+    x: 1,
+    foil: false,
+    text: "",
+    flags: [],
+    ...overrides,
+  };
+}
+
+// One side of an encounter, with empty piles and the draw pile shown.
+export function sideState(overrides: Partial<SideState> = {}): SideState {
+  return {
+    hp: 20,
+    maxHp: 20,
+    shield: 0,
+    chips: 0,
+    score: null,
+    maxScore: 21,
+    advantage: 0,
+    hand: [],
+    playPile: [],
+    discardPile: [],
+    drawPile: [],
+    drawCount: 0,
+    nextDraw: null,
+    luckyCharms: [],
+    relics: [],
+    stood: false,
+    busted: null,
+    ...overrides,
+  };
+}
+
+// An encounter with a named foe (room id "foe") and empty decks; the overrides replace any part of it.
+export function encounterState(overrides: Partial<EncounterState> = {}): EncounterState {
+  return {
+    opponent: { name: "Foe", roomId: "foe", standsAt: null, deck: [] },
+    player: sideState(),
+    opponentSide: sideState(),
+    playOrderReversed: false,
+    ...overrides,
+  };
+}
+
+// A run in progress on the given floor, with an empty deck and no relics or charms; the overrides replace any part.
+export function runState(floor: string, encounterCount: number, overrides: Partial<RunState> = {}): RunState {
+  return {
+    seed: "seed",
+    floor,
+    encounterCount,
+    hp: 30,
+    maxHp: 30,
+    chips: 0,
+    deck: [],
+    relics: [],
+    luckyCharms: [],
+    room: null,
+    ...overrides,
+  };
 }
 
 export function reply(

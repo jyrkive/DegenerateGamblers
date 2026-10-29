@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ToolCall } from "../chat/types.js";
 import { parseAnswer, parseToolAnswer } from "./answer.js";
-import { CHOOSE_ACTION } from "./tool.js";
+import { CHOOSE_ACTION, VIEW_CARDS } from "./tool.js";
 
 const IDS = ["a", "b"];
 const SHAPE_ERROR = 'the answer must be {"actionId": string, "memory"?: [ops]} with no other keys.';
@@ -84,7 +84,7 @@ describe("parseAnswer", () => {
 describe("parseToolAnswer", () => {
   it("accepts exactly one choose_action call whose arguments name an offered id", () => {
     const parsed = parseToolAnswer([call("b")], IDS);
-    expect(parsed).toEqual({ ok: true, call: call("b"), actionId: "b", memory: [] });
+    expect(parsed).toEqual({ ok: true, call: call("b"), actionId: "b", memory: [], views: [] });
   });
 
   it("parses the memory ops of the call as a JSON answer does", () => {
@@ -101,6 +101,56 @@ describe("parseToolAnswer", () => {
         { ok: true, op: { op: "load", path: "x/y" } },
         { ok: false, op: "nope", path: "z", error: 'unknown op "nope"; use save, edit, conditions, delete or load' },
       ],
+      views: [],
+    });
+  });
+
+  it("reads a view_cards call beside the choice without making the reply invalid", () => {
+    const view = { id: "v", name: VIEW_CARDS, arguments: '{"pile":"deck"}' };
+    expect(parseToolAnswer([view, call("b")], IDS)).toEqual({
+      ok: true,
+      call: call("b"),
+      actionId: "b",
+      memory: [],
+      views: [{ call: view, pile: "deck" }],
+    });
+  });
+
+  it("takes a reply of view calls alone as a views-only round", () => {
+    const view = { id: "v", name: VIEW_CARDS, arguments: '{"pile":"opponent_deck"}' };
+    expect(parseToolAnswer([view], IDS)).toEqual({
+      ok: true,
+      kind: "views_only",
+      views: [{ call: view, pile: "opponent_deck" }],
+    });
+  });
+
+  it("gives each view call that cannot be read its own one-sentence error", () => {
+    const badPile = { id: "v1", name: VIEW_CARDS, arguments: '{"pile":"hand"}' };
+    const badJson = { id: "v2", name: VIEW_CARDS, arguments: "{" };
+    const missingPile = { id: "v3", name: VIEW_CARDS, arguments: "{}" };
+    expect(parseToolAnswer([badPile, badJson, missingPile], IDS)).toEqual({
+      ok: true,
+      kind: "views_only",
+      views: [
+        {
+          call: badPile,
+          error: "the view_cards pile must be one of sleeve, draw_pile, discard_pile, deck, opponent_draw_pile, opponent_discard_pile, opponent_deck.",
+        },
+        { call: badJson, error: "the view_cards arguments were not valid JSON." },
+        {
+          call: missingPile,
+          error: "the view_cards pile must be one of sleeve, draw_pile, discard_pile, deck, opponent_draw_pile, opponent_discard_pile, opponent_deck.",
+        },
+      ],
+    });
+  });
+
+  it("counts only the calls that are not view calls when rejecting several", () => {
+    const view = { id: "v", name: VIEW_CARDS, arguments: '{"pile":"deck"}' };
+    expect(parseToolAnswer([view, call("a"), call("b")], IDS)).toEqual({
+      ok: false,
+      error: "the answer contained 2 tool calls; call choose_action exactly once.",
     });
   });
 

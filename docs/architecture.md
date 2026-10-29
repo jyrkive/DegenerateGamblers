@@ -421,7 +421,7 @@ User decisions (2026-10-16): the model is Xiaomi MiMo V2.6 Flash (`xiaomi/mimo-v
   4. `user` (each later move): `## Result`, then one line: `Accepted: <actionId> (<label>)`, `Refused (illegal_action): <text>` or `Refused (action_rejected): <text>`. Then each log entry from that `act` as `- <text>` (phase entries as `- phase <from> -> <to>`), or `- (no messages)`. Then `## Observation` and the answer instruction line as in step 2. After a refusal, the observation is the fresh one from `wait()`.
   5. Steps 3 and 4 repeat.
 
-  Observations are sent raw and in full every time, unmodified.
+  Observations were sent raw and in full every time until 2026-10-29. Since then the model gets a compact view of the observation, with the piles shown only at set points (§5.15).
 
   With `answerFormat: "tool"` (§5.12), step 3's assistant message also carries the `choose_action` tool call, and step 4's result becomes a `tool` message answering that call; the next `user` message carries the observation alone. Everything else in the layout is unchanged, so the prefix stays append-only and cacheable.
 - **Summarization (user decision, 2026-10-16).** After any model response whose `usage.prompt_tokens >= summarizeAtTokens`, the loop summarizes before sending the next move:
@@ -794,7 +794,7 @@ User decision (2026-10-24): Ollama Cloud is a third backend (`OLLAMA_API_KEY` in
 
 User decision (2026-10-24): the answer may be a `choose_action` tool call instead of JSON text. The reason is the probe in §5.11: Ollama Cloud keeps an earlier assistant turn's `thinking` in the prompt only when the request carries a non-empty `tools` array and `think` is enabled, so a tool loop is what makes reasoning preservation possible on the default backend. The same request shape satisfies DeepSeek's with-tools reasoning rule.
 
-- **The tool.** One constant tool, `choose_action`, sent on every move, summary and final-turn request of the run:
+- **The tool.** One constant tool, `choose_action`, sent on every move, summary and final-turn request of the run (since §5.15, alongside `view_cards`):
   - parameters: `actionId` (string, required) and, when memory is on, `memory` (null or the same op array the JSON answer carries, required as in the JSON-mode schema); `additionalProperties: false`.
   - `actionId` is a plain string, not an enum: an enum would change with every decision, and tool definitions are part of the prompt prefix, so the cached prefix would be invalidated every turn. The valid ids stay in `decision.actions`, as in JSON mode.
   - no `tool_choice`: the providers do not agree on it, and forcing can conflict with thinking mode. Each observation ends with `Call choose_action exactly once with one of decision.actions[].id.`; a reply with no call is an invalid answer and is re-asked.
@@ -823,6 +823,21 @@ User decision (2026-10-27), after run `20261027T161018Z-1`: against Pit Boss the
 - **Memory.** `--with-memory` builds the system prompt's memory part as the run saw it at start: the memories with `createdAt <= run.startedAt` plus the always memories, with the filtered count checked against the recorded `memoryCount`. The default keeps the system prompt memory-free; the recorded summary and full messages still carry the index.
 - **First use** (run `20261028T161055Z-1`, the Test Subject bust at seq 559, recorded action `stand`): without the system memory part, `fresh` 5/5 and `summary` 5/5 chose the Priceco exploit that drops the score from 26 to the 22 limit; `full` chose it 7/10, the Knife 1/10 and `stand` 2/10. With `--with-memory`, the system prompt returns to 520 memories (47 always) and the requests are 133,321 and 142,807 tokens against the recorded 133,353 and 142,839: seq 558 is then 10/10 Priceco and seq 559 is 6/10 Priceco, 3/10 Knife and 1/10 `stand`. The memory index and always memories are therefore not the driver. The original 558 dismissal and 559 stand were low-probability one-shot reasoning failures; the remaining difference from the short variants is the intervening history, including the model's own recorded 558 conclusion. The failures repeat the reasoning error ("a bust's score cannot be changed"), not a missing fact.
 
+### 5.15 Model view of the observation and pile views (milestone 14)
+
+User decision (2026-10-29), after runs `20261028T161055Z-1`, `20261028T185955Z-1` and `20261028T194835Z-1`. Between summaries the context grew by ~2.5–3.4k tokens per move early in a run and ~6–8.5k late, so late in a run a summary fired every ~25 moves instead of every 70–95. About 90% of each move's growth was the observation: indented JSON, kept in the history until the next summary, with all four piles in full (`run.deck`, `encounter.player.drawPile`, `encounter.opponent.deck`, `encounter.opponentSide.drawPile`). Late in a run one observation was ~25.7k characters; compact JSON makes it 15.1k, and dropping the piles ~1.5–2k. The new growth rate is to be measured on production runs.
+
+- **Model view** (`src/agent/model-view.ts`). The model gets `JSON.stringify(view)` (compact) in the usual ```json fence. The bridge, the protocol, the viewer, the stored events, memory recall and choice tracking all keep the raw `Observation`.
+  - Cards (any card-shaped object, including options and shown cards) omit `foil` when false, `text` when empty and `flags` when empty. `x`, `suit` and `value` are always kept.
+  - `drawCount` is never sent on either side: models read `drawCount: 0` as "can't hit", but a hit on an empty draw pile shuffles the discard pile in. `nextDraw` is kept.
+  - In an encounter, `run.relics` and `run.luckyCharms` are dropped when `encounter.player` lists the same ids (the side's lists are the live copies).
+- **When piles are shown.** The decks (`run.deck`, `encounter.opponent.deck`) are in the run's first move message and in the first move of each encounter (key `floor:encounterCount:opponent.roomId`). The move message inside a summary reset shows both decks, both draw piles and both discard piles. Otherwise these six piles are left out, with no count in their place (the discard piles too, user decision 2026-10-29: they grow over an encounter). The player's sleeve (`encounter.player.hand`, which can grow to dozens of cards) is shown on the first move of each encounter and in the summary reset, and left out otherwise; the foe never has a sleeve, so `opponentSide.hand` stays. The play piles are always shown. `play_hand:<i>` still works with the sleeve hidden, because each action's label names the card. The summary request itself carries no observation, and the summary prompt no longer asks for the deck.
+- **`view_cards`** (tool mode only; the JSON answer format is obsolete and gets the view but not the tool). A second constant tool, sent on every request like `choose_action`, so the cached prefix is unchanged. `pile` is one of `sleeve`, `draw_pile`, `discard_pile`, `deck`, `opponent_draw_pile`, `opponent_discard_pile`, `opponent_deck`. The sleeve is shown in the observation's order, which `play_hand:<i>` indexes. The result is `## <Pile> (<n> cards[, sorted, not in draw order])` and the compact card array; the sorting note and, for an empty pile, the line that a hit shuffles the discard pile in are for draw piles only. It refuses every pile but `deck` outside an encounter, and a draw pile the Moon hides.
+  - A reply of view calls only: each call gets its tool result from the current observation, the turn is recorded (`chosenActionId` null, act `not_attempted`, `toolResults` with each call's text), and the model is asked again. It is not an invalid answer, and there is no cap. The next record's `appended` is empty.
+  - A reply with `choose_action` and view calls: the action is performed first, and the views are read from the settled observation after it (or the latest one when the act was refused or timed out). Tool results keep call order, and the act's record carries `toolResults`.
+  - Each view shows in the viewer as a notice.
+- **Replay probe.** Message observations are parsed leniently (only `decision` is needed), so runs from before and after this change both replay. `toolResults` rebuilds view results; a target whose `appended` is empty walks back to the decision's opening message.
+
 ## 6. Milestones
 
 1. **Scaffold and observation.** Repo tooling, protocol types and schemas, BridgeClient, launcher, and Bridge.gd with `hello`, `observe` (phase detection plus run state) and `configure`. Done when the CLI launches the game and shows `phase:"title"`.
@@ -837,6 +852,8 @@ User decision (2026-10-27), after run `20261027T161018Z-1`: against Pit Boss the
 10. **Choice history** (§5.10): how often each offered floor, Unique Chip and Lucky Charm has been taken in past runs, and the prompt that asks the agent to experiment.
 11. **Ollama backend** (§5.11): an Ollama Cloud client over the native `/api/chat` API, NDJSON streaming, and Ollama as the default backend.
 12. **Tool-call answers** (§5.12): the constant `choose_action` tool, the tool-result history, and reasoning preservation on Ollama and DeepSeek.
+13. **Stand and bust flags** (§5.13): `stood` and `busted` on each side, and the foe's stand logged before its effects.
+14. **Model view and pile views** (§5.15): the compact observation, piles shown only at encounter starts and after summaries, and the `view_cards` tool.
 
 ## 7. Milestone 2b deviations and decisions
 

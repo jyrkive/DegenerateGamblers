@@ -2,13 +2,20 @@ import { z } from "zod";
 import type { ToolCall } from "../chat/types.js";
 import { parseMemoryOps } from "../memory/ops.js";
 import type { MemoryOpParse } from "../memory/types.js";
-import { CHOOSE_ACTION } from "./tool.js";
+import type { PileName } from "./model-view.js";
+import { PILE_NAMES } from "./model-view.js";
+import { CHOOSE_ACTION, VIEW_CARDS } from "./tool.js";
 
 export type AnswerParse = { ok: true; actionId: string; memory: MemoryOpParse[] } | { ok: false; error: string };
 
-// The answer a tool-mode reply gave, with the call that carried it.
+// A view_cards call: the pile it asks for, or the one-sentence reason it cannot be read. Its reply is still valid.
+export type ViewRequest = { call: ToolCall; pile: PileName } | { call: ToolCall; error: string };
+
+// The answer a tool-mode reply gave, with the call that carried it and the view calls it made. A reply whose only calls
+// are view calls is a views-only round: it chooses no action.
 export type ToolAnswerParse =
-  | { ok: true; call: ToolCall; actionId: string; memory: MemoryOpParse[] }
+  | { ok: true; call: ToolCall; actionId: string; memory: MemoryOpParse[]; views: ViewRequest[] }
+  | { ok: true; kind: "views_only"; views: ViewRequest[] }
   | { ok: false; error: string };
 
 const SHAPE_ERROR = 'the answer must be {"actionId": string, "memory"?: [ops]} with no other keys.';
@@ -49,19 +56,26 @@ export function parseAnswerObject(value: unknown, legalIds: readonly string[]): 
   return { ok: true, actionId, memory: parseMemoryOps(parsed.data.memory) };
 }
 
-// Parses a tool-mode reply. Exactly one choose_action call is the answer; its arguments are checked as a JSON answer
-// object, so the action id and the memory ops follow the same rules as in JSON mode. Every error is one sentence.
+// Parses a tool-mode reply. The view_cards calls are read first; they never make the reply invalid. Of the other calls,
+// exactly one choose_action call is the answer, and its arguments are checked as a JSON answer object, so the action id
+// and the memory ops follow the same rules as in JSON mode. A reply of view calls alone is a views-only round. Every
+// error is one sentence.
 export function parseToolAnswer(calls: readonly ToolCall[], legalIds: readonly string[]): ToolAnswerParse {
   if (calls.length === 0) {
     return { ok: false, error: "the answer contained no tool call." };
   }
-  if (calls.length > 1) {
+  const views = calls.filter((entry) => entry.name === VIEW_CARDS).map((entry) => parseViewCall(entry));
+  const rest = calls.filter((entry) => entry.name !== VIEW_CARDS);
+  if (rest.length === 0) {
+    return { ok: true, kind: "views_only", views };
+  }
+  if (rest.length > 1) {
     return {
       ok: false,
-      error: `the answer contained ${String(calls.length)} tool calls; call ${CHOOSE_ACTION} exactly once.`,
+      error: `the answer contained ${String(rest.length)} tool calls; call ${CHOOSE_ACTION} exactly once.`,
     };
   }
-  const call = calls[0];
+  const call = rest[0];
   if (call === undefined) {
     return { ok: false, error: "the answer contained no tool call." };
   }
@@ -81,7 +95,28 @@ export function parseToolAnswer(calls: readonly ToolCall[], legalIds: readonly s
   if (!parsed.ok) {
     return parsed;
   }
-  return { ok: true, call, actionId: parsed.actionId, memory: parsed.memory };
+  return { ok: true, call, actionId: parsed.actionId, memory: parsed.memory, views };
+}
+
+// Reads one view_cards call's arguments: the pile must be one of PILE_NAMES. The error is one sentence.
+export function parseViewCall(call: ToolCall): ViewRequest {
+  let argumentsValue: unknown;
+  try {
+    argumentsValue = JSON.parse(call.arguments);
+  } catch {
+    return { call, error: `the ${VIEW_CARDS} arguments were not valid JSON.` };
+  }
+  const pile = typeof argumentsValue === "object" && argumentsValue !== null && "pile" in argumentsValue
+    ? argumentsValue.pile
+    : undefined;
+  if (typeof pile === "string" && isPileName(pile)) {
+    return { call, pile };
+  }
+  return { call, error: `the ${VIEW_CARDS} pile must be one of ${PILE_NAMES.join(", ")}.` };
+}
+
+function isPileName(value: string): value is PileName {
+  return PILE_NAMES.some((name) => name === value);
 }
 
 // Returns the first balanced {...} span that parses as a JSON object, or undefined. Strings and escapes are tracked

@@ -18,8 +18,9 @@ Long runs don't fit in one conversation. When the conversation gets long, I'll a
 - `phase` tells you what kind of screen you're on, e.g. `title`, `deck_selection`, `encounter`, `reward`, `room_choice`, `event`.
 - `decision.prompt` describes the choice. `decision.actions` lists every action that's legal right now, as `{id, label}`. The label says what the action does and what it costs. Only the ids listed are legal.
 - `decision.options`, when present, lists the cards, rooms or choices the actions refer to. The indices in action ids (`reward:1`, `room:0`, `play_hand:2`, ...) point into the arrays in the same observation, as each action's label explains.
-- `run` is your run: HP, max HP, chips, floor, deck, relics and lucky charms. It is null outside a run.
-- `encounter` is the current card battle. It has both sides' HP, shields, scores, max scores, advantage, play piles, discard piles and draw-pile contents (sorted, not in draw order). It also has the opponent's full deck and the score at which the opponent stands.
+- `run` is your run: HP, max HP, chips and floor. It is null outside a run. It also has your deck (`run.deck`) at the start of the run, at the start of each encounter and right after a summary.
+- `encounter` is the current card battle. It has both sides' HP, shields, scores, max scores, relics, lucky charms, advantage, and the score at which the opponent stands. It also has the opponent's full deck at the start of the encounter and right after a summary.
+- Your sleeve (`hand`) is shown at the start of each encounter and right after a summary, and the draw and discard piles only right after a summary. Keep track of them or ask for the current pile contents with `view_cards` (`sleeve`, `draw_pile`, `discard_pile`, `deck`, `opponent_draw_pile`, `opponent_discard_pile` or `opponent_deck`). A draw pile is sorted, **not in draw order**.
 - Cards have `text` describing their effect. A `{"hidden": true}` card is face down or shrouded, and you can't know what it is.
 - A card also has `name`, `suit`, `value`, `x` (the counter some cards count with), `foil` (a rare, stronger copy) and `flags`. The flags are `locked` (the card cannot be played or discarded) and `marked` (the Yellow Card has marked this card, so a Red Card will burn it).
 - `dialogue` is text that stays on screen while you decide, e.g. a question you must answer.

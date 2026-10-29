@@ -1,8 +1,9 @@
-import type { LogEntry, Observation } from "../protocol/index.js";
+import type { JsonRecord, LogEntry, Observation } from "../protocol/index.js";
 import type { Memory, MemoryCondition, MemoryOpOutcome } from "../memory/types.js";
 import { conditionKey, describeCondition } from "../memory/conditions.js";
 import { memoryOpsValueSchema } from "../memory/op-schema.js";
 import type { AnswerFormat } from "./config.js";
+import { HIDDEN_PILES, modelObservation, type ModelViewOptions } from "./model-view.js";
 import type { EndedOutcome } from "./outcome.js";
 import { CHOOSE_ACTION } from "./tool.js";
 
@@ -16,16 +17,17 @@ export function buildSystemPrompt(texts: readonly string[]): string {
   return texts.join("\n\n");
 }
 
-// The observation section that ends every user message that asks for a move. The observation is sent raw and in full.
-// The answer instruction that follows it depends on the answer format.
-export function observationSection(observation: Observation, format: AnswerFormat): string {
+// The observation section that ends every user message that asks for a move. The view is the model view of the
+// observation (model-view.ts), printed as compact JSON. The answer instruction that follows it depends on the answer format.
+export function observationSection(view: JsonRecord, format: AnswerFormat): string {
   const instruction = format === "tool" ? TOOL_ANSWER_INSTRUCTION : JSON_ANSWER_INSTRUCTION;
-  return ["## Observation", "```json", JSON.stringify(observation, null, 2), "```", "", instruction].join("\n");
+  return ["## Observation", "```json", JSON.stringify(view), "```", "", instruction].join("\n");
 }
 
 // The user message that asks for a move: the result of the previous move (if any), the setup the harness did (if any),
 // the memories auto-loaded for this move (if any), the choice history (when the screen offers a tracked choice), then
-// the observation. The answer format is always given: a caller cannot fall back to JSON by leaving it out.
+// the observation as the model reads it. The show options say which decks, piles and sleeve the view includes. The answer
+// format is always given: a caller cannot fall back to JSON by leaving it out.
 export function moveMessage(
   observation: Observation,
   previousResult: string | null,
@@ -33,8 +35,10 @@ export function moveMessage(
   memories: string | null = null,
   setup: string | null = null,
   choices: string | null = null,
+  show: ModelViewOptions = HIDDEN_PILES,
 ): string {
-  const parts = [previousResult, setup, memories, choices, observationSection(observation, format)];
+  const section = observationSection(modelObservation(observation, show), format);
+  const parts = [previousResult, setup, memories, choices, section];
   return parts.filter((part): part is string => part !== null).join("\n\n");
 }
 
@@ -192,11 +196,11 @@ export function notExecutedResult(error: string): string {
 }
 
 // The tool result that answers a summary's forbidden call.
-export const SUMMARY_TOOL_RESULT = `${CHOOSE_ACTION} is not available in a summary. Write the summary as plain text.`;
+export const SUMMARY_TOOL_RESULT = "No tool is available in a summary. Write the summary as plain text.";
 
 // The note that ends a tool-mode summary request, and the shorter one that asks again after a forbidden call.
-export const SUMMARY_TOOL_NOTE = `Write the summary as plain text. Do not call ${CHOOSE_ACTION} in this request.`;
-export const SUMMARY_TOOL_RETRY_NOTE = `Write the summary as plain text now. Do not call ${CHOOSE_ACTION}.`;
+export const SUMMARY_TOOL_NOTE = "Write the summary as plain text. Do not call any tool in this request.";
+export const SUMMARY_TOOL_RETRY_NOTE = "Write the summary as plain text now. Do not call any tool.";
 
 // The tool result of an act that timed out, followed by the memory block when the answer had ops.
 export const TOOL_TIMEOUT_RESULT = "## Result\nThe action timed out; waiting for the game to settle.";
@@ -207,7 +211,7 @@ export function finalTurnToolResult(actionId: string, label: string): string {
 }
 
 // The text of a summary request: the summary prompt, then the memory prompt after a blank line when memory is on. In
-// tool mode the summary note follows, because every request of the run carries the choose_action tool.
+// tool mode the summary note follows, because every request of the run carries the tools.
 export function summaryRequestText(summaryPrompt: string, memoryPrompt: string | null, toolMode: boolean): string {
   const base = memoryPrompt === null ? summaryPrompt : `${summaryPrompt.trimEnd()}\n\n${memoryPrompt.trim()}`;
   return toolMode ? `${base.trimEnd()}\n\n${SUMMARY_TOOL_NOTE}` : base;

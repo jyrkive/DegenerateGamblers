@@ -3,7 +3,7 @@ import type { ChatMessage, ChatModel, ChatRequest, ChatResult, ToolCall } from "
 import type { ActResult, Observation, RunState } from "../protocol/index.js";
 import type { AgentConfig } from "./config.js";
 import { buildMoveSchema, SUMMARY_TOOL_NOTE, SUMMARY_TOOL_RETRY_NOTE } from "./prompt.js";
-import { chooseActionTool } from "./tool.js";
+import { chooseActionTool, viewCardsTool } from "./tool.js";
 import {
   estimatePromptTokens,
   MAX_SETUP_ACTIONS_IN_A_ROW,
@@ -25,8 +25,12 @@ import {
   type ScriptedReply,
   actOk,
   bridgeError,
+  cardView,
+  encounterState,
   makeObservation,
+  sideState,
   reply,
+  runState,
   terminal,
   testConfig,
   toolReply,
@@ -165,7 +169,7 @@ describe("runAgentRun: moves", () => {
     expect(first.map((message) => message.role)).toEqual(["system", "user"]);
     expect(first[0]).toEqual({ role: "system", content: SYSTEM });
     expect(first[1]?.content).toBe(
-      `## Observation\n\`\`\`json\n${JSON.stringify(makeObservation(1, ["a", "b"]), null, 2)}\n\`\`\`\n\n` +
+      `## Observation\n\`\`\`json\n${JSON.stringify(makeObservation(1, ["a", "b"]))}\n\`\`\`\n\n` +
         'Answer with one JSON object: {"actionId": <one of decision.actions[].id>}.',
     );
 
@@ -664,7 +668,7 @@ describe("runAgentRun: summaries", () => {
     expect(afterSummary[1]?.content).toContain(
       "## Summary of the run so far\n\nA SUMMARY\n\n## Result\nAccepted: a (label a)\n- (no messages)\n\n## Observation\n",
     );
-    expect(afterSummary[1]?.content).toContain(JSON.stringify(makeObservation(2, ["a", "b"]), null, 2));
+    expect(afterSummary[1]?.content).toContain(JSON.stringify(makeObservation(2, ["a", "b"])));
   });
 
   it("retries an empty summary and continues once it is not empty", async () => {
@@ -902,7 +906,7 @@ describe("runAgentRun: final turn", () => {
     };
     expect(messagesAt(out.model, 1).at(-1)).toEqual({
       role: "user",
-      content: `## Result\nAccepted: a (label a)\n- one\n\n## Observation\n\`\`\`json\n${JSON.stringify(observation, null, 2)}\n\`\`\`\n\n${ANSWER_INSTRUCTION}`,
+      content: `## Result\nAccepted: a (label a)\n- one\n\n## Observation\n\`\`\`json\n${JSON.stringify(observation)}\n\`\`\`\n\n${ANSWER_INSTRUCTION}`,
     });
   });
 
@@ -1698,7 +1702,7 @@ describe("runAgentRun: tool answers", () => {
     expect(out.recorder.turns.map((turn) => turn.structuredOutput)).toEqual([false, false]);
 
     const first = requestAt(out.model, 0);
-    expect(first.tools).toEqual([chooseActionTool(false)]);
+    expect(first.tools).toEqual([chooseActionTool(false), viewCardsTool()]);
     expect(first.responseSchema).toBeNull();
     expect(String(first.messages.at(-1)?.content).endsWith(
       "Call choose_action exactly once with one of decision.actions[].id.",
@@ -1859,7 +1863,7 @@ describe("runAgentRun: tool answers", () => {
       acts: [actOk(makeObservation(2, ["a"])), actOk(terminal(3, "run_won"))],
     });
     expect(out.summary.outcome).toBe("won");
-    expect(requestAt(out.model, 0).tools).toEqual([chooseActionTool(true)]);
+    expect(requestAt(out.model, 0).tools).toEqual([chooseActionTool(true), viewCardsTool()]);
     expect(at(messagesAt(out.model, 1), 3).content).toBe(
       "## Result\nAccepted: a (label a)\n- (no messages)\n\n## Memory\n- saved note",
     );
@@ -1879,7 +1883,7 @@ describe("runAgentRun: tool answers", () => {
     expect(out.summary.outcome).toBe("won");
     expect(out.recorder.turns.map((turn) => turn.kind)).toEqual(["move", "summary", "move"]);
     const summary = requestAt(out.model, 1);
-    expect(summary.tools).toEqual([chooseActionTool(false)]);
+    expect(summary.tools).toEqual([chooseActionTool(false), viewCardsTool()]);
     expect(summary.responseSchema).toBeNull();
     expect(summary.maxOutputTokens).toBe(777);
     expect(summary.messages.at(-1)).toEqual({
@@ -1908,7 +1912,7 @@ describe("runAgentRun: tool answers", () => {
     expect(out.summary.outcome).toBe("won");
     expect(out.recorder.turns.map((turn) => [turn.kind, turn.parseError])).toEqual([
       ["move", null],
-      ["summary", "the summary called choose_action."],
+      ["summary", "the summary called a tool."],
       ["summary", null],
       ["move", null],
     ]);
@@ -1931,7 +1935,7 @@ describe("runAgentRun: tool answers", () => {
     });
     expect(at(retry, 6)).toEqual({
       role: "tool",
-      content: "choose_action is not available in a summary. Write the summary as plain text.",
+      content: "No tool is available in a summary. Write the summary as plain text.",
       toolName: "choose_action",
       toolCallId: "call-1",
     });
@@ -1949,7 +1953,7 @@ describe("runAgentRun: tool answers", () => {
       acts: [actOk(makeObservation(2, ["a"]))],
     });
     expect(out.summary.outcome).toBe("agent_error");
-    expect(out.summary.message).toBe("no summary after 1 requests: the summary called choose_action.");
+    expect(out.summary.message).toBe("no summary after 1 requests: the summary called a tool.");
     expect(out.summary.summaries).toBe(0);
   });
 
@@ -1964,7 +1968,7 @@ describe("runAgentRun: tool answers", () => {
     expect(out.summary.outcome).toBe("won");
     expect(out.summary.decisions).toBe(1);
     expect(out.bridge.acts).toEqual(["a"]);
-    expect(requestAt(out.model, 1).tools).toEqual([chooseActionTool(false)]);
+    expect(requestAt(out.model, 1).tools).toEqual([chooseActionTool(false), viewCardsTool()]);
     expect(out.recorder.turns.map((turn) => turn.kind)).toEqual(["move", "final"]);
     expect(out.recorder.turns[1]).toMatchObject({
       content: null,
@@ -2019,6 +2023,319 @@ describe("runAgentRun: tool answers", () => {
       },
     ]);
     expect(out.recorder.turns.map((turn) => turn.kind)).toEqual(["move", "final", "final"]);
+  });
+});
+
+describe("runAgentRun: view_cards", () => {
+  function chooseCallOf(actionId: string, id = "choose-1"): ToolCall {
+    return { id, name: "choose_action", arguments: JSON.stringify({ actionId }) };
+  }
+
+  function viewCallOf(pile: string, id = "view-1"): ToolCall {
+    return { id, name: "view_cards", arguments: JSON.stringify({ pile }) };
+  }
+
+  // A reply of view_cards calls alone, one per pile named.
+  function viewReply(...piles: string[]): ChatResult {
+    return { ...toolReply("a"), toolCalls: piles.map((pile, index) => viewCallOf(pile, `view-${String(index + 1)}`)) };
+  }
+
+  // A card as view_cards lists it: its id, name, suit, value and x. The defaults are left out.
+  function plain(id: string): object {
+    return { id, name: `card ${id}`, suit: "hearts", value: 5, x: 1 };
+  }
+
+  function pileText(heading: string, cards: object[]): string {
+    return `## ${heading}\n\`\`\`json\n${JSON.stringify(cards)}\n\`\`\``;
+  }
+
+  // A screen on the first encounter of a run, with the given cards in the player's draw pile.
+  function drawScreen(seq: number, ids: string[]): Observation {
+    return makeObservation(seq, ["a", "b"], {
+      encounter: encounterState({ player: sideState({ drawPile: ids.map((id) => cardView(id)), drawCount: ids.length }) }),
+    });
+  }
+
+  it("shows the pile a view_cards call asks for as its tool result, asks again, and counts no invalid answer", async () => {
+    const out = await run({
+      config: { answerFormat: "tool" },
+      waits: [drawScreen(1, ["p1"])],
+      replies: [viewReply("draw_pile"), toolReply("a")],
+      acts: [actOk(terminal(2, "run_won"))],
+    });
+    expect(out.summary.outcome).toBe("won");
+    expect(out.summary.reAsks).toBe(0);
+    expect(out.bridge.acts).toEqual(["a"]);
+    const text = pileText("Draw pile (1 card, sorted, not in draw order)", [plain("p1")]);
+    expect(out.recorder.turns.map((turn) => [turn.kind, turn.parseError, turn.chosenActionId])).toEqual([
+      ["move", null, null],
+      ["move", null, "a"],
+    ]);
+    expect(out.recorder.turns[0]).toMatchObject({ act: { result: "not_attempted" }, toolResults: [text] });
+    const second = messagesAt(out.model, 1);
+    expect(second.map((message) => message.role)).toEqual(["system", "user", "assistant", "tool"]);
+    expect(at(second, 2)).toEqual({ role: "assistant", content: "", toolCalls: [viewCallOf("draw_pile")] });
+    expect(at(second, 3)).toEqual({ role: "tool", content: text, toolName: "view_cards", toolCallId: "view-1" });
+    expect(out.logs).toContain("viewed draw_pile (1 card)");
+  });
+
+  it("gives a view_cards call with a bad pile the reason as its result, and the round goes on", async () => {
+    const out = await run({
+      config: { answerFormat: "tool", maxInvalidRetries: 0 },
+      waits: [drawScreen(1, ["p1"])],
+      replies: [viewReply("hand", "draw_pile"), toolReply("a")],
+      acts: [actOk(terminal(2, "run_won"))],
+    });
+    expect(out.summary.outcome).toBe("won");
+    expect(out.summary.reAsks).toBe(0);
+    const second = messagesAt(out.model, 1);
+    expect(at(second, 3)).toEqual({
+      role: "tool",
+      content: "Not executed: the view_cards pile must be one of sleeve, draw_pile, discard_pile, deck, opponent_draw_pile, opponent_discard_pile, opponent_deck.",
+      toolName: "view_cards",
+      toolCallId: "view-1",
+    });
+    expect(at(second, 4).content).toBe(pileText("Draw pile (1 card, sorted, not in draw order)", [plain("p1")]));
+    expect(out.logs).toContain(
+      "view refused: the view_cards pile must be one of sleeve, draw_pile, discard_pile, deck, opponent_draw_pile, opponent_discard_pile, opponent_deck.",
+    );
+  });
+
+  it("refuses a hidden draw pile and a deck outside a run, each with its reason, and the round goes on", async () => {
+    const out = await run({
+      config: { answerFormat: "tool" },
+      waits: [makeObservation(1, ["a", "b"], { encounter: encounterState({ player: sideState({ drawPile: null }) }) })],
+      replies: [viewReply("draw_pile", "deck"), toolReply("a")],
+      acts: [actOk(terminal(2, "run_won"))],
+    });
+    expect(out.summary.outcome).toBe("won");
+    const second = messagesAt(out.model, 1);
+    expect(at(second, 3).content).toBe("Not executed: the draw pile is hidden right now, so it cannot be viewed.");
+    expect(at(second, 4).content).toBe("Not executed: the deck is not shown: no run is in progress.");
+  });
+
+  it("shows the discard piles of both sides as views, with no sorting note or shuffle line", async () => {
+    const out = await run({
+      config: { answerFormat: "tool" },
+      waits: [
+        makeObservation(1, ["a", "b"], {
+          encounter: encounterState({
+            player: sideState({ discardPile: [cardView("d1"), cardView("d2")] }),
+            opponentSide: sideState({ discardPile: [] }),
+          }),
+        }),
+      ],
+      replies: [viewReply("discard_pile", "opponent_discard_pile"), toolReply("a")],
+      acts: [actOk(terminal(2, "run_won"))],
+    });
+    expect(out.summary.outcome).toBe("won");
+    const second = messagesAt(out.model, 1);
+    expect(at(second, 3).content).toBe(pileText("Discard pile (2 cards)", [plain("d1"), plain("d2")]));
+    expect(at(second, 4).content).toBe(pileText("Opponent discard pile (0 cards)", []));
+    expect(out.logs).toContain("viewed discard_pile (2 cards)");
+    expect(out.logs).toContain("viewed opponent_discard_pile (0 cards)");
+  });
+
+  it("shows the sleeve as a view in the hand's order, and the round goes on past a refused deck", async () => {
+    const out = await run({
+      config: { answerFormat: "tool" },
+      waits: [
+        makeObservation(1, ["a", "b"], {
+          encounter: encounterState({ player: sideState({ hand: [cardView("h2"), cardView("h1")] }) }),
+        }),
+      ],
+      replies: [viewReply("sleeve", "deck"), toolReply("a")],
+      acts: [actOk(terminal(2, "run_won"))],
+    });
+    expect(out.summary.outcome).toBe("won");
+    const second = messagesAt(out.model, 1);
+    expect(at(second, 3).content).toBe(pileText("Sleeve (2 cards)", [plain("h2"), plain("h1")]));
+    expect(at(second, 4).content).toBe("Not executed: the deck is not shown: no run is in progress.");
+    expect(out.logs).toContain("viewed sleeve (2 cards)");
+  });
+
+  it("refuses the sleeve outside an encounter, with its reason", async () => {
+    const out = await run({
+      config: { answerFormat: "tool" },
+      waits: [makeObservation(1, ["a", "b"])],
+      replies: [viewReply("sleeve"), toolReply("a")],
+      acts: [actOk(terminal(2, "run_won"))],
+    });
+    expect(out.summary.outcome).toBe("won");
+    expect(at(messagesAt(out.model, 1), 3).content).toBe("Not executed: the sleeve is shown only during an encounter.");
+  });
+
+  it("refuses the discard piles outside an encounter, each with its reason, and the round goes on", async () => {
+    const out = await run({
+      config: { answerFormat: "tool" },
+      waits: [makeObservation(1, ["a", "b"])],
+      replies: [viewReply("discard_pile", "opponent_discard_pile"), toolReply("a")],
+      acts: [actOk(terminal(2, "run_won"))],
+    });
+    expect(out.summary.outcome).toBe("won");
+    const second = messagesAt(out.model, 1);
+    expect(at(second, 3).content).toBe("Not executed: the discard pile is shown only during an encounter.");
+    expect(at(second, 4).content).toBe("Not executed: the opponent discard pile is shown only during an encounter.");
+  });
+
+  it("does not count views-only rounds toward maxInvalidRetries", async () => {
+    const out = await run({
+      config: { answerFormat: "tool", maxInvalidRetries: 0 },
+      waits: [drawScreen(1, ["p1"])],
+      replies: [viewReply("draw_pile"), viewReply("draw_pile"), toolReply("a")],
+      acts: [actOk(terminal(2, "run_won"))],
+    });
+    expect(out.summary.outcome).toBe("won");
+    expect(out.summary.reAsks).toBe(0);
+    expect(out.model.requests).toHaveLength(3);
+    expect(out.recorder.turns.map((turn) => turn.parseError)).toEqual([null, null, null]);
+  });
+
+  it("answers an act and its view calls in call order, reading the views from the observation the act settles on", async () => {
+    const out = await run({
+      config: { answerFormat: "tool" },
+      waits: [drawScreen(1, ["p1"])],
+      replies: [{ ...toolReply("a"), toolCalls: [chooseCallOf("a"), viewCallOf("draw_pile")] }, toolReply("b")],
+      acts: [actOk(drawScreen(2, ["p2"])), actOk(terminal(3, "run_won"))],
+    });
+    expect(out.summary.outcome).toBe("won");
+    expect(out.bridge.acts).toEqual(["a", "b"]);
+    const second = messagesAt(out.model, 1);
+    expect(second.map((message) => message.role)).toEqual(["system", "user", "assistant", "tool", "tool", "user"]);
+    const chooseText = "## Result\nAccepted: a (label a)\n- (no messages)";
+    expect(at(second, 3)).toEqual({ role: "tool", content: chooseText, toolName: "choose_action", toolCallId: "choose-1" });
+    const text = pileText("Draw pile (1 card, sorted, not in draw order)", [plain("p2")]);
+    expect(at(second, 4)).toEqual({ role: "tool", content: text, toolName: "view_cards", toolCallId: "view-1" });
+    expect(out.recorder.turns[0]?.toolResults).toEqual([chooseText, text]);
+  });
+
+  it("reads the views of a refused act from the observation the decision was asked on", async () => {
+    const out = await run({
+      config: { answerFormat: "tool" },
+      waits: [drawScreen(1, ["p1"]), drawScreen(2, ["p9"])],
+      replies: [{ ...toolReply("a"), toolCalls: [chooseCallOf("a"), viewCallOf("draw_pile")] }, toolReply("b")],
+      acts: [bridgeError("action_rejected", "refused", { errorText: "nope" }), actOk(terminal(3, "run_won"))],
+    });
+    expect(out.summary.rejections).toBe(1);
+    const second = messagesAt(out.model, 1);
+    expect(at(second, 4).content).toBe(pileText("Draw pile (1 card, sorted, not in draw order)", [plain("p1")]));
+  });
+
+  it("reads the views of a timed-out act from the observation the decision was asked on, before the stall waits", async () => {
+    const out = await run({
+      config: { answerFormat: "tool" },
+      waits: [drawScreen(1, ["p1"]), drawScreen(2, ["p9"]), terminal(3, "run_won")],
+      replies: [{ ...toolReply("a"), toolCalls: [chooseCallOf("a"), viewCallOf("draw_pile")] }, toolReply("a")],
+      acts: [bridgeError("timeout", "slow"), actOk(terminal(3, "run_won"))],
+    });
+    expect(out.summary.outcome).toBe("won");
+    const second = messagesAt(out.model, 1);
+    expect(at(second, 3).content).toBe("## Result\nThe action timed out; waiting for the game to settle.");
+    expect(at(second, 4).content).toBe(pileText("Draw pile (1 card, sorted, not in draw order)", [plain("p1")]));
+  });
+
+  it("records no tool results for a reply that made no view call", async () => {
+    const out = await run({
+      config: { answerFormat: "tool" },
+      waits: [drawScreen(1, ["p1"])],
+      replies: [toolReply("a")],
+      acts: [actOk(terminal(2, "run_won"))],
+    });
+    expect(out.recorder.turns[0]).not.toHaveProperty("toolResults");
+  });
+
+  it("answers the final turn's view calls from the final observation, after the recorded choice", async () => {
+    const ended = makeObservation(2, [], {
+      phase: "run_won",
+      decision: null,
+      run: runState("Floor 1", 1, { deck: [cardView("c9")] }),
+    });
+    const out = await run({
+      config: { answerFormat: "tool" },
+      waits: [drawScreen(1, ["p1"])],
+      replies: [
+        toolReply("a"),
+        { ...toolReply("rejoice"), toolCalls: [chooseCallOf("rejoice", "final-choose"), viewCallOf("deck", "final-view")] },
+      ],
+      acts: [actOk(ended)],
+      finalTurn: "The run is over: you {outcome}. Look back.",
+    });
+    expect(out.summary.outcome).toBe("won");
+    expect(out.bridge.acts).toEqual(["a"]);
+    expect(out.recorder.turns.at(-1)).toMatchObject({
+      kind: "final",
+      chosenActionId: "rejoice",
+      act: { result: "not_attempted" },
+    });
+    expect(out.recorder.turns.at(-1)?.toolResults).toEqual([
+      "Recorded: rejoice (Rejoice). The game is not acted on.",
+      pileText("Deck (1 card)", [plain("c9")]),
+    ]);
+  });
+});
+
+describe("runAgentRun: decks and draw piles shown", () => {
+  // A screen on an encounter of the run: the run's deck, the foe's deck, the player's hand, both draw piles and both
+  // discard piles hold one card each.
+  function encounterScreen(seq: number, encounterCount: number): Observation {
+    return makeObservation(seq, ["a", "b"], {
+      run: runState("Floor 1", encounterCount, { deck: [cardView("c1")] }),
+      encounter: encounterState({
+        opponent: { name: "Foe", roomId: "foe", standsAt: null, deck: [cardView("o1")] },
+        player: sideState({
+          hand: [cardView("h1")],
+          drawPile: [cardView("p1")],
+          discardPile: [cardView("d1")],
+          drawCount: 1,
+        }),
+        opponentSide: sideState({ drawPile: [cardView("q1")], discardPile: [cardView("e1")], drawCount: 1 }),
+      }),
+    });
+  }
+
+  function lastContentAt(model: ScriptedModel, index: number): string {
+    return String(messagesAt(model, index).at(-1)?.content);
+  }
+
+  it("shows the decks and the sleeve on the run's first move and on each new encounter, and no pile", async () => {
+    const out = await run({
+      waits: [encounterScreen(1, 1)],
+      replies: [reply(ANSWER_A), reply(ANSWER_A), reply(ANSWER_A)],
+      acts: [actOk(encounterScreen(2, 1)), actOk(encounterScreen(3, 2)), actOk(terminal(4, "run_won"))],
+    });
+    expect(out.summary.outcome).toBe("won");
+    expect(lastContentAt(out.model, 0)).toContain('"deck":[{"id":"c1"');
+    expect(lastContentAt(out.model, 0)).toContain('"deck":[{"id":"o1"');
+    expect(lastContentAt(out.model, 0)).toContain('"hand":[{"id":"h1"');
+    // The same encounter again: the decks and the sleeve are not sent a second time.
+    expect(lastContentAt(out.model, 1)).not.toContain('"deck"');
+    expect(lastContentAt(out.model, 1)).not.toContain('"hand":[{"id":"h1"');
+    // A new encounter shows the decks and the sleeve again.
+    expect(lastContentAt(out.model, 2)).toContain('"deck":[{"id":"c1"');
+    expect(lastContentAt(out.model, 2)).toContain('"hand":[{"id":"h1"');
+    for (let index = 0; index < out.model.requests.length; index += 1) {
+      expect(lastContentAt(out.model, index)).not.toContain('"drawPile"');
+      expect(lastContentAt(out.model, index)).not.toContain('"discardPile"');
+      expect(lastContentAt(out.model, index)).not.toContain("drawCount");
+    }
+  });
+
+  it("shows the decks, the draw piles and the discard piles on the first move after a summary", async () => {
+    const out = await run({
+      config: { summarizeAtTokens: 100 },
+      waits: [encounterScreen(1, 1)],
+      replies: [reply(ANSWER_A, 0, 150), reply("A SUMMARY", 0, 9000), reply(ANSWER_A, 0, 10)],
+      acts: [actOk(encounterScreen(2, 1)), actOk(terminal(3, "run_won"))],
+    });
+    expect(out.summary.summaries).toBe(1);
+    const reset = lastContentAt(out.model, 2);
+    expect(reset).toContain('"deck":[{"id":"c1"');
+    expect(reset).toContain('"drawPile":[{"id":"p1"');
+    expect(reset).toContain('"drawPile":[{"id":"q1"');
+    expect(reset).toContain('"discardPile":[{"id":"d1"');
+    expect(reset).toContain('"discardPile":[{"id":"e1"');
+    expect(reset).toContain('"hand":[{"id":"h1"');
+    expect(reset).not.toContain("drawCount");
   });
 });
 
