@@ -12,6 +12,9 @@ const ACTION_PREFIXES: Record<ChoiceKind, string> = {
   charm: "charm:",
 };
 
+// The action prefix of the Secret Passage's two options, which are floors too (see passageChoices).
+const EVENT_PREFIX = "event:";
+
 const OFFER_KINDS: Record<ChoiceKind, string> = {
   floor: "floor",
   chip: "chip",
@@ -32,6 +35,14 @@ export interface TrackedChoice {
   actionId: string;
   id: string;
   name: string;
+  // False when the choice is shown with its counts but never recorded, so it does not count as offered or taken. Absent
+  // means recorded. See isRecorded.
+  record?: boolean;
+}
+
+// Whether a choice is counted in the history. Only the Secret Passage's Stay is not: it keeps the run on its floor.
+export function isRecorded(choice: TrackedChoice): boolean {
+  return choice.record !== false;
 }
 
 // A decision as the resolver needs it. The live Decision satisfies it, and so does a stored observation, so the same
@@ -40,6 +51,8 @@ export interface ChoiceScreen {
   actions: readonly { id: string; label?: string | undefined }[];
   options?: readonly unknown[] | undefined;
   offers?: readonly { kind: string; id: string; name: string }[] | undefined;
+  // The id of the floor the run is on now (run.floor). Only the Secret Passage needs it, to tell its Stay option apart.
+  floor?: string | undefined;
 }
 
 // The tracked options of a decision, or null when the screen is not one of the tracked ones.
@@ -66,17 +79,49 @@ export function trackedChoices(decision: ChoiceScreen): TrackedChoice[] | null {
       return { kind, actionId: action.id, id: offer?.id ?? "", name };
     });
   }
-  return null;
+  return passageChoices(decision);
 }
 
-// The tracked options of a live decision, or null when the screen is not one of the tracked ones.
-export function trackedDecisionChoices(decision: Decision | null): TrackedChoice[] | null {
-  return decision === null ? null : trackedChoices(decision);
+// The Secret Passage (EventChangeDirection) is a choice between two floors, and its event: actions carry the floor each
+// option takes, in the offers. Split takes the other floor, and Stay keeps the run on the current one. Stay is tracked
+// (so the agent sees its counts) but not recorded: only the floor that Split takes counts as offered and taken.
+//
+// The current floor says which offer is Stay. The screen is not tracked unless exactly one offer is the current floor,
+// because otherwise the options cannot be told apart and a Stay could be recorded as a floor taken.
+function passageChoices(decision: ChoiceScreen): TrackedChoice[] | null {
+  const actions = decision.actions.filter((action) => action.id.startsWith(EVENT_PREFIX));
+  const offers = (decision.offers ?? []).filter((offer) => offer.kind === OFFER_KINDS.floor);
+  const here = decision.floor;
+  if (actions.length === 0 || offers.length !== actions.length || here === undefined) {
+    return null;
+  }
+  if (offers.filter((offer) => offer.id === here).length !== 1) {
+    return null;
+  }
+  const choices: TrackedChoice[] = [];
+  for (const [rank, action] of actions.entries()) {
+    const offer = offers[rank];
+    if (offer === undefined) {
+      return null;
+    }
+    const choice: TrackedChoice = { kind: "floor", actionId: action.id, id: offer.id, name: offer.name };
+    choices.push(offer.id === here ? { ...choice, record: false } : choice);
+  }
+  return choices;
+}
+
+// The tracked options of a live decision, or null when the screen is not one of the tracked ones. The floor is the
+// run's current floor (run.floor), which the decision does not carry.
+export function trackedDecisionChoices(decision: Decision | null, floor?: string): TrackedChoice[] | null {
+  return decision === null ? null : trackedChoices({ ...decision, floor });
 }
 
 // The tracked options of a stored observation's decision, or null when the screen is not one of the tracked ones.
-export function trackedObservationChoices(decision: Decision | null | undefined): TrackedChoice[] | null {
-  return decision === null || decision === undefined ? null : trackedChoices(decision);
+export function trackedObservationChoices(
+  decision: Decision | null | undefined,
+  floor?: string,
+): TrackedChoice[] | null {
+  return decision === null || decision === undefined ? null : trackedChoices({ ...decision, floor });
 }
 
 // The index an action id names after its prefix, or null when it names none.

@@ -1,5 +1,5 @@
 import type { LogStore, ChoicePick, ChoicePickRow } from "../logs/store.js";
-import { trackedObservationChoices, type ChoiceKind, type TrackedChoice } from "./choices.js";
+import { isRecorded, trackedObservationChoices, type ChoiceKind, type TrackedChoice } from "./choices.js";
 
 // How often each offered choice was on offer and how often it was taken, over the runs stored in the log database.
 //
@@ -55,6 +55,10 @@ export function picksOfRun(store: LogStore, runId: string): ChoicePick[] {
   const rows: ChoicePick[] = [];
   for (const screen of screensOfRun(store, runId)) {
     for (const [rank, choice] of screen.choices.entries()) {
+      // A choice that is not recorded (the Secret Passage's Stay) leaves no row, so it counts as neither offered nor taken.
+      if (!isRecorded(choice)) {
+        continue;
+      }
       rows.push({
         runId,
         kind: choice.kind,
@@ -83,7 +87,7 @@ function screensOfRun(store: LogStore, runId: string): TrackedScreen[] {
   for (const event of store.readRunChoiceEvents(runId)) {
     switch (event.type) {
       case "observation": {
-        const choices = trackedObservationChoices(event.observation.decision);
+        const choices = trackedObservationChoices(event.observation.decision, event.observation.run?.floor);
         if (choices !== null) {
           offered.set(event.seq, choices);
         }

@@ -4,6 +4,14 @@ const CARD_ARRAY := "card_array"
 const EVENT_PREFIX := "event:"
 const LEAVE_ACTION := "leave"
 const LOYALTY_CARD_ID := "149"
+const CHANGE_DIRECTION_EVENT := "EventChangeDirection"
+const CHANGE_DIRECTION_SPLIT := "EVENT_CHANGE_DIRECTION_CHOICE_ONE_NAME"
+const CHANGE_DIRECTION_STAY := "EVENT_CHANGE_DIRECTION_CHOICE_TWO_NAME"
+# The two floors the Secret Passage joins: the floor id (RoomList.FLOOR_NAME_*) and the translation key of its name.
+const PASSAGE_FLOORS := {
+	"vip_area": "FLOOR_NAME_VIP_AREA",
+	"underground_casino": "FLOOR_NAME_UNDERGROUND_CASINO",
+}
 const LEAVE_METHODS := {
 	"SkipEventButton": "_on_SkipEventButton_button_pressed",
 	"LeaveButton": "_on_LeaveButton_button_pressed",
@@ -121,6 +129,8 @@ func offers(ctx: Dictionary) -> Array:
 	var found: Array[Dictionary] = []
 	if not is_instance_valid(hosted):
 		return found
+	if _event_name(hosted) == CHANGE_DIRECTION_EVENT:
+		return _passage_offers(ctx, event)
 	var card_id := ""
 	match _event_name(hosted):
 		"EventHaveADrink":
@@ -131,6 +141,37 @@ func offers(ctx: Dictionary) -> Array:
 	if not card_id.is_empty():
 		var view: Dictionary = views.card_view_from_id(card_id, false, null)
 		found.append(views.offer("card", card_id, str(view["name"])))
+	return found
+
+
+# The Secret Passage (EventChangeDirection) takes a floor with each option: Split takes the other floor and Stay keeps the
+# current one. One offer per option that decision() lists, in the same order, so the resolver can pair them up. Nothing is
+# offered when the current floor cannot be read.
+func _passage_offers(ctx: Dictionary, event) -> Array:
+	var found: Array[Dictionary] = []
+	var macro = ctx["macro"]
+	if not is_instance_valid(event) or not is_instance_valid(macro):
+		return found
+	var here_value: Variant = macro.get("floor_name")
+	if typeof(here_value) != TYPE_STRING or not PASSAGE_FLOORS.has(here_value):
+		return found
+	var here := str(here_value)
+	var other := "underground_casino" if here == "vip_area" else "vip_area"
+	var views = ctx["views"]
+	var cards: Array = event.get(CARD_ARRAY)
+	for card in cards:
+		if not is_instance_valid(card) or bool(card.card_locked):
+			continue
+		var floor_id := ""
+		var card_key := str(card.card_name)
+		if card_key == CHANGE_DIRECTION_SPLIT:
+			floor_id = other
+		elif card_key == CHANGE_DIRECTION_STAY:
+			floor_id = here
+		if floor_id.is_empty():
+			continue
+		var floor_name: String = tr(PASSAGE_FLOORS[floor_id])
+		found.append(views.offer("floor", floor_id, floor_name))
 	return found
 
 

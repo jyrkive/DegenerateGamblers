@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { LogStore } from "../logs/store.js";
 import { countPick, historyFromRows, picksOfRun, scanChoiceHistory } from "./history.js";
 import type { ViewerEvent } from "../viewer/events.js";
-import { makeObservation } from "../agent/test-support.js";
+import { makeObservation, runState } from "../agent/test-support.js";
 import type { Observation } from "../protocol/observation.js";
 
 const START = new Date("2026-10-01T10:00:00Z");
@@ -141,5 +141,81 @@ describe("countPick", () => {
     const history = historyFromRows([], 3);
     countPick(history, { runId: "r1", kind: "charm", name: "Dream Catcher", id: "4", offered: true, taken: true });
     expect(history.stats.get("charm")?.get("Dream Catcher")).toMatchObject({ offered: 1, taken: 1 });
+  });
+});
+
+describe("picksOfRun: the Secret Passage", () => {
+  // The Secret Passage on the VIP Area: Split takes the Casino, and Stay keeps the VIP Area.
+  function passageScreen(seq: number): Observation {
+    return makeObservation(seq, ["event:1", "event:2"], {
+      phase: "event",
+      run: runState("vip_area", 1),
+      decision: {
+        phase: "event",
+        prompt: "Choose one.",
+        actions: [
+          { id: "event:1", label: "Split" },
+          { id: "event:2", label: "Stay the Course" },
+        ],
+        options: [
+          { name: "Split", text: "" },
+          { name: "Stay the Course", text: "" },
+        ],
+        offers: [
+          { kind: "floor", id: "underground_casino", name: "Casino" },
+          { kind: "floor", id: "vip_area", name: "VIP Area" },
+        ],
+      },
+    });
+  }
+
+  it("records Split as the other floor, offered and taken, when Split is accepted", () => {
+    const store = openStore();
+    storeRun(store, "r1", [observationEvent(1, passageScreen(1)), answerEvent(1, "event:1"), actEvent(1, true)]);
+    expect(picksOfRun(store, "r1")).toEqual([
+      { runId: "r1", kind: "floor", name: "Casino", id: "underground_casino", offered: true, taken: true },
+    ]);
+    store.close();
+  });
+
+  it("records the other floor as offered but not taken, and Stay not at all, when Stay is accepted", () => {
+    const store = openStore();
+    storeRun(store, "r1", [observationEvent(1, passageScreen(1)), answerEvent(1, "event:2"), actEvent(1, true)]);
+    expect(picksOfRun(store, "r1")).toEqual([
+      { runId: "r1", kind: "floor", name: "Casino", id: "underground_casino", offered: true, taken: false },
+    ]);
+    store.close();
+  });
+
+  it("records the other floor as offered but not taken when Split is refused", () => {
+    const store = openStore();
+    storeRun(store, "r1", [observationEvent(1, passageScreen(1)), answerEvent(1, "event:1"), actEvent(1, false)]);
+    expect(picksOfRun(store, "r1")).toEqual([
+      { runId: "r1", kind: "floor", name: "Casino", id: "underground_casino", offered: true, taken: false },
+    ]);
+    store.close();
+  });
+
+  it("leaves a plain event screen with no floor offers untracked", () => {
+    const store = openStore();
+    const plain = makeObservation(1, ["event:1", "event:2"], {
+      phase: "event",
+      run: runState("vip_area", 1),
+      decision: {
+        phase: "event",
+        prompt: "Choose one.",
+        actions: [
+          { id: "event:1", label: "Take the cash" },
+          { id: "event:2", label: "Leave it" },
+        ],
+        options: [
+          { name: "Take the cash", text: "" },
+          { name: "Leave it", text: "" },
+        ],
+      },
+    });
+    storeRun(store, "r1", [observationEvent(1, plain), answerEvent(1, "event:1"), actEvent(1, true)]);
+    expect(picksOfRun(store, "r1")).toEqual([]);
+    store.close();
   });
 });

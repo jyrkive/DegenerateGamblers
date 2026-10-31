@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { trackedChoices, trackedDecisionChoices, trackedObservationChoices } from "./choices.js";
+import { isRecorded, trackedChoices, trackedDecisionChoices, trackedObservationChoices } from "./choices.js";
 
 describe("trackedChoices", () => {
   it("finds the floors of a land card choice, with their ids and names", () => {
@@ -112,5 +112,71 @@ describe("trackedChoices", () => {
     });
     expect(choices?.map((choice) => choice.id)).toEqual(["36", "9", "3"]);
     expect(choices?.map((choice) => choice.name)).toEqual(["Maneki-neko", "Fortune Cookie", "Pet Rock"]);
+  });
+});
+
+describe("trackedChoices: the Secret Passage", () => {
+  // The Secret Passage on the VIP Area: Split takes the Casino, and Stay keeps the VIP Area.
+  const passage = {
+    actions: [
+      { id: "event:1", label: "Split" },
+      { id: "event:2", label: "Stay the Course" },
+    ],
+    options: [{ name: "Split" }, { name: "Stay the Course" }],
+    offers: [
+      { kind: "floor", id: "underground_casino", name: "Casino" },
+      { kind: "floor", id: "vip_area", name: "VIP Area" },
+    ],
+    floor: "vip_area",
+  };
+
+  it("names its two floors from the offers: Split the other floor, Stay the current one", () => {
+    expect(trackedChoices(passage)).toEqual([
+      { kind: "floor", actionId: "event:1", id: "underground_casino", name: "Casino" },
+      { kind: "floor", actionId: "event:2", id: "vip_area", name: "VIP Area", record: false },
+    ]);
+  });
+
+  it("records Split and not Stay", () => {
+    const choices = trackedChoices(passage) ?? [];
+    expect(choices.map((choice) => isRecorded(choice))).toEqual([true, false]);
+  });
+
+  it("tracks Stay alone when Split is locked under a fixed path", () => {
+    expect(
+      trackedChoices({
+        actions: [{ id: "event:2", label: "Stay the Course" }],
+        options: [{ name: "Stay the Course" }],
+        offers: [{ kind: "floor", id: "vip_area", name: "VIP Area" }],
+        floor: "vip_area",
+      }),
+    ).toEqual([{ kind: "floor", actionId: "event:2", id: "vip_area", name: "VIP Area", record: false }]);
+  });
+
+  it("gives up when the current floor is unknown or is not one of the offers, so no Stay is guessed", () => {
+    expect(trackedChoices({ ...passage, floor: undefined })).toBeNull();
+    expect(trackedChoices({ ...passage, floor: "lounge" })).toBeNull();
+  });
+
+  it("gives up when the floor offers do not line up with the event actions", () => {
+    expect(
+      trackedChoices({
+        ...passage,
+        offers: [{ kind: "floor", id: "vip_area", name: "VIP Area" }],
+      }),
+    ).toBeNull();
+  });
+
+  it("leaves a plain event screen untracked, because it offers no floor", () => {
+    expect(
+      trackedChoices({
+        actions: [
+          { id: "event:1", label: "Take the cash" },
+          { id: "event:2", label: "Leave it" },
+        ],
+        options: [{ name: "Take the cash" }, { name: "Leave it" }],
+        floor: "vip_area",
+      }),
+    ).toBeNull();
   });
 });

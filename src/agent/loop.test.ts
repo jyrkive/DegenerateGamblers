@@ -1574,6 +1574,78 @@ describe("runAgentRun: choice history", () => {
   });
 });
 
+describe("runAgentRun: the Secret Passage choice", () => {
+  // The Secret Passage on the VIP Area: Split takes the Casino, and Stay keeps the VIP Area.
+  function passageScreen(seq: number): Observation {
+    return makeObservation(seq, ["event:1", "event:2"], {
+      phase: "event",
+      run: runState("vip_area", 1),
+      decision: {
+        phase: "event",
+        prompt: "Choose one.",
+        actions: [
+          { id: "event:1", label: "Split" },
+          { id: "event:2", label: "Stay the Course" },
+        ],
+        options: [
+          { name: "Split", text: "" },
+          { name: "Stay the Course", text: "" },
+        ],
+        offers: [
+          { kind: "floor", id: "underground_casino", name: "Casino" },
+          { kind: "floor", id: "vip_area", name: "VIP Area" },
+        ],
+      },
+    });
+  }
+
+  it("counts Split as the other floor, offered and taken, when Split is taken", async () => {
+    const history: ChoiceHistory = { runs: 4, stats: new Map() };
+    await run({
+      waits: [passageScreen(1)],
+      acts: [actOk(terminal(2, "run_won"))],
+      replies: [toolReply("event:1")],
+      choices: history,
+    });
+    expect(history.stats.get("floor")?.get("Casino")).toMatchObject({ offered: 1, taken: 1 });
+    expect(history.stats.get("floor")?.get("VIP Area")).toBeUndefined();
+  });
+
+  it("counts nothing for Stay when Stay is taken, and the other floor as offered but not taken", async () => {
+    const history: ChoiceHistory = { runs: 4, stats: new Map() };
+    await run({
+      waits: [passageScreen(1)],
+      acts: [actOk(terminal(2, "run_won"))],
+      replies: [toolReply("event:2")],
+      choices: history,
+    });
+    expect(history.stats.get("floor")?.get("Casino")).toMatchObject({ offered: 1, taken: 0 });
+    expect(history.stats.get("floor")?.get("VIP Area")).toBeUndefined();
+  });
+
+  it("shows the model the counts of the floor Stay keeps, which the screen does not add to", async () => {
+    const history: ChoiceHistory = {
+      runs: 4,
+      stats: new Map([
+        [
+          "floor",
+          new Map([["VIP Area", { kind: "floor", name: "VIP Area", id: "vip_area", offered: 3, taken: 1 }]]),
+        ],
+      ]),
+    };
+    const out = await run({
+      waits: [passageScreen(1)],
+      acts: [actOk(terminal(2, "run_won"))],
+      replies: [toolReply("event:2")],
+      choices: history,
+    });
+    const message = String(messagesAt(out.model, 0).at(-1)?.content);
+    expect(message).toContain("## Choice history (Floor)");
+    expect(message).toContain("- Casino: offered once, never taken");
+    expect(message).toContain("- VIP Area: offered 3 times, taken once");
+  });
+});
+
 describe("runAgentRun: tool answers", () => {
   function callOf(actionId: string, id = "call-1", name = "choose_action"): ToolCall {
     return { id, name, arguments: JSON.stringify({ actionId }) };

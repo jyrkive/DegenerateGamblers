@@ -99,3 +99,25 @@ describe("statsOf", () => {
     expect(statsOf(historyOf, choice("charm", "Other", "9"))).toBeNull();
   });
 });
+
+describe("choiceHistorySection: the Secret Passage", () => {
+  it("shows Stay with its counts beside the floor Split takes, though Stay is not recorded", () => {
+    const section = choiceHistorySection({
+      choices: [
+        choice("floor", "Casino", "underground_casino"),
+        { ...choice("floor", "VIP Area", "vip_area"), record: false },
+      ],
+      history: historyFromRows(
+        [
+          { kind: "floor", name: "Casino", id: "underground_casino", offered: 2, taken: 2 },
+          { kind: "floor", name: "VIP Area", id: "vip_area", offered: 4, taken: 1 },
+        ],
+        5,
+      ),
+      runs: 5,
+    });
+    expect(section).toContain("## Choice history (Floor)");
+    expect(section).toContain("- Casino: offered 2 times, taken 2 times");
+    expect(section).toContain("- VIP Area: offered 4 times, taken once");
+  });
+});
