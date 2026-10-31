@@ -58,6 +58,8 @@ const DECK_STILL_FRAMES := 3
 # human. This avoids races with events that defer state changes after showing a dialogue (ChangeDirection).
 const DIALOGUE_MIN_FRAMES := 10
 const GRACE_FRAMES := 30
+const ROOM_CARDS_STILL_FRAMES := 20
+const ROOM_CARDS_WAIT_MS := 8000
 const DEFAULT_TIMEOUT_MS := 60000
 const LOG_CAP := 200
 const STAND_ACTION := "stand"
@@ -474,6 +476,17 @@ func _dev_goto_room(id: int, params: Dictionary) -> Dictionary:
 	var choice_ui: Variant = before["ctx"]["macro"].get_node_or_null("RoomChoiceUI")
 	if not is_instance_valid(choice_ui):
 		return _error(id, "illegal_action", "room choice screen is not available", _observation(before))
+	# The room cards fly in over a few tweens that RoomChoiceUI.move_cards_quickly drives from a coroutine holding the
+	# card nodes. Freeing the cards before it finishes kills the game silently (0xC0000005), and the screen is already
+	# settled while they move, so wait until they have come to rest and take the frame again.
+	if not await _await_room_cards_still(choice_ui):
+		return _error(id, "timeout", "the room cards did not come to rest")
+	before = _compute_frame()
+	if not _is_settled(before) or before["phase"] != "room_choice" or before["ctx"]["macro"] == null:
+		return _error(id, "illegal_action", "the room choice changed while the cards moved", _observation(before))
+	choice_ui = before["ctx"]["macro"].get_node_or_null("RoomChoiceUI")
+	if not is_instance_valid(choice_ui):
+		return _error(id, "illegal_action", "room choice screen is not available", _observation(before))
 	var start_signature := str(before["signature"])
 	var start_seq := _seq
 	choice_ui.clear_room_choice_nodes()
@@ -482,6 +495,31 @@ func _dev_goto_room(id: int, params: Dictionary) -> Dictionary:
 	if not await _await_change(start_signature):
 		return _error(id, "action_rejected", "room pick had no effect: " + str(room_id))
 	return await _settle_after_action(id, start_seq, timeout_ms)
+
+
+# True once the room screen's cards (the offered rooms and the history and future cards) have kept their positions for
+# ROOM_CARDS_STILL_FRAMES frames in a row and the screen's own moving flag is down. False after ROOM_CARDS_WAIT_MS.
+func _await_room_cards_still(choice_ui: Variant) -> bool:
+	var deadline := Time.get_ticks_msec() + ROOM_CARDS_WAIT_MS
+	var last_positions: Array = []
+	var still_frames := 0
+	while Time.get_ticks_msec() < deadline:
+		if not is_instance_valid(choice_ui):
+			return false
+		var positions: Array = []
+		for child in choice_ui.get_children():
+			if child is Node2D and child.is_in_group("choices"):
+				positions.append(child.position)
+		var moving: bool = bool(choice_ui.get("cards_are_being_moved_quickly"))
+		if not moving and positions == last_positions:
+			still_frames += 1
+		else:
+			still_frames = 0
+		if still_frames >= ROOM_CARDS_STILL_FRAMES:
+			return true
+		last_positions = positions
+		await get_tree().process_frame
+	return false
 
 
 # Sets the run's chips through MacroController's own setter, which also updates the chip display.
