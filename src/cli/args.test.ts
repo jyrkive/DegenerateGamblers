@@ -302,6 +302,18 @@ describe("parseCliArgs runs and import-logs", () => {
   });
 });
 
+describe("parseCliArgs perf", () => {
+  it("takes the run id", () => {
+    expect(parseCliArgs(["perf", "run-1"])).toEqual({ kind: "perf", runId: "run-1" });
+  });
+
+  it("rejects a missing run id, an option in its place and extra arguments", () => {
+    expect(() => parseCliArgs(["perf"])).toThrow(/perf needs a run id/);
+    expect(() => parseCliArgs(["perf", "--port"])).toThrow(/perf needs a run id/);
+    expect(() => parseCliArgs(["perf", "a", "b"])).toThrow(/unexpected argument/);
+  });
+});
+
 describe("parseCliArgs replay-decision", () => {
   it("uses the defaults: a run id, --seq, and all three variants once", () => {
     expect(parseCliArgs(["replay-decision", "20261028T161055Z-1", "--seq", "558"])).toEqual({

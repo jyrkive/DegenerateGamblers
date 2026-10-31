@@ -35,6 +35,7 @@ const USAGE = `usage:
                                  [--out <path>] [--dry-run] [--save-prompts] [--with-memory]
   npm run cli -- runs list
   npm run cli -- runs export <run id> [--out <dir>]
+  npm run cli -- perf <run id>
   npm run cli -- import-logs
   npm run cli -- memory list
   npm run cli -- memory view [--port <n>]
@@ -94,6 +95,11 @@ async function main(): Promise<void> {
   if (command.kind === "runs-list" || command.kind === "runs-export" || command.kind === "import-logs") {
     const { runLogsCommand } = await import("./logs-commands.js");
     process.exitCode = await runLogsCommand(command);
+    return;
+  }
+  if (command.kind === "perf") {
+    const { runPerfCommand } = await import("./perf-commands.js");
+    process.exitCode = runPerfCommand(command.runId);
     return;
   }
   if (command.kind === "memory-view") {

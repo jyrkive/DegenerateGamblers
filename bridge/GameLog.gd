@@ -67,6 +67,8 @@ const TRACKED_EFFECTS := [
 
 var _views: Variant
 var _observer: Variant
+# The perf timer (Perf.gd), or null. Sections are timed only when it is there.
+var _perf: Variant = null
 # Entries the game's signals produced since the last track call. The signals fire outside the bridge's frame.
 var _signalled: Array[Dictionary] = []
 var _controller_id := 0
@@ -117,9 +119,10 @@ var _frame := 0
 var _values: Dictionary = {}
 
 
-func setup(views: Variant, observer: Variant) -> void:
+func setup(views: Variant, observer: Variant, perf: Variant) -> void:
 	_views = views
 	_observer = observer
+	_perf = perf
 
 
 # Returns the entries since the last call, in order. A value entry is returned as a live dictionary: it may still
@@ -140,20 +143,43 @@ func track(ctx: Dictionary) -> Array[Dictionary]:
 	var entered_stand := state == INPUT_STAND_NODE and _game_state != INPUT_STAND_NODE
 	_game_state = state
 	var encounter := _in_encounter(controller)
+	var started := _section_now()
 	_track_run(scene, controller, encounter, entries)
+	_section_add("gl_run", started)
+	started = _section_now()
 	_track_deck(macro, encounter, entries)
+	_section_add("gl_deck", started)
 	if encounter:
 		if entered_discard:
 			_log_stays(controller, entries)
 		if entered_stand:
 			_log_foe_stand(controller, entries)
+		started = _section_now()
 		_track_attributions(controller, entries)
+		_section_add("gl_attributions", started)
+		started = _section_now()
 		_track_encounter(controller, entries, _run_deck_ids(macro))
+		_section_add("gl_encounter", started)
 		_track_values(controller, entries)
 	else:
 		_forget_encounter()
+	started = _section_now()
 	_track_bubbles(macro, controller, encounter, entries)
+	_section_add("gl_bubbles", started)
 	return entries
+
+
+func _section_now() -> int:
+	return Time.get_ticks_usec()
+
+
+func _section_add(section: String, started: int) -> void:
+	_section_add_us(section, Time.get_ticks_usec() - started)
+
+
+func _section_add_us(section: String, usec: int) -> void:
+	if _perf != null:
+		_perf.add_section(section, usec)
 
 
 # Ends an act's log: the value entries that ended where they started are dropped, the rest lose their internal fields,
@@ -293,6 +319,7 @@ func _track_encounter(controller: Node, entries: Array[Dictionary], run_deck: Di
 # The draw pile is not read: its cards are off the tree, and no effect changes a draw-pile card's value except card
 # 279's full reset, which is reported when the card next appears in a pile that is read.
 func _track_values(controller: Node, entries: Array[Dictionary]) -> void:
+	var started := _section_now()
 	_frame += 1
 	var player: Node = _views.valid_object(controller, "player") as Node
 	var opponent: Node = _views.valid_object(controller, "opponent") as Node
@@ -302,12 +329,24 @@ func _track_values(controller: Node, entries: Array[Dictionary]) -> void:
 	if _values.is_empty():
 		# The first frame has no baseline, so it adds no entries.
 		_values = current
+		_section_add("gl_values", started)
 		return
+	var causes_us := _diff_values(controller, current, entries)
+	_section_add_us("gl_values", _section_now() - started - causes_us)
+	_values = current
+
+
+# Compares the values with the last frame's and adds an entry for each change. Returns the time spent finding causes,
+# which the caller leaves out of gl_values.
+func _diff_values(controller: Node, current: Dictionary, entries: Array[Dictionary]) -> int:
 	# The cause is found before the values are compared, because a card's own play effect changes its value in the
 	# same frame the card lands, and the cause has to be known by then. A card that has just landed is the cause of
 	# its own play effect; otherwise the cause is the effect the game has running.
 	_note_new_play_piles(current)
+	var causes_started := _section_now()
 	_track_causes(controller)
+	var causes_us := _section_now() - causes_started
+	_section_add_us("gl_causes", causes_us)
 	for id in current:
 		var now: Dictionary = current[id]
 		if not _values.has(id):
@@ -323,7 +362,7 @@ func _track_values(controller: Node, entries: Array[Dictionary]) -> void:
 		if before == after:
 			continue
 		entries.append(_value_entry(before, after, now))
-	_values = current
+	return causes_us
 
 
 # The cause of a value change by a card's own play effect is that card. The card is found by the pile it has just

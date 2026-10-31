@@ -391,6 +391,14 @@ export class LogStore {
     return rows.map((row) => row.text).join("");
   }
 
+  // The ids of the game logs a run opened, oldest first.
+  gameLogIds(runId: string): string[] {
+    const rows = this.prepare("SELECT id FROM game_logs WHERE run_id = ? ORDER BY started_at, id").all(runId) as {
+      id: string;
+    }[];
+    return rows.map((row) => row.id);
+  }
+
   private appendGameChunk(logId: string, stream: GameLogStream | "merged", text: string, at: number): void {
     this.prepare(
       "INSERT INTO game_log_chunks (log_id, n, t, stream, text) SELECT ?, COALESCE(MAX(n), 0) + 1, ?, ?, ? FROM game_log_chunks WHERE log_id = ?",

@@ -8,6 +8,7 @@ const DEV_ARG := "--harness-dev"
 const OBSERVER_FILE := "Observer.gd"
 const VIEWS_FILE := "Views.gd"
 const GAME_LOG_FILE := "GameLog.gd"
+const PERF_FILE := "Perf.gd"
 const HANDLERS_DIR := "handlers"
 const HANDLER_FILES := [
 	"Title.gd",
@@ -77,6 +78,8 @@ const FRAME_ENCODES_MAX := 2
 const FRAME_FIFO_MAX := 6
 const FRAME_READBACK_TIMEOUT_MS := 500
 const FRAME_RESULT_META := "result"
+# The encode time and PNG size a worker leaves on its holder, for the perf line (Perf.gd).
+const ENCODE_META := "encode"
 
 var _server: TCPServer
 var _client: StreamPeerTCP
@@ -84,6 +87,7 @@ var _inbox := PackedByteArray()
 var _observer: Variant
 var _views: Variant
 var _game_log: Variant
+var _perf: Variant = null
 var _handlers: Array = []
 var _queue: Array[Dictionary] = []
 var _log: Array[Dictionary] = []
@@ -109,6 +113,8 @@ var _frame_idle_at_ms := 0
 var _ended_events := {}
 var _deck_position: Variant = null
 var _deck_still_frames := 0
+# The handler and phase of the last frame, for the context of the perf line.
+var _last_handler: Variant = null
 
 
 func _ready() -> void:
@@ -139,9 +145,19 @@ func _exit_tree() -> void:
 		_server.stop()
 
 
-func _process(_delta: float) -> void:
+func _process(delta: float) -> void:
 	if _server == null:
 		return
+	var started := Time.get_ticks_usec()
+	_process_step()
+	if _perf == null:
+		return
+	_perf.end_frame(Time.get_ticks_usec() - started, delta)
+	if _perf.window_due(Time.get_ticks_msec()):
+		_perf.emit_window(_perf_context())
+
+
+func _process_step() -> void:
 	_track_frame()
 	if _server.is_connection_available():
 		_accept_client()
@@ -156,8 +172,12 @@ func _process(_delta: float) -> void:
 		var read := _client.get_partial_data(available)
 		if read[0] == OK:
 			_inbox.append_array(read[1])
+	var started := Time.get_ticks_usec()
 	_drain_lines()
+	_perf_add("drain_lines", started)
+	started = Time.get_ticks_usec()
 	_push_frame_if_due()
+	_perf_add("push_frame", started)
 
 
 func _read_port() -> int:
@@ -176,6 +196,12 @@ func _load_support_scripts() -> void:
 	var observer_script := load(base_dir.path_join(OBSERVER_FILE)) as GDScript
 	var views_script := load(base_dir.path_join(VIEWS_FILE)) as GDScript
 	var game_log_script := load(base_dir.path_join(GAME_LOG_FILE)) as GDScript
+	# The perf timer is optional: without it the bridge runs as before, and only the HARNESS_PERF lines are missing.
+	var perf_script := load(base_dir.path_join(PERF_FILE)) as GDScript
+	if perf_script != null:
+		_perf = perf_script.new()
+	else:
+		push_error("HarnessBridge: cannot load the perf timer from " + base_dir)
 	if observer_script == null or views_script == null or game_log_script == null:
 		push_error("HarnessBridge: cannot load observer, views or game log scripts from " + base_dir)
 		return
@@ -183,7 +209,7 @@ func _load_support_scripts() -> void:
 	_observer = observer_script.new()
 	_observer.setup(_views)
 	_game_log = game_log_script.new()
-	_game_log.setup(_views, _observer)
+	_game_log.setup(_views, _observer, _perf)
 	for file in HANDLER_FILES:
 		var handler_script := load(base_dir.path_join(HANDLERS_DIR).path_join(file)) as GDScript
 		if handler_script == null:
@@ -259,7 +285,10 @@ func _consume_requests() -> void:
 			await get_tree().process_frame
 			continue
 		var request: Dictionary = _queue.pop_front()
+		var started := Time.get_ticks_usec()
 		var response: Dictionary = await _handle_request(request)
+		if _perf != null:
+			_perf.add_request(str(request["method"]), Time.get_ticks_usec() - started)
 		_send(response)
 
 
@@ -661,12 +690,13 @@ func _frame_advance() -> void:
 		var head: Dictionary = _frame_fifo[0]
 		if head["state"] == "dropped":
 			_frame_fifo.pop_front()
+			_perf_count("dropped")
 		elif head["state"] == "unchanged":
 			_frame_fifo.pop_front()
 			_send_idle_if_due(int(head["unix_ms"]))
 		elif head["state"] == "done":
 			_frame_fifo.pop_front()
-			_send(head["result"])
+			_send_frame(head["result"])
 		else:
 			break
 
@@ -720,6 +750,7 @@ func _on_frame_bytes(bytes: PackedByteArray, rec: Dictionary) -> void:
 # Numbers a new capture and puts it at the back of the line. Its readback or sync capture fills it in.
 func _new_capture(unix_ms: int) -> Dictionary:
 	_frame_seq += 1
+	_perf_count("readbacks")
 	var rec := {
 		"seq": _frame_seq,
 		"unix_ms": unix_ms,
@@ -761,6 +792,7 @@ func _frame_collect_encodes() -> void:
 		if rec["state"] != "encoding" or not WorkerThreadPool.is_task_completed(int(rec["task"])):
 			continue
 		WorkerThreadPool.wait_for_task_completion(int(rec["task"]))
+		_perf_take_encode(rec["holder"])
 		var result: Variant = rec["holder"].get_meta(FRAME_RESULT_META, null)
 		if typeof(result) == TYPE_DICTIONARY:
 			rec["state"] = "done"
@@ -777,6 +809,7 @@ func _frame_compare(rec: Dictionary) -> void:
 	rec["bytes"] = PackedByteArray()
 	if bytes == _frame_baseline:
 		rec["state"] = "unchanged"
+		_perf_count("unchanged")
 		return
 	var image: Image = rec["image"]
 	if image == null:
@@ -805,6 +838,10 @@ func _frame_reset() -> void:
 	for rec in _frame_fifo:
 		if rec["state"] == "encoding":
 			WorkerThreadPool.wait_for_task_completion(int(rec["task"]))
+			_perf_take_encode(rec["holder"])
+		# A capture still in the line is never sent. An unchanged one was counted when it was compared.
+		if rec["state"] != "unchanged":
+			_perf_count("dropped")
 		if rec["state"] == "reading":
 			rec["state"] = "dropped"
 	_frame_fifo.clear()
@@ -818,6 +855,35 @@ func _send_idle_if_due(unix_ms: int) -> void:
 		return
 	_frame_idle_at_ms = unix_ms
 	_send({"event": FRAME_IDLE_EVENT, "t": unix_ms})
+
+
+# Sends one frame event and times the send for the perf line.
+func _send_frame(result: Dictionary) -> void:
+	var started := Time.get_ticks_usec()
+	_send(result)
+	if _perf != null:
+		_perf.add_send(Time.get_ticks_usec() - started)
+		_perf.count_capture("sent")
+
+
+# Takes the encode time and PNG size a worker left on its holder. Only an encode that produced bytes is counted.
+func _perf_take_encode(holder: Variant) -> void:
+	if _perf == null or not is_instance_valid(holder):
+		return
+	var stats: Variant = holder.get_meta(ENCODE_META, null)
+	if typeof(stats) != TYPE_DICTIONARY or int(stats["bytes"]) <= 0:
+		return
+	_perf.add_encode(int(stats["us"]), int(stats["bytes"]))
+
+
+func _perf_count(name: String) -> void:
+	if _perf != null:
+		_perf.count_capture(name)
+
+
+func _perf_add(section: String, started: int) -> void:
+	if _perf != null:
+		_perf.add_section(section, Time.get_ticks_usec() - started)
 
 
 
@@ -869,7 +935,9 @@ func _capture_image() -> Image:
 
 # Runs on a worker thread. Leaves the frame event on the holder under FRAME_RESULT_META, or nothing when encoding fails.
 func _encode_frame(image: Image, unix_ms: int, holder: RefCounted) -> void:
+	var started := Time.get_ticks_usec()
 	var png: PackedByteArray = image.save_png_to_buffer()
+	holder.set_meta(ENCODE_META, {"us": Time.get_ticks_usec() - started, "bytes": png.size()})
 	if png.is_empty():
 		return
 	holder.set_meta(FRAME_RESULT_META, {
@@ -1072,17 +1140,29 @@ func _option_key(option: Variant, index: int) -> String:
 func _track_frame() -> void:
 	if _observer == null:
 		return
+	var started := Time.get_ticks_usec()
 	_update_deck_still()
+	_perf_add("deck_still", started)
+	started = Time.get_ticks_usec()
 	_run_handler_tick()
+	_perf_add("handler_tick", started)
 	_prune_ended_events()
+	started = Time.get_ticks_usec()
 	var frame := _compute_frame()
+	_perf_add("compute_frame", started)
 	_last_signature = str(frame["signature"])
+	_last_handler = frame["handler"]
 	_update_phase_log(str(frame["phase"]))
-	for entry in _game_log.track(frame["ctx"]):
+	started = Time.get_ticks_usec()
+	var entries: Variant = _game_log.track(frame["ctx"])
+	_perf_add("game_log", started)
+	for entry in entries:
 		_append_log(entry)
+	started = Time.get_ticks_usec()
 	if _clear_pending_dialogue(frame["ctx"]):
 		frame["ready"] = false
 	_update_settle(frame)
+	_perf_add("dialogue_settle", started)
 
 
 # Optional handler hook: timed actions run once per process frame, never from observe, wait or act. A non-empty
@@ -1278,3 +1358,47 @@ func _to_safe_json(value: Variant) -> Variant:
 			return null
 		_:
 			return str(value)
+
+
+# The context of a perf window: the phase and handler of the last frame, the run's deck size and each side's pile sizes
+# (0 outside an encounter). Only reads, from the same nodes the frames read, and every node is checked first.
+func _perf_context() -> Dictionary:
+	var ctx := _build_ctx()
+	var macro: Node = ctx["macro"]
+	var controller: Node = ctx["game_controller"]
+	return {
+		"phase": _last_phase,
+		"handler": _handler_name(_last_handler),
+		"deck": _perf_size(macro, "player_deck"),
+		"player": _perf_piles(_views.valid_object(controller, "player")),
+		"opponent": _perf_piles(_views.valid_object(controller, "opponent")),
+	}
+
+
+# The handler's file name without its extension, as the class it is.
+func _handler_name(handler: Variant) -> String:
+	if not is_instance_valid(handler):
+		return ""
+	var handler_script: Script = handler.get_script()
+	if handler_script == null:
+		return ""
+	return str(handler_script.resource_path).get_file().get_basename()
+
+
+func _perf_piles(side: Object) -> Dictionary:
+	return {
+		"hand": _perf_size(side, "sleeve_pile"),
+		"draw": _perf_size(side, "draw_pile"),
+		"play": _perf_size(side, "play_pile"),
+		"discard": _perf_size(side, "discard_pile"),
+	}
+
+
+# The number of items in an array property of a node, or 0 when the node is gone or the property is not an array.
+func _perf_size(node: Object, prop: String) -> int:
+	if not is_instance_valid(node):
+		return 0
+	var value: Variant = node.get(prop)
+	if typeof(value) != TYPE_ARRAY:
+		return 0
+	return (value as Array).size()

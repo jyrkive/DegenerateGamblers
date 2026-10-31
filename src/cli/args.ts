@@ -89,6 +89,7 @@ export type CliCommand =
   | { kind: "view"; options: ViewOptions }
   | { kind: "runs-list" }
   | { kind: "runs-export"; runId: string; outDir: string | undefined }
+  | { kind: "perf"; runId: string }
   | { kind: "import-logs" }
   | { kind: "memory-list" }
   | { kind: "memory-clear" }
@@ -123,6 +124,9 @@ export function parseCliArgs(argv: readonly string[]): CliCommand {
   }
   if (command === "runs") {
     return parseRunsCommand(rest);
+  }
+  if (command === "perf") {
+    return parsePerfCommand(rest);
   }
   if (command === "import-logs") {
     if (rest.length > 0) {
@@ -255,6 +259,17 @@ function parseRunsCommand(args: readonly string[]): CliCommand {
     return parseRunsExport(rest);
   }
   throw new Error("runs needs an action: runs list, or runs export <run id> [--out <dir>]");
+}
+
+function parsePerfCommand(args: readonly string[]): CliCommand {
+  const [runId, ...rest] = args;
+  if (runId === undefined || runId.startsWith("--")) {
+    throw new Error("perf needs a run id, e.g. perf <run id> (see runs list)");
+  }
+  if (rest.length > 0) {
+    throw new Error(`unexpected argument "${rest[0] ?? ""}"`);
+  }
+  return { kind: "perf", runId };
 }
 
 function parseMemoryCommand(args: readonly string[]): CliCommand {

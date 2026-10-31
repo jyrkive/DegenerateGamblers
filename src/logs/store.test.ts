@@ -205,6 +205,19 @@ describe("LogStore game logs", () => {
     store.close();
   });
 
+  it("lists the game logs of one run, oldest first, and no others", () => {
+    const store = openStore();
+    store.createRun({ id: "r1", kind: "agent", startedAt: START, model: null, framesDir: null });
+    store.createRun({ id: "r2", kind: "agent", startedAt: START, model: null, framesDir: null });
+    const later = store.openGameLog("r1", new Date("2026-10-01T11:00:00Z"));
+    const earlier = store.openGameLog("r1", new Date("2026-10-01T10:30:00Z"));
+    store.openGameLog("r2", new Date("2026-10-01T10:45:00Z"));
+    store.openGameLog(null, new Date("2026-10-01T10:50:00Z"));
+    expect(store.gameLogIds("r1")).toEqual([earlier.id, later.id]);
+    expect(store.gameLogIds("missing")).toEqual([]);
+    store.close();
+  });
+
   it("ignores writes that arrive after the store is closed", () => {
     const store = openStore();
     const writer = store.openGameLog(null, START);
