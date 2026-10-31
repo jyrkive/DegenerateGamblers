@@ -899,11 +899,14 @@ func _collect_cards(side: Node, is_player: bool, out: Dictionary) -> void:
 			}
 
 
-# Whether the game burns this card when it is discarded, so that no other card caused the burn. Two mechanisms do
-# it: the game's "burns" flag in CardList.CARD_DICTIONARY, which DeckController._burn_discarding_cards acts on, and
-# a discard effect of the card's own (CardEffect070 burns itself, CardEffect182 shreds itself). A card with either
-# was burned by the game, so the log names no cause for it.
+# Whether the game burns this card when it is discarded, so that no other card caused the burn. Three mechanisms do
+# it: the instance flag card_does_burn, which DeckController._burn_discarding_cards acts on (set from the dictionary's
+# "burns" when the card is built, and set by CardEffect128 and CardEffect154 on the cards they create); the dictionary's
+# "burns" flag in CardList.CARD_DICTIONARY; and a discard effect of the card's own (CardEffect070 burns itself,
+# CardEffect182 shreds itself). A card with any of them was burned by the game, so the log names no cause for it.
 func _burns_itself(card) -> bool:
+	if is_instance_valid(card) and card.get("card_does_burn") == true:
+		return true
 	var card_id := str(_views._prop(card, "card_id", ""))
 	if not card_id.is_empty() and CardList.CARD_DICTIONARY.has(card_id):
 		var entry: Dictionary = CardList.CARD_DICTIONARY[card_id]
