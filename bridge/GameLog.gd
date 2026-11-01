@@ -1353,7 +1353,10 @@ func _on_damage_determined(round_result: Dictionary) -> void:
 func _round_text(round_result: Dictionary) -> String:
 	var winner: Variant = round_result.get("winner", null)
 	if not is_instance_valid(winner):
-		return "Round tied: no damage"
+		var controller := _live_controller()
+		var you_node: Node = controller.get_node_or_null(PLAYER_NODE) if controller != null else null
+		var foe_node: Node = controller.get_node_or_null(OPPONENT_NODE) if controller != null else null
+		return "Round tied, final scores: you %s, foe %s: no damage" % [_final_score_text(you_node), _final_score_text(foe_node)]
 	var you_won := _is_player(winner)
 	var head := "You won the round" if you_won else "The foe won the round"
 	var target := "the foe" if you_won else "you"
