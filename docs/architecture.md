@@ -278,7 +278,7 @@ type GameLogEvent = "card" | "stand" | "bust" | "round" | "hp" | "shield" | "chi
 
 **Visibility rule (hard requirement).** A normal observation may only contain information a human player could see on screen or through the in-game pile and deck viewers:
 
-- Draw piles are given as sorted contents, never in draw order. Draw and discard piles use the in-game viewer order: stable sort by `CARD_DICTIONARY[id].collection_order`, with ties broken by card id (the game breaks ties by pile order, which leaks). Opponent viewers show the reverse of that order.
+- Draw piles are given as sorted contents, never in draw order. Draw and discard piles use the in-game viewer order: stable sort by `CARD_DICTIONARY[id].collection_order`, with ties broken by card id (the game breaks ties by pile order, which leaks). Opponent viewers show the reverse of that order. The model sees both discard piles reversed again (`modelObservation` and `pileCards` in `src/agent/model-view.ts`, so in the observation and in `view_cards`): the agent misread the viewer order while playing the Wild Card. The bridge, the viewer and the stored observation keep the viewer order.
 - Face-down and shrouded cards are `HiddenCard`.
 - The 4th (mystery) reward card's id is hidden until it is revealed, or while foresight is active.
 - RNG state and opponent AI internals are never exposed.

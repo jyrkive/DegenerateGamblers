@@ -2078,7 +2078,7 @@ describe("runAgentRun: view_cards", () => {
     });
     expect(out.summary.outcome).toBe("won");
     const second = messagesAt(out.model, 1);
-    expect(at(second, 3).content).toBe(pileText("Discard pile (2 cards)", [plain("d1"), plain("d2")]));
+    expect(at(second, 3).content).toBe(pileText("Discard pile (2 cards)", [plain("d2"), plain("d1")]));
     expect(at(second, 4).content).toBe(pileText("Opponent discard pile (0 cards)", []));
     expect(out.logs).toContain("viewed discard_pile (2 cards)");
     expect(out.logs).toContain("viewed opponent_discard_pile (0 cards)");

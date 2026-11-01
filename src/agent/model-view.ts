@@ -53,6 +53,9 @@ export function modelObservation(observation: Observation, options: ModelViewOpt
       if (!options.piles) {
         delete side.drawPile;
         delete side.discardPile;
+      } else if (Array.isArray(side.discardPile)) {
+        // Shown in reverse of the bridge's order, like view_cards shows it.
+        side.discardPile.reverse();
       }
     }
   }
@@ -117,8 +120,9 @@ function pileCards(observation: Observation, pile: PileName): PileCards {
   }
   if (pile === "discard_pile" || pile === "opponent_discard_pile") {
     // The bridge sends a discard pile as an array, never null, so it is never refused as hidden.
+    // Both discard piles are shown in reverse of the order the bridge sends (the agent misread the viewer order).
     const discardPile = pile === "discard_pile" ? encounter.player.discardPile : encounter.opponentSide.discardPile;
-    return { ok: true, cards: discardPile };
+    return { ok: true, cards: [...discardPile].reverse() };
   }
   const drawPile = pile === "draw_pile" ? encounter.player.drawPile : encounter.opponentSide.drawPile;
   if (drawPile === null) {

@@ -212,6 +212,30 @@ describe("pileView", () => {
     });
   });
 
+  it("shows both discard piles in reverse of the order the bridge sends", () => {
+    const observation = makeObservation(16, [], {
+      encounter: encounterState({
+        player: sideState({ discardPile: [cardView("d1"), cardView("d2")] }),
+        opponentSide: sideState({ discardPile: [cardView("o1"), cardView("o2")] }),
+      }),
+    });
+    const ids = (pile: "discard_pile" | "opponent_discard_pile"): string[] => {
+      const result = pileView(observation, pile);
+      if (!result.ok) {
+        throw new Error(result.error);
+      }
+      return [...result.text.matchAll(/"id":"(\w+)"/g)].map((match) => match[1] ?? "");
+    };
+    expect(ids("discard_pile")).toEqual(["d2", "d1"]);
+    expect(ids("opponent_discard_pile")).toEqual(["o2", "o1"]);
+    const shown = modelObservation(observation, { decks: false, piles: true, sleeve: false });
+    expect(shown.encounter).toMatchObject({
+      player: { discardPile: [{ id: "d2" }, { id: "d1" }] },
+      opponentSide: { discardPile: [{ id: "o2" }, { id: "o1" }] },
+    });
+    expect(observation.encounter?.player.discardPile.map((card) => (card as { id: string }).id)).toEqual(["d1", "d2"]);
+  });
+
   it("shows a discard pile with its count and neither the sorting note nor the shuffle line, even when empty", () => {
     const observation = makeObservation(16, [], {
       encounter: encounterState({
@@ -226,8 +250,8 @@ describe("pileView", () => {
         "## Discard pile (2 cards)",
         "```json",
         JSON.stringify([
-          { id: "d1", name: "card d1", suit: "hearts", value: 5, x: 1 },
           { id: "d2", name: "card d2", suit: "hearts", value: 5, x: 1 },
+          { id: "d1", name: "card d1", suit: "hearts", value: 5, x: 1 },
         ]),
         "```",
       ].join("\n"),
