@@ -1368,10 +1368,25 @@ func _round_text(round_result: Dictionary) -> String:
 	var multiplier := int(round_result.get("multiplier_value", 1))
 	if multiplier != 1:
 		parts.append("x%d" % multiplier)
-	var text := "%s: %d damage to %s" % [head, damage, target]
+	# The scores the game compared. The foe's is not whatever it had when you stood: it may have drawn since.
+	var loser: Variant = round_result.get("loser", null)
+	var you_side: Variant = winner if you_won else loser
+	var foe_side: Variant = loser if you_won else winner
+	var text := "%s, final scores: you %s, foe %s: %d damage to %s" % [head, _final_score_text(you_side), _final_score_text(foe_side), damage, target]
 	if not parts.is_empty():
 		text += " (%s)" % ", ".join(parts)
 	return text
+
+
+# The score the round was decided on: a busted side counts as 0 (AfterRoundPhase.get_effective_score).
+func _final_score_text(side: Variant) -> String:
+	if not is_instance_valid(side):
+		return "?"
+	var score_card: Node = side.get_node_or_null(SCORE_CARD_NODE)
+	var score := int(side.get("score"))
+	if score_card != null and score > int(score_card.get("max_score")):
+		return "0 (busted)"
+	return str(score)
 
 
 func _is_player(side: Object) -> bool:
