@@ -2277,6 +2277,85 @@ describe("runAgentRun: decks and draw piles shown", () => {
     expect(reset).toContain('"hand":[{"id":"h1"');
     expect(reset).not.toContain("drawCount");
   });
+
+  describe("the run's deck on the first move with a run", () => {
+    const HARNESS_START = { mode: "harness" as const, priority: ["glitched"], difficulty: 0 };
+
+    // The title screen has no run. The harness answers the deck and difficulty screens itself.
+    function titleScreen(seq: number): Observation {
+      return makeObservation(seq, ["new_game"], { phase: "title" });
+    }
+
+    function setupScreen(seq: number, actionIds: readonly string[]): Observation {
+      return makeObservation(seq, actionIds, {
+        phase: "deck_selection",
+        decision: {
+          phase: "deck_selection",
+          prompt: "Choose a deck",
+          actions: actionIds.map((id) => ({ id, label: `label ${id}` })),
+        },
+      });
+    }
+
+    // A screen with a run that is on no encounter.
+    function runScreen(seq: number, actionIds: readonly string[]): Observation {
+      return makeObservation(seq, actionIds, { run: runState("Floor 1", 1, { deck: [cardView("c1")] }) });
+    }
+
+    it("shows the run's deck on the first move with a run, after the title screen and the harness's setup", async () => {
+      const out = await run({
+        config: { startingDeck: HARNESS_START },
+        waits: [titleScreen(1)],
+        replies: [toolReply("new_game"), toolReply("a")],
+        acts: [
+          actOk(setupScreen(2, ["deck:glitched", "back"])),
+          actOk(setupScreen(3, ["difficulty:0"])),
+          actOk(runScreen(4, ["a"])),
+          actOk(terminal(5, "run_won")),
+        ],
+      });
+      expect(out.summary.outcome).toBe("won");
+      expect(out.model.requests).toHaveLength(2);
+      expect(lastContentAt(out.model, 0)).not.toContain('"deck"');
+      expect(lastContentAt(out.model, 1)).toContain("## Setup");
+      expect(lastContentAt(out.model, 1)).toContain('"deck":[{"id":"c1"');
+    });
+
+    it("does not show the run's deck again on a later move with a run that starts no encounter", async () => {
+      const out = await run({
+        waits: [runScreen(1, ["a"])],
+        replies: [toolReply("a"), toolReply("a")],
+        acts: [actOk(runScreen(2, ["a"])), actOk(terminal(3, "run_won"))],
+      });
+      expect(out.summary.outcome).toBe("won");
+      expect(lastContentAt(out.model, 0)).toContain('"deck":[{"id":"c1"');
+      expect(lastContentAt(out.model, 1)).not.toContain('"deck"');
+    });
+
+    it("a summary due before the run's first move shows the deck in its reset, and the moves after it do not", async () => {
+      const out = await run({
+        config: { summarizeAtTokens: 100, startingDeck: HARNESS_START },
+        waits: [titleScreen(1)],
+        replies: [
+          toolReply("new_game", { promptTokens: 150 }),
+          reply("A SUMMARY", 0, 9000),
+          toolReply("a"),
+          toolReply("a"),
+        ],
+        acts: [
+          actOk(setupScreen(2, ["deck:glitched", "back"])),
+          actOk(setupScreen(3, ["difficulty:0"])),
+          actOk(runScreen(4, ["a"])),
+          actOk(runScreen(5, ["a"])),
+          actOk(terminal(6, "run_won")),
+        ],
+      });
+      expect(out.summary.summaries).toBe(1);
+      expect(lastContentAt(out.model, 2)).toContain("A SUMMARY");
+      expect(lastContentAt(out.model, 2)).toContain('"deck":[{"id":"c1"');
+      expect(lastContentAt(out.model, 3)).not.toContain('"deck"');
+    });
+  });
 });
 
 describe("prompt token estimate", () => {

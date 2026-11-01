@@ -276,9 +276,10 @@ class AgentRun {
   private pendingResult: string | null = null;
   // Set once a reply reports prompt tokens at or above summarizeAtTokens. The summary runs before the next move.
   private summarizeDue = false;
-  // The encounter whose decks the run has shown (see encounterKey), and how many moves have been opened.
+  // The encounter whose decks the run has shown (see encounterKey), and whether the run's decks have been shown: on the
+  // first move whose observation has a run, not on the title screen before it.
   private encounterShown: string | null = null;
-  private movesOpened = 0;
+  private runDeckShown = false;
   private decisions = 0;
   private reAsks = 0;
   private rejections = 0;
@@ -842,16 +843,18 @@ class AgentRun {
     const previous = this.takePendingResult();
     const setup = this.takePendingSetup();
     const choices = this.choiceSection(observation);
-    // The decks and the sleeve show on the run's first move and on the first move of each encounter (architecture.md
-    // section 5.15). The piles show only on the first move after a summary. encounterIsNew records the encounter it sees.
-    const firstMove = this.movesOpened === 0;
-    this.movesOpened += 1;
+    // The decks show on the first move with a run and on the first move of each encounter; the sleeve only on the first
+    // move of each encounter, because it is empty until one starts (architecture.md section 5.15). The piles show only on
+    // the first move after a summary. encounterIsNew records the encounter it sees.
+    const firstRunMove = observation.run !== null && !this.runDeckShown;
+    if (observation.run !== null) {
+      this.runDeckShown = true;
+    }
     const newEncounter = this.encounterIsNew(observation);
-    const encounterStart = firstMove || newEncounter;
     if (!this.summarizeDue) {
       const direct = this.recall(observation);
       // The previous result is the last act's tool message, which is already in the history.
-      const show: ModelViewOptions = { decks: encounterStart, piles: false, sleeve: encounterStart };
+      const show: ModelViewOptions = { decks: firstRunMove || newEncounter, piles: false, sleeve: newEncounter };
       const opening: ChatMessage = {
         role: "user",
         content: moveMessage(observation, null, direct.text, setup, choices, show),
