@@ -312,6 +312,75 @@ func _side_state(game_controller: Node, side: Node, is_player: bool) -> Dictiona
 	}
 
 
+# The odds of a hit for the player's side, read from the live cards before the hit is performed. A draw busts when the
+# score with the drawn card, less what the play pile's flexible cards can still give up, is over the bust limit. A
+# flexible card counts at its low value, and the game lowers the flexible cards not at their low value when a score
+# goes over (ScoreCard.gd:342-391). A hit reshuffles the discard pile into an empty draw pile, so that pile is counted
+# instead. The cards are read by property only, because the draw pile's cards are off the tree.
+func hit_odds(game_controller: Node) -> Variant:
+	var side: Node = _views.valid_object(game_controller, "player") as Node
+	if side == null:
+		return null
+	var score_card: Node = side.get_node_or_null(SCORE_CARD_NODE)
+	var max_score: int = int(score_card.get("max_score")) if score_card != null else 0
+	var score: int = int(side.get("score"))
+	var slack: int = _flexible_slack(side)
+	var draw_pile: Array = _prop(side, "draw_pile", [])
+	var reshuffled: bool = draw_pile.is_empty()
+	var pile: Array = _prop(side, "discard_pile", []) if reshuffled else draw_pile
+	var draw_count: int = 0
+	var bust_count: int = 0
+	for card in pile:
+		if not is_instance_valid(card):
+			continue
+		draw_count += 1
+		if _busts(score, _hit_value(card), slack, max_score):
+			bust_count += 1
+	var next_card: Variant = null
+	if not reshuffled and is_instance_valid(draw_pile[0]):
+		var top: Object = draw_pile[0]
+		next_card = {
+			"id": str(top.get("card_id")),
+			"value": int(top.get("card_value")),
+			"flexible": top.get("is_flexible") == true,
+			"busts": _busts(score, _hit_value(top), slack, max_score),
+		}
+	return {
+		"score": score,
+		"maxScore": max_score,
+		"shrouded": bool(side.get("moon_shroud_effect_active")),
+		"drawCount": draw_count,
+		"bustCount": bust_count,
+		"next": next_card,
+	}
+
+
+# How much the play pile's flexible cards can give up: each one not at its low value gives up its value less its low
+# value, which is what ScoreCard.change_any_other_values lowers it by.
+func _flexible_slack(side: Node) -> int:
+	var slack: int = 0
+	var play_pile: Array = _prop(side, "play_pile", [])
+	for card in play_pile:
+		if not is_instance_valid(card) or card.get("is_flexible") != true:
+			continue
+		var low: int = int(card.get("flexible_low_value"))
+		var value: int = int(card.get("card_value"))
+		if value != low:
+			slack += value - low
+	return slack
+
+
+# The value a drawn card counts at for the bust check: its low value when it is flexible, else its live value.
+func _hit_value(card: Object) -> int:
+	if card.get("is_flexible") == true:
+		return int(card.get("flexible_low_value"))
+	return int(card.get("card_value"))
+
+
+func _busts(score: int, value: int, slack: int, max_score: int) -> bool:
+	return score + value - slack > max_score
+
+
 # The side's live relic controller list (relic_array), in controller order. Freed entries are skipped here and in
 # Encounter.gd's _player_relics, so an activate_relic index means the same entry in both.
 func _side_relics(side: Node) -> Array[Dictionary]:

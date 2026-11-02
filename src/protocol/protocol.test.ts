@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  actResultSchema,
   cardOptionViewSchema,
   decisionSchema,
   devAddCharmParamsSchema,
@@ -351,6 +352,48 @@ describe("protocol schemas", () => {
   it("rejects a game log entry with an unknown event or no text", () => {
     expect(logEntrySchema.safeParse({ kind: "game", event: "burn", text: "text" }).success).toBe(false);
     expect(logEntrySchema.safeParse({ kind: "game", event: "hp" }).success).toBe(false);
+  });
+
+  it("accepts a game log entry with structured data, and keeps it", () => {
+    const hp = { kind: "game", event: "hp", text: "Foe HP 12 -> 9 (-3)", data: { side: "foe", from: 12, to: 9 } };
+    const parsed = logEntrySchema.safeParse(hp);
+    expect(parsed.success).toBe(true);
+    expect(parsed.success && parsed.data).toEqual(hp);
+    const round = {
+      kind: "game",
+      event: "round",
+      text: "Round tied",
+      data: { winner: null, damage: 0, blackjack: false, youScore: null, foeScore: 21, youBusted: false, foeBusted: false },
+    };
+    expect(logEntrySchema.safeParse(round).success).toBe(true);
+  });
+
+  it("rejects a game log entry whose data is not an object", () => {
+    expect(logEntrySchema.safeParse({ kind: "game", event: "bust", text: "You busted", data: ["you"] }).success).toBe(false);
+    expect(logEntrySchema.safeParse({ kind: "game", event: "bust", text: "You busted", data: "you" }).success).toBe(false);
+  });
+
+  it("accepts an act result with or without the hit odds, with a null next card, and rejects malformed odds", () => {
+    const observation = {
+      seq: 3,
+      settled: true,
+      phase: "encounter",
+      decision: null,
+      run: null,
+      encounter: null,
+      dialogue: null,
+      realtime: null,
+      eventState: null,
+    };
+    const odds = { score: 14, maxScore: 21, shrouded: false, drawCount: 4, bustCount: 1, next: { id: "077", value: 9, flexible: false, busts: true } };
+    expect(actResultSchema.safeParse({ observation, log: [] }).success).toBe(true);
+    expect(actResultSchema.safeParse({ observation, log: [], odds }).success).toBe(true);
+    expect(actResultSchema.safeParse({ observation, log: [], odds: { ...odds, next: null } }).success).toBe(true);
+    const parsed = actResultSchema.safeParse({ observation, log: [], odds });
+    expect(parsed.success && parsed.data.odds).toEqual(odds);
+    expect(actResultSchema.safeParse({ observation, log: [], odds: { ...odds, bustCount: undefined } }).success).toBe(false);
+    expect(actResultSchema.safeParse({ observation, log: [], odds: { ...odds, shrouded: "no" } }).success).toBe(false);
+    expect(actResultSchema.safeParse({ observation, log: [], odds: { ...odds, next: { ...odds.next, busts: 1 } } }).success).toBe(false);
   });
 
   it("accepts a whole charm id for dev_add_charm and rejects a non-integral one", () => {

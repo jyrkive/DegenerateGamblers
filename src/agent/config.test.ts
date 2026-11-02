@@ -151,6 +151,67 @@ describe("loadAgentConfig removed JSON answer format", () => {
   });
 });
 
+describe("loadAgentConfig direction", () => {
+  it("loads the direction block of config/agent.json", async () => {
+    const config = await loadAgentConfig(join(REPO_ROOT, "config", "agent.json"));
+    expect(config.direction.enabled).toBe(true);
+    expect(config.direction.promptFiles).toEqual(["prompts/direction.md", "prompts/game-primer.md"]);
+    expect(config.direction.searchPromptFile).toBe("prompts/memory-search.md");
+    expect(config.direction.thresholds).toEqual([0.375, 0.625, 0.875]);
+    expect(config.direction.maxOutputTokens).toBe(16384);
+    expect(config.direction.maxToolRounds).toBe(8);
+    expect(config.direction.searchChunkChars).toBe(40000);
+    expect(config.direction.digestRounds).toBe(12);
+  });
+
+  it("rejects a config without a direction block", async () => {
+    const original = await committedConfig();
+    const path = join(dir, "agent.json");
+    const withoutField: Record<string, unknown> = { ...original };
+    delete withoutField.direction;
+    await writeFile(path, JSON.stringify(withoutField));
+    await expect(loadAgentConfig(path)).rejects.toThrow(/direction/);
+  });
+
+  it("rejects a direction block with a bad field, an unknown key or a missing one", async () => {
+    const original = await committedConfig();
+    const path = join(dir, "agent.json");
+    const direction = { ...(original.direction as Record<string, unknown>) };
+    const bad: Record<string, unknown>[] = [
+      { ...direction, enabled: "yes" },
+      { ...direction, promptFiles: [] },
+      { ...direction, searchPromptFile: "" },
+      { ...direction, thresholds: [0] },
+      { ...direction, thresholds: [1.5] },
+      { ...direction, thresholds: [0.6, 0.5] },
+      { ...direction, thresholds: [0.5, 0.5] },
+      { ...direction, maxOutputTokens: 0 },
+      { ...direction, maxToolRounds: 1.5 },
+      { ...direction, searchChunkChars: -1 },
+      { ...direction, digestRounds: 0 },
+      { ...direction, model: "other/model" },
+    ];
+    for (const block of bad) {
+      await writeFile(path, JSON.stringify({ ...original, direction: block }));
+      await expect(loadAgentConfig(path)).rejects.toThrow(/direction/);
+    }
+    const withoutKey: Record<string, unknown> = { ...direction };
+    delete withoutKey.digestRounds;
+    await writeFile(path, JSON.stringify({ ...original, direction: withoutKey }));
+    await expect(loadAgentConfig(path)).rejects.toThrow(/digestRounds/);
+  });
+
+  it("accepts thresholds up to 1 and an empty list, and a disabled block", async () => {
+    const original = await committedConfig();
+    const path = join(dir, "agent.json");
+    const direction = { ...(original.direction as Record<string, unknown>) };
+    await writeFile(path, JSON.stringify({ ...original, direction: { ...direction, thresholds: [0.5, 1] } }));
+    expect((await loadAgentConfig(path)).direction.thresholds).toEqual([0.5, 1]);
+    await writeFile(path, JSON.stringify({ ...original, direction: { ...direction, thresholds: [], enabled: false } }));
+    expect((await loadAgentConfig(path)).direction).toMatchObject({ enabled: false, thresholds: [] });
+  });
+});
+
 describe("loadAgentConfig viewer", () => {
   it("loads the viewer block with its defaults from config/agent.json", async () => {
     const config = await loadAgentConfig(join(REPO_ROOT, "config", "agent.json"));

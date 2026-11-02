@@ -24,6 +24,11 @@ describe("parseEventLine", () => {
     expect(parseEventLine(good)).toEqual({ type: "notice", seq: 1, text: "hello", t: 1 });
   });
 
+  it("accepts a direction event, so a stored direction replays", () => {
+    const direction = JSON.stringify({ type: "direction", seq: 2, text: "Stop bluffing.", t: 5 });
+    expect(parseEventLine(direction)).toEqual({ type: "direction", seq: 2, text: "Stop bluffing.", t: 5 });
+  });
+
   it("rejects text that is not JSON, unknown types, missing times and non-objects", () => {
     expect(parseEventLine("{ partly written")).toBeNull();
     expect(parseEventLine(JSON.stringify({ type: "mystery", t: 1 }))).toBeNull();

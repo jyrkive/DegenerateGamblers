@@ -2,6 +2,7 @@ import { clockTime } from "../format.js";
 import {
   phaseLabel,
   type DecisionCard,
+  type DirectionCard,
   type FeedCard,
   type MemoryRow,
   type NoticeCard,
@@ -21,6 +22,8 @@ export function cardElement(card: FeedCard, onSelect: (seq: number) => void): HT
       return decisionElement(card, onSelect);
     case "summary":
       return summaryElement(card);
+    case "direction":
+      return directionElement(card);
     case "notice":
       return noticeElement(card);
     case "setup":
@@ -107,13 +110,23 @@ function resultNodes(result: ResultView): HTMLElement[] {
 }
 
 function summaryElement(card: SummaryCard): HTMLElement {
-  const node = el("details", "card summary");
+  return foldedElement("summary", `Summary ${String(card.index)}`, card);
+}
+
+// A direction is folded like a summary, under its own label and colour.
+function directionElement(card: DirectionCard): HTMLElement {
+  return foldedElement("direction", `Direction ${String(card.index)}`, card);
+}
+
+// A collapsible card: the label and the first line of the text form the heading, and the full text opens under it.
+function foldedElement(kind: "summary" | "direction", label: string, card: SummaryCard | DirectionCard): HTMLElement {
+  const node = el("details", `card ${kind}`);
   node.dataset.key = card.key;
   const firstLine = card.text.split("\n").find((line) => line.trim() !== "") ?? "";
   const plain = markdownPlainText(firstLine);
   const preview = plain.length > 90 ? `${plain.slice(0, 90)}…` : plain;
-  node.append(el("summary", "", `Summary ${String(card.index)}: ${preview}`));
-  node.append(markdownElement(card.text, "summary-text"));
+  node.append(el("summary", "", `${label}: ${preview}`));
+  node.append(markdownElement(card.text, `${kind}-text`));
   return node;
 }
 

@@ -17,9 +17,11 @@ import type { ChoicePick } from "../logs/store.js";
 import { choiceHistorySection } from "../choices/prompt.js";
 import { parseToolAnswer, type ToolAnswerParse, type ViewRequest } from "./answer.js";
 import type { AgentConfig } from "./config.js";
+import { DirectionTrigger, runDirection, type DirectionDeps, type DirectionPrompts, type RequestMeta } from "./direction.js";
 import type { EndedOutcome, RunOutcome, TurnKind } from "./outcome.js";
 import {
   autoLoadedSection,
+  directionSection,
   finalAction,
   finalPromptText,
   finalTurnToolResult,
@@ -41,6 +43,7 @@ import {
 import { pileView, type ModelViewOptions } from "./model-view.js";
 import { chooseDeck, chooseDifficulty, chooseWeightedDeck, type SetupChoice } from "./setup.js";
 import { parseSummaryReply } from "./summary.js";
+import { RoundStatsTracker } from "./stats.js";
 import { chooseActionTool, VIEW_CARDS, viewCardsTool } from "./tool.js";
 
 // Waits after a timed-out act or wait before the run gives up on the bridge.
@@ -109,6 +112,8 @@ export interface TurnRecord {
 // Where the loop writes its artifacts. RunArtifacts satisfies it.
 export interface RunRecorder {
   appendTurn(record: TurnRecord): Promise<void>;
+  // One entry of the run's records, kind taken from its kind field (e.g. a round's statistics, §5.16).
+  appendRecord(entry: unknown): Promise<void>;
   writeDebug(data: unknown): Promise<void>;
 }
 
@@ -178,6 +183,9 @@ export interface AgentLoopDeps {
   deckCounts?: () => ReadonlyMap<string, number>;
   // A random number in [0, 1), for startingDeck mode weighted. Defaults to Math.random.
   random?: () => number;
+  // The texts of the direction agent's prompt files (architecture.md section 5.16): the director's system prompt and the
+  // memory search's. Required when config.direction.enabled is set; null otherwise.
+  directionPrompts: DirectionPrompts | null;
 }
 
 export function runAgentRun(deps: AgentLoopDeps): Promise<RunSummary> {
@@ -209,7 +217,7 @@ interface Stop {
 type Step<T> = { ok: true; value: T } | { ok: false; stop: Stop };
 
 type ActAttempt =
-  | { kind: "ok"; observation: Observation; log: string[]; entries: ActLogEntry[] }
+  | { kind: "ok"; result: ActResult; observation: Observation; log: string[]; entries: ActLogEntry[] }
   | { kind: "refused"; refusal: RefusalCode; text: string }
   | { kind: "timeout"; error: unknown }
   | { kind: "failed"; error: unknown };
@@ -263,6 +271,15 @@ const NOT_ATTEMPTED: ActRecord = { result: "not_attempted" };
 // before it is gone.
 const AFTER_SUMMARY_VIEW: ModelViewOptions = { decks: true, piles: true, sleeve: true };
 
+// The direction agent's state for one run (architecture.md section 5.16). The trigger marks the prompt-token thresholds
+// crossed in the current history segment, the tracker builds the round statistics from the observations and acts, and
+// deps is what the director's conversation runs with.
+interface DirectionState {
+  trigger: DirectionTrigger;
+  stats: RoundStatsTracker;
+  deps: DirectionDeps;
+}
+
 // State of one run and the play loop. The history is one growing chat: the system message, then each move's user
 // message and the model's reply. It is replaced only by a summary.
 class AgentRun {
@@ -276,6 +293,16 @@ class AgentRun {
   private pendingResult: string | null = null;
   // Set once a reply reports prompt tokens at or above summarizeAtTokens. The summary runs before the next move.
   private summarizeDue = false;
+  // The direction agent, or null when it is off. Nothing about the run is recorded for it then.
+  private readonly direction: DirectionState | null;
+  // Set once a direction threshold is crossed. The direction is asked at the next move, unless a summary runs first.
+  private directionDue = false;
+  // The directions given so far, oldest first. A summary reset repeats the latest one, since the history drops it.
+  private readonly directions: string[] = [];
+  // The seq of the last round before the last direction given (0 for none): the statistics report counts from it.
+  private directionSince = 0;
+  // The text of the latest summary, which the director is shown. Null before the first summary.
+  private latestSummary: string | null = null;
   // The encounter whose decks the run has shown (see encounterKey), and whether the run's decks have been shown: on the
   // first move whose observation has a run, not on the title screen before it.
   private encounterShown: string | null = null;
@@ -317,6 +344,33 @@ class AgentRun {
     this.indexAtStart = deps.memory === null ? null : memoryIndexSection(deps.memory.store.list());
     this.choiceRuns = deps.choices?.runs ?? 0;
     this.tools = [chooseActionTool(deps.memory !== null), viewCardsTool()];
+    this.direction = this.directionState(deps);
+  }
+
+  // The direction agent's state, or null when it is off. The round statistics start empty: a run's directions are not
+  // resumed from the log.
+  private directionState(deps: AgentLoopDeps): DirectionState | null {
+    const { direction } = deps.config;
+    if (!direction.enabled) {
+      return null;
+    }
+    const prompts = deps.directionPrompts;
+    if (prompts === null) {
+      throw new Error("the direction agent is enabled but its prompt files were not read");
+    }
+    return {
+      trigger: new DirectionTrigger(direction.thresholds, deps.config.summarizeAtTokens),
+      stats: new RoundStatsTracker({ persist: (record) => deps.artifacts.appendRecord(record) }),
+      deps: {
+        config: deps.config,
+        systemPrompt: prompts.system,
+        searchPrompt: prompts.search,
+        store: deps.memory?.store ?? null,
+        complete: (request, meta) => this.completeDirector(request, meta),
+        record: (turn) => deps.artifacts.appendTurn(turn),
+        now: () => Date.now(),
+      },
+    };
   }
 
   async run(): Promise<RunSummary> {
@@ -362,6 +416,7 @@ class AgentRun {
     let observation = first.value;
     for (;;) {
       this.lastObservation = observation;
+      this.direction?.stats.observe(observation);
       if (this.isAborted()) {
         return { outcome: "interrupted", message: "interrupted" };
       }
@@ -440,6 +495,7 @@ class AgentRun {
     switch (actOutcome.kind) {
       case "ok":
         this.countTaken(actionId);
+        await this.recordRound(observation, actionId, actOutcome.result);
         return this.acceptedMove(answered, actOutcome, memoryText);
       case "refused":
         return this.refusedMove(answered, actOutcome, memoryText, observation);
@@ -489,6 +545,20 @@ class AgentRun {
       };
       countPick(history, pick);
       this.picks.push(pick);
+    }
+  }
+
+  // Records the act for the round statistics (architecture.md section 5.16). The act's odds are read here and nowhere else:
+  // they never reach the prompt, the history or the turn records. A failure is noted and the run goes on.
+  private async recordRound(observation: Observation, actionId: string, result: ActResult): Promise<void> {
+    const direction = this.direction;
+    if (direction === null) {
+      return;
+    }
+    try {
+      await direction.stats.recordAct({ observation, actionId, result });
+    } catch (error: unknown) {
+      this.notice(`round statistics could not be recorded: ${describe(error)}`, observation.seq);
     }
   }
 
@@ -607,7 +677,7 @@ class AgentRun {
     let loaded: string[] = [];
     if (carried === null) {
       this.emit({ type: "observation", seq: observation.seq, observation });
-      const opened = await this.openMove(observation);
+      const opened = await this.openMove(observation, kind === "move");
       if (!opened.ok) {
         return opened;
       }
@@ -650,8 +720,12 @@ class AgentRun {
         return called;
       }
       const reply: Reply = { base, result: called.value };
-      if (promptTokensOf(reply.result, messages) >= config.summarizeAtTokens) {
+      const promptTokens = promptTokensOf(reply.result, messages);
+      if (promptTokens >= config.summarizeAtTokens) {
         this.summarizeDue = true;
+      }
+      if (this.direction?.trigger.update(promptTokens) === true) {
+        this.directionDue = true;
       }
 
       // An empty answer is retried with the identical request: nothing is added to the history, so the model sees
@@ -836,10 +910,14 @@ class AgentRun {
     return shown.text;
   }
 
-  // Opens the next move in the history with the pending result, the memories auto-loaded for it, the choice history
-  // and the observation. When a summary is due, the history is replaced first, and the same message opens the new
-  // history.
-  private async openMove(observation: Observation): Promise<Step<{ message: ChatMessage; loaded: string[] }>> {
+  // Opens the next move in the history with the pending result, the setup, the direction when one is due, the memories
+  // auto-loaded for it, the choice history and the observation. When a summary is due, the history is replaced first,
+  // and the same message opens the new history; the summary comes first, so no direction is asked then. directing is
+  // false for the final turn, which is not a move.
+  private async openMove(
+    observation: Observation,
+    directing: boolean,
+  ): Promise<Step<{ message: ChatMessage; loaded: string[] }>> {
     const previous = this.takePendingResult();
     const setup = this.takePendingSetup();
     const choices = this.choiceSection(observation);
@@ -853,11 +931,12 @@ class AgentRun {
     const newEncounter = this.encounterIsNew(observation);
     if (!this.summarizeDue) {
       const direct = this.recall(observation);
+      const direction = directing ? await this.directionFor(observation) : null;
       // The previous result is the last act's tool message, which is already in the history.
       const show: ModelViewOptions = { decks: firstRunMove || newEncounter, piles: false, sleeve: newEncounter };
       const opening: ChatMessage = {
         role: "user",
-        content: moveMessage(observation, null, direct.text, setup, choices, show),
+        content: moveMessage(observation, null, direct.text, setup, choices, show, direction),
       };
       this.history.push(opening);
       return { ok: true, value: { message: opening, loaded: direct.paths } };
@@ -872,17 +951,66 @@ class AgentRun {
     // The reset repeats the last act's result as text: the history's tool message is dropped.
     const pending = moveMessage(observation, previous, recalled.text, setup, choices, AFTER_SUMMARY_VIEW);
     const memory = memoryResultSection(summary.value.memory);
+    // The reset repeats the latest direction too, since the history it was in is dropped.
+    const latest = this.directions.at(-1);
     const reset: ChatMessage = {
       role: "user",
-      content: summaryMessage(summary.value.text, pending, this.changedIndex(), memory),
+      content: summaryMessage(
+        summary.value.text,
+        pending,
+        this.changedIndex(),
+        memory,
+        latest === undefined ? null : directionSection(latest),
+      ),
     };
     this.history = [this.systemMessage, reset];
     this.summarizeDue = false;
+    // A new history segment: every direction threshold may fire again, and the summary is what the director sees.
+    this.latestSummary = summary.value.text;
+    this.direction?.trigger.resetSegment();
+    this.directionDue = false;
     this.notice(
       `summary ${String(this.summaries)} written; the history was replaced before decision #${String(observation.seq)}`,
       observation.seq,
     );
     return { ok: true, value: { message: reset, loaded: recalled.paths } };
+  }
+
+  // The direction due before this move, asked of the director: its section for the move's message, or null when none is
+  // due, the budget is spent, or the director gives none (the reason is noted). A direction given is recorded and shown
+  // to the viewer, and the statistics count from the rounds it has seen.
+  private async directionFor(observation: Observation): Promise<string | null> {
+    const direction = this.direction;
+    if (direction === null || !this.directionDue) {
+      return null;
+    }
+    this.directionDue = false;
+    if (this.overBudget()) {
+      return null;
+    }
+    const outcome = await runDirection(
+      {
+        seq: observation.seq,
+        phase: observation.phase,
+        observation,
+        report: direction.stats.report(observation, {
+          since: this.directionSince,
+          digestRounds: this.deps.config.direction.digestRounds,
+        }),
+        summary: this.latestSummary,
+        earlier: [...this.directions],
+      },
+      direction.deps,
+    );
+    if (outcome.kind === "none") {
+      this.notice(`no direction for decision #${String(observation.seq)}: ${outcome.reason}`, observation.seq);
+      return null;
+    }
+    this.directions.push(outcome.text);
+    this.directionSince = direction.stats.rounds.at(-1)?.seq ?? 0;
+    this.emit({ type: "direction", seq: this.directions.length, text: outcome.text });
+    this.deps.log(`direction ${String(this.directions.length)} (decision #${String(observation.seq)}): ${outcome.text}`);
+    return directionSection(outcome.text);
   }
 
   // Whether the observation is on an encounter whose decks the run has not shown yet. Records the encounter when it is.
@@ -1083,6 +1211,38 @@ class AgentRun {
     }
   }
 
+  // One director or memory search request: sent through the model with the viewer events of a move's request, and counted
+  // in the run's requests and cost. A failure is thrown to the caller, which records it as a turn.
+  private async completeDirector(request: ChatRequest, meta: RequestMeta): Promise<ChatResult> {
+    this.emit({ type: "request_started", seq: meta.seq, kind: meta.kind, attempt: meta.attempt });
+    const onDelta = (delta: ChatDelta): void => {
+      this.emit({
+        type: "reply_delta",
+        seq: meta.seq,
+        kind: meta.kind,
+        attempt: meta.attempt,
+        httpAttempt: delta.httpAttempt,
+        reasoning: delta.reasoning,
+        content: delta.content,
+      });
+    };
+    const result = await this.deps.model.complete(request, this.deps.signal, onDelta);
+    this.requests += 1;
+    this.addUsage(result);
+    this.emit({
+      type: "reply",
+      seq: meta.seq,
+      kind: meta.kind,
+      attempt: meta.attempt,
+      reasoning: result.reasoning,
+      content: result.content,
+      usage: toReplyUsage(result),
+      latencyMs: result.latencyMs,
+      provider: result.provider,
+    });
+    return result;
+  }
+
   // One model request. A failed request is recorded and stops the run; the caller records successful replies.
   private async callModel(request: ChatRequest, base: RequestBase): Promise<Step<ChatResult>> {
     this.emit({ type: "request_started", seq: base.seq, kind: base.kind, attempt: base.attempt });
@@ -1202,6 +1362,7 @@ class AgentRun {
       const result = await this.deps.bridge.act(actionId);
       return {
         kind: "ok",
+        result,
         observation: result.observation,
         log: result.log.map(renderLogEntry),
         entries: result.log.map((entry) => ({ kind: entry.kind, text: renderLogEntry(entry) })),

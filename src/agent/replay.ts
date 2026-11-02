@@ -11,9 +11,9 @@ import {
 import { legalActionSchema, type LegalAction, type Phase } from "../protocol/index.js";
 import { parseToolAnswer } from "./answer.js";
 import { readPromptFiles, type PromptFileHash } from "./artifacts.js";
-import { agentConfigSchema, type AgentConfig } from "./config.js";
+import { agentConfigSchema, DISABLED_DIRECTION_CONFIG, type AgentConfig } from "./config.js";
 import { estimatePromptTokens, type TurnRecord } from "./loop.js";
-import type { TurnKind } from "./outcome.js";
+import { TURN_KINDS, type TurnKind } from "./outcome.js";
 import {
   alwaysMemoriesSection,
   buildSystemPrompt,
@@ -215,9 +215,10 @@ const REMOVED_CONFIG_KEYS: readonly string[] = ["answerFormat", "structuredOutpu
 
 // The config record the run wrote: the effective AgentConfig and the prompt file hashes. A run without one cannot be
 // replayed; a record written by another version of the harness is refused with the schema's own message. A run that
-// used the JSON answer format is refused by name, and the two obsolete keys of other older runs are dropped first.
+// used the JSON answer format is refused by name, and the two obsolete keys of other older runs are dropped first. A
+// config from before the direction agent has no direction block and replays with the agent disabled.
 export function parseRunConfigRecord(value: unknown): StoredRunConfig {
-  const parsed = runConfigRecordSchema.safeParse(withoutRemovedConfigKeys(value));
+  const parsed = runConfigRecordSchema.safeParse(withDisabledDirection(withoutRemovedConfigKeys(value)));
   if (!parsed.success) {
     const issues = parsed.error.issues.map((issue) => `${issue.path.join(".") || "(root)"}: ${issue.message}`).join("; ");
     throw new Error(`the run's stored config cannot be replayed: ${issues}`);
@@ -248,8 +249,21 @@ function withoutRemovedConfigKeys(value: unknown): unknown {
   return { ...value, config: stored };
 }
 
+// The record with a disabled direction block added to its config when the config has none (a stored config from before
+// the direction agent). A config that has the block is returned as it is.
+function withDisabledDirection(value: unknown): unknown {
+  if (typeof value !== "object" || value === null || !("config" in value)) {
+    return value;
+  }
+  const { config } = value;
+  if (typeof config !== "object" || config === null || "direction" in config) {
+    return value;
+  }
+  return { ...value, config: { ...config, direction: DISABLED_DIRECTION_CONFIG } };
+}
+
 function isTurnKind(value: unknown): value is TurnKind {
-  return value === "move" || value === "summary" || value === "final";
+  return TURN_KINDS.some((kind) => kind === value);
 }
 
 function isTurnRecord(value: unknown): value is TurnRecord {

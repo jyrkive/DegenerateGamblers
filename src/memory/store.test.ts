@@ -511,3 +511,40 @@ describe("load and clear", () => {
     expect(store.count()).toBe(0);
   });
 });
+
+describe("descendants", () => {
+  it("gives every memory under the path at any depth, and not the path itself or a sibling that starts the same way", () => {
+    const store = openStore();
+    store.apply(save("cards"), AUTHOR);
+    store.apply(save("cards/blood_donor"), AUTHOR);
+    store.apply(save("cards/blood_donor/hearts"), AUTHOR);
+    store.apply(save("cards_extra"), AUTHOR);
+    store.apply(save("chips"), AUTHOR);
+    expect(store.descendants("cards").map((memory) => memory.path)).toEqual([
+      "cards/blood_donor",
+      "cards/blood_donor/hearts",
+    ]);
+    expect(store.descendants("cards/blood_donor").map((memory) => memory.path)).toEqual(["cards/blood_donor/hearts"]);
+  });
+
+  it("gives the full memory, with its text, conditions and author", () => {
+    const store = openStore();
+    store.apply(save("cards"), AUTHOR);
+    store.apply(save("cards/one", { text: "Keep it.", conditions: [{ kind: "card_owned", id: "185" }] }), LATER);
+    expect(store.descendants("cards")).toEqual([store.get("cards/one")]);
+    expect(store.descendants("cards")[0]).toMatchObject({
+      text: "Keep it.",
+      conditions: [{ kind: "card_owned", id: "185" }],
+      authorRunId: "run-2",
+    });
+  });
+
+  it("gives every memory for the empty path, and nothing for a path with no children", () => {
+    const store = openStore();
+    store.apply(save("cards/one"), AUTHOR);
+    store.apply(save("rules"), AUTHOR);
+    expect(store.descendants("").map((memory) => memory.path)).toEqual(["cards", "cards/one", "rules"]);
+    expect(store.descendants("rules")).toEqual([]);
+    expect(store.descendants("missing")).toEqual([]);
+  });
+});

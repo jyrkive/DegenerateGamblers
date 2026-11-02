@@ -11,6 +11,14 @@ const NEVER_RANDOM = new Set(["main_menu", "try_again"]);
 
 const STUB_TOOL_CALL_ID = "stub-call-1";
 
+// The first line of prompts/direction.md and of prompts/memory-search.md: the system message of a director request or a
+// memory search request starts with it.
+export const DIRECTOR_MARKER = "# You are the direction reviewer";
+export const MEMORY_SEARCH_MARKER = "You filter notes";
+// The director's final tool (architecture.md section 5.16) and the fixed direction the stub gives.
+const GIVE_DIRECTION = "give_direction";
+export const STUB_DIRECTION = "Stub direction: keep the current plan.";
+
 // The observation block of a move message: the fenced JSON that follows "## Observation".
 const observationFencePattern = /```json\n([\s\S]*?)\n```/;
 
@@ -61,6 +69,15 @@ export class StubModel implements ChatModel {
   }
 
   private answer(req: ChatRequest): StubAnswer {
+    const system = systemText(req);
+    if (system.startsWith(DIRECTOR_MARKER)) {
+      const args = JSON.stringify({ direction: STUB_DIRECTION });
+      const call: ToolCall = { id: STUB_TOOL_CALL_ID, name: GIVE_DIRECTION, arguments: args };
+      return { content: null, toolCalls: [call], finishReason: "tool_calls", thought: "giving a direction" };
+    }
+    if (system.startsWith(MEMORY_SEARCH_MARKER)) {
+      return { content: "[]", toolCalls: [], finishReason: "stop", thought: "filtering notes" };
+    }
     if (asksForMove(req)) {
       const actionId = this.pick(legalIdsFromObservation(req));
       const call: ToolCall = { id: STUB_TOOL_CALL_ID, name: CHOOSE_ACTION, arguments: JSON.stringify({ actionId }) };
@@ -105,6 +122,11 @@ function deliverStubDeltas(onDelta: ((delta: ChatDelta) => void) | undefined, re
       // Ignored, as the client ignores it.
     }
   }
+}
+
+// The text of the first system message of a request, or "" when it has none.
+function systemText(req: ChatRequest): string {
+  return req.messages.find((message) => message.role === "system")?.content ?? "";
 }
 
 // A move request ends with the instruction to call choose_action. The summary prompt never does: its note says "call

@@ -18,9 +18,15 @@ export function observationSection(view: JsonRecord): string {
   return ["## Observation", "```json", JSON.stringify(view), "```", "", ANSWER_INSTRUCTION].join("\n");
 }
 
+// The direction section: the director's direction for the player (architecture.md section 5.16).
+export function directionSection(text: string): string {
+  return ["## Direction", text].join("\n");
+}
+
 // The user message that asks for a move: the result of the previous move (if any), the setup the harness did (if any),
-// the memories auto-loaded for this move (if any), the choice history (when the screen offers a tracked choice), then
-// the observation as the model reads it. The show options say which decks, piles and sleeve the view includes.
+// the direction (if one is due), the memories auto-loaded for this move (if any), the choice history (when the screen
+// offers a tracked choice), then the observation as the model reads it. The show options say which decks, piles and
+// sleeve the view includes.
 export function moveMessage(
   observation: Observation,
   previousResult: string | null,
@@ -28,9 +34,10 @@ export function moveMessage(
   setup: string | null = null,
   choices: string | null = null,
   show: ModelViewOptions = HIDDEN_PILES,
+  direction: string | null = null,
 ): string {
   const section = observationSection(modelObservation(observation, show));
-  const parts = [previousResult, setup, memories, choices, section];
+  const parts = [previousResult, setup, direction, memories, choices, section];
   return parts.filter((part): part is string => part !== null).join("\n\n");
 }
 
@@ -188,15 +195,17 @@ export function summaryRequestText(summaryPrompt: string, memoryPrompt: string |
   return `${base.trimEnd()}\n\n${SUMMARY_TOOL_NOTE}`;
 }
 
-// The single user message that opens the history after a summary: the summary, the memory block of the ops the summary
-// ran (null for none), the memory index when it changed during the run, then the pending move message.
+// The single user message that opens the history after a summary: the summary, the direction section (the latest one
+// given, null for none), the memory block of the ops the summary ran (null for none), the memory index when it changed
+// during the run, then the pending move message.
 export function summaryMessage(
   summary: string,
   pending: string,
   index: string | null = null,
   memory: string | null = null,
+  direction: string | null = null,
 ): string {
-  const parts = [`## Summary of the run so far\n\n${summary}`, memory, index, pending];
+  const parts = [`## Summary of the run so far\n\n${summary}`, direction, memory, index, pending];
   return parts.filter((part): part is string => part !== null).join("\n\n");
 }
 

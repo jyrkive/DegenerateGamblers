@@ -14,5 +14,8 @@ export type RunOutcome =
 // The outcomes a run ends with at the game's end screen. The final turn is asked only for these.
 export type EndedOutcome = Extract<RunOutcome, "won" | "lost">;
 
-// "final" is the last turn of a won or lost run (the final turn, see the loop).
-export type TurnKind = "move" | "summary" | "final";
+// "final" is the last turn of a won or lost run (the final turn, see the loop). "direction" is the director's
+// conversation (architecture.md section 5.16) and "memory_search" a memory search subagent request; neither is a
+// replay target.
+export const TURN_KINDS = ["move", "summary", "final", "direction", "memory_search"] as const;
+export type TurnKind = (typeof TURN_KINDS)[number];

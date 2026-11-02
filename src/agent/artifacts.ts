@@ -75,6 +75,13 @@ export class RunArtifacts implements RunRecorder, RunEventStore {
     });
   }
 
+  // One entry of the run's records; its kind is the entry's kind field (the records table).
+  appendRecord(entry: unknown): Promise<void> {
+    return settle(() => {
+      this.store.appendRecord(this.id, entry);
+    });
+  }
+
   writeSummary(data: unknown): Promise<void> {
     return settle(() => {
       this.store.writeSummary(this.id, data);

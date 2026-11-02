@@ -64,6 +64,13 @@ export interface SummaryCard extends CardBase {
   text: string;
 }
 
+// The director's direction, numbered within the run like a summary.
+export interface DirectionCard extends CardBase {
+  kind: "direction";
+  index: number;
+  text: string;
+}
+
 export interface NoticeCard extends CardBase {
   kind: "notice";
   text: string;
@@ -80,7 +87,7 @@ export interface ProvisionalSummaryCard extends CardBase {
 
 export const PROVISIONAL_KEY = "ps";
 
-export type FeedCard = DecisionCard | SetupCard | SummaryCard | NoticeCard | ProvisionalSummaryCard;
+export type FeedCard = DecisionCard | SetupCard | SummaryCard | DirectionCard | NoticeCard | ProvisionalSummaryCard;
 
 export interface Totals {
   decisions: number;
@@ -169,6 +176,8 @@ export function applyEvent(state: FeedState, event: ViewerEvent): FeedState {
       return acted(state, event);
     case "summary":
       return summarized(state, event);
+    case "direction":
+      return directed(state, event);
     case "notice":
       return noticed(state, event);
     case "memory":
@@ -302,8 +311,15 @@ function observed(
   };
 }
 
+// The requests that are neither a move nor a summary: the director's and the memory search's. Their seq is not a
+// decision's, so they never touch a decision card, and their prompt size is not the player's context size.
+function isAuxiliaryKind(kind: TurnKind): boolean {
+  return kind === "direction" || kind === "memory_search";
+}
+
 function replied(state: FeedState, event: Extract<ViewerEvent, { type: "reply" }>): FeedState {
   const usage = event.usage;
+  const auxiliary = isAuxiliaryKind(event.kind);
   const totals: Totals = {
     ...state.totals,
     thinkingMs: state.totals.thinkingMs + (event.latencyMs ?? 0),
@@ -311,15 +327,18 @@ function replied(state: FeedState, event: Extract<ViewerEvent, { type: "reply" }
     completionTokens: state.totals.completionTokens + (usage?.completionTokens ?? 0),
     reasoningTokens: state.totals.reasoningTokens + (usage?.reasoningTokens ?? 0),
     cachedTokens: state.totals.cachedTokens + (usage?.cachedTokens ?? 0),
-    lastPromptTokens: usage === null ? state.totals.lastPromptTokens : usage.promptTokens,
+    lastPromptTokens: usage === null || auxiliary ? state.totals.lastPromptTokens : usage.promptTokens,
   };
   const next: FeedState = {
     ...state,
     totals,
     pending: null,
-    status: event.kind === "summary" ? state.status : "acting",
+    status: event.kind === "summary" || auxiliary ? state.status : "acting",
     touched: [],
   };
+  if (auxiliary) {
+    return next;
+  }
   if (event.kind === "summary") {
     const provisional = findProvisional(state);
     if (provisional === null) {
@@ -350,6 +369,9 @@ function streamed(state: FeedState, event: Extract<ViewerEvent, { type: "reply_d
   const next: FeedState = { ...state, touched: [] };
   if (event.kind === "summary") {
     return streamedSummary(next, event, streamKey);
+  }
+  if (isAuxiliaryKind(event.kind)) {
+    return next;
   }
   const decision = findDecision(state, event.seq);
   if (decision === null) {
@@ -414,6 +436,17 @@ function summarized(state: FeedState, event: Extract<ViewerEvent, { type: "summa
     touched: [...dropped.touched, card.key],
     totals: { ...state.totals, summaries: state.totals.summaries + 1 },
   };
+}
+
+function directed(state: FeedState, event: Extract<ViewerEvent, { type: "direction" }>): FeedState {
+  const card: DirectionCard = {
+    kind: "direction",
+    key: `dir${String(event.seq)}`,
+    t: event.t,
+    index: event.seq,
+    text: event.text,
+  };
+  return withCard(state, card);
 }
 
 // The run ended. A request that failed mid-stream sends no reply to close its streaming, so every decision card still

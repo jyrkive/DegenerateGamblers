@@ -15,6 +15,8 @@
   --warn: #f0a04b;
   --summary: #7aa7ff;
   --summary-soft: #182540;
+  --direction: #5fc9b8;
+  --direction-soft: #13302c;
   --syn-key: #7aa7ff;
   --syn-string: #5fd38d;
   --syn-number: #f0a04b;
@@ -39,6 +41,8 @@
   --warn: #9a5b00;
   --summary: #2456b8;
   --summary-soft: #e6eeff;
+  --direction: #17766a;
+  --direction-soft: #e0f4f0;
   --syn-key: #2456b8;
   --syn-string: #17794a;
   --syn-number: #9a5b00;
@@ -295,6 +299,10 @@ h2 {
   color: var(--summary);
 }
 
+.direction .md a {
+  color: var(--direction);
+}
+
 .md code.md-inline {
   padding: 0 4px;
   border-radius: 4px;
@@ -438,6 +446,17 @@ h2 {
 .card.summary summary {
   cursor: pointer;
   color: var(--summary);
+  font-weight: 600;
+}
+
+.card.direction {
+  background: var(--direction-soft);
+  border-color: var(--direction);
+}
+
+.card.direction summary {
+  cursor: pointer;
+  color: var(--direction);
   font-weight: 600;
 }
 

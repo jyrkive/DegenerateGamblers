@@ -1,0 +1,898 @@
+// Per-round statistics for the director (docs/architecture.md section 5.16).
+//
+// RoundStatsTracker reads each observation and each act (with its result log and odds) and builds one record per
+// round. Records are persisted through a callback (RunRecorder.appendRecord, kind "round") and rebuilt from the stored
+// lines with parseRoundRecords. statsReport turns the records and the current observation into text for the director;
+// it is a pure function of its inputs.
+//
+// `odds` (ActResult.odds) is hindsight. This module is its only reader: nothing built here goes to the player, the
+// history, the stored turns or the viewer.
+import { z } from "zod";
+import type { ActResult, EncounterState, LogEntry, Observation } from "../protocol/index.js";
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Log data and record shapes. The first group is the bridge's `data` on game log entries (bridge/GameLog.gd): change
+// the field names here together with the bridge. A value that does not match is ignored; a round entry that does not
+// match still closes its round, with no result.
+// ---------------------------------------------------------------------------------------------------------------------
+
+const sideSchema = z.enum(["you", "foe"]);
+type Side = z.infer<typeof sideSchema>;
+
+// hp and shield entries: the side's value before and after the change. The max-HP entries of hp carry `stat`, so they
+// are not changes to the current HP and are skipped.
+const valueChangeDataSchema = z.object({
+  side: sideSchema,
+  from: z.number(),
+  to: z.number(),
+  stat: z.string().optional(),
+});
+
+// round entries: the result of the round. winner is null on a tie. The part amounts are absent when zero.
+const roundResultSchema = z.object({
+  winner: sideSchema.nullable(),
+  damage: z.number(),
+  blackjack: z.boolean(),
+  spades: z.number().default(0),
+  diamonds: z.number().default(0),
+  hearts: z.number().default(0),
+  everything: z.number().default(0),
+  additional: z.number().default(0),
+  multiplier: z.number().default(0),
+  youScore: z.number(),
+  foeScore: z.number(),
+  youBusted: z.boolean(),
+  foeBusted: z.boolean(),
+});
+export type RoundResult = z.infer<typeof roundResultSchema>;
+
+// bust entries: the side that busted.
+const bustDataSchema = z.object({ side: sideSchema });
+
+// The stored round record (one line of the records table). Damage is per side, taken by that side: `you` is damage to
+// you, `foe` is damage to the foe (dealt by you). Chipotle's HP cost is in advantage.hpSpent, not in either side.
+const sideDamageSchema = z.object({ gross: z.number(), recovery: z.number(), net: z.number() });
+const hitSchema = z.object({
+  bustChance: z.number().nullable(),
+  busted: z.boolean(),
+  shrouded: z.boolean(),
+});
+const sleeveAccessSchema = z.enum(["none", "playable", "buyable", "locked"]);
+const standSchema = z.object({
+  score: z.number().nullable(),
+  maxScore: z.number(),
+  bustChance: z.number().nullable(),
+  hitWouldBust: z.boolean().nullable(),
+  shrouded: z.boolean(),
+  sleeve: z.number(),
+  sleeveAccess: sleeveAccessSchema,
+});
+const advantageSchema = z.object({
+  plays: z.number(),
+  foilPlays: z.number(),
+  exploits: z.number(),
+  bargaining: z.number(),
+  chipotle: z.number(),
+  chipsSpent: z.number(),
+  hpSpent: z.number(),
+});
+
+export const roundRecordSchema = z.object({
+  kind: z.literal("round"),
+  seq: z.number().int(),
+  floor: z.string(),
+  foe: z.string(),
+  foeId: z.string(),
+  encounter: z.number().int(),
+  round: z.number().int(),
+  maxHp: z.object({ you: z.number(), foe: z.number() }),
+  hits: z.array(hitSchema),
+  stands: z.array(standSchema),
+  advantage: advantageSchema,
+  result: roundResultSchema.nullable(),
+  damage: z.object({ you: sideDamageSchema, foe: sideDamageSchema }),
+});
+export type RoundRecord = z.infer<typeof roundRecordSchema>;
+type Hit = z.infer<typeof hitSchema>;
+type Stand = z.infer<typeof standSchema>;
+type SleeveAccess = z.infer<typeof sleeveAccessSchema>;
+type Advantage = z.infer<typeof advantageSchema>;
+type SideDamage = z.infer<typeof sideDamageSchema>;
+
+// The bridge's odds on a hit or a stand (hindsight). Absent when the act carried none.
+type Odds = NonNullable<ActResult["odds"]>;
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Action ids (bridge/handlers/Encounter.gd) and the relics that can be bought with Advantage.
+// ---------------------------------------------------------------------------------------------------------------------
+
+const HIT_ACTION = "hit";
+const STAND_ACTION = "stand";
+const PLAY_HAND_PREFIX = "play_hand:";
+const ACTIVATE_PLAY_PREFIX = "activate_play:";
+const ACTIVATE_OPPONENT_PLAY_PREFIX = "activate_opponent_play:";
+const ACTIVATE_RELIC_PREFIX = "activate_relic:";
+const BARGAINING_CHIP_RELIC = "001";
+const CHIPOTLE_PEPPER_RELIC = "002";
+
+const BUCKETS = 10;
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Parsing helpers.
+// ---------------------------------------------------------------------------------------------------------------------
+
+// What a game log entry says, read from its data. Entries that are not hp, shield, bust or round, and entries whose
+// data does not match, are left out.
+type LogFact =
+  | { kind: "change"; side: Side; from: number; to: number }
+  | { kind: "bust"; side: Side }
+  | { kind: "round"; result: RoundResult | null };
+
+function readLog(log: readonly LogEntry[]): LogFact[] {
+  const facts: LogFact[] = [];
+  for (const entry of log) {
+    if (entry.kind !== "game") {
+      continue;
+    }
+    if (entry.event === "hp" || entry.event === "shield") {
+      const change = valueChangeDataSchema.safeParse(entry.data);
+      if (change.success && change.data.stat === undefined) {
+        facts.push({ kind: "change", side: change.data.side, from: change.data.from, to: change.data.to });
+      }
+    } else if (entry.event === "bust") {
+      const bust = bustDataSchema.safeParse(entry.data);
+      if (bust.success) {
+        facts.push({ kind: "bust", side: bust.data.side });
+      }
+    } else if (entry.event === "round") {
+      const result = roundResultSchema.safeParse(entry.data);
+      facts.push({ kind: "round", result: result.success ? result.data : null });
+    }
+  }
+  return facts;
+}
+
+// The index in an action id such as "play_hand:2", or null when the id has another prefix or no index.
+function indexAfter(actionId: string, prefix: string): number | null {
+  if (!actionId.startsWith(prefix)) {
+    return null;
+  }
+  const digits = actionId.slice(prefix.length);
+  return /^\d+$/.test(digits) ? Number(digits) : null;
+}
+
+// The id of the relic an activate_relic action clicks, read from the player's live relic list (the action's index).
+function relicClicked(encounter: EncounterState, actionId: string): string | null {
+  const index = indexAfter(actionId, ACTIVATE_RELIC_PREFIX);
+  if (index === null) {
+    return null;
+  }
+  return encounter.player.relics.at(index)?.id ?? null;
+}
+
+function bustChanceOf(odds: Odds | undefined): number | null {
+  if (odds === undefined || odds.drawCount <= 0) {
+    return null;
+  }
+  return odds.bustCount / odds.drawCount;
+}
+
+// Advantage that could have been spent on the stand decision (architecture.md 5.16): a sleeve play was offered
+// (Advantage at least 1), or a Bargaining Chip or Chipotle Pepper activation was (Advantage could be bought).
+function sleeveAccessOf(encounter: EncounterState, actionIds: readonly string[], sleeve: number): SleeveAccess {
+  if (sleeve === 0) {
+    return "none";
+  }
+  if (actionIds.some((id) => id.startsWith(PLAY_HAND_PREFIX))) {
+    return "playable";
+  }
+  const buyable = actionIds.some((id) => {
+    const relic = relicClicked(encounter, id);
+    return relic === BARGAINING_CHIP_RELIC || relic === CHIPOTLE_PEPPER_RELIC;
+  });
+  return buyable ? "buyable" : "locked";
+}
+
+function standOf(actionIds: readonly string[], encounter: EncounterState, odds: Odds | undefined): Stand {
+  const player = encounter.player;
+  const sleeve = player.hand.length;
+  return {
+    score: odds?.score ?? player.score,
+    maxScore: odds?.maxScore ?? player.maxScore,
+    bustChance: bustChanceOf(odds),
+    hitWouldBust: odds?.next?.busts ?? null,
+    shrouded: odds?.shrouded ?? false,
+    sleeve,
+    sleeveAccess: sleeveAccessOf(encounter, actionIds, sleeve),
+  };
+}
+
+// The Advantage the observation says the chip relic cost: the player's chips before the act less those after it.
+function chipsSpent(before: EncounterState, after: Observation): number {
+  const chipsAfter = after.encounter?.player.chips;
+  return chipsAfter === undefined ? 0 : Math.max(0, before.player.chips - chipsAfter);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The tracker.
+// ---------------------------------------------------------------------------------------------------------------------
+
+// Where a round was fought, as the observation shows it.
+interface Where {
+  floor: string;
+  encounter: number;
+  foe: string;
+  foeId: string;
+  maxHp: { you: number; foe: number };
+}
+
+function whereOf(observation: Observation): Where | null {
+  const { run, encounter } = observation;
+  if (run === null || encounter === null) {
+    return null;
+  }
+  return {
+    floor: run.floor,
+    encounter: run.encounterCount,
+    foe: encounter.opponent.name,
+    foeId: encounter.opponent.roomId,
+    maxHp: { you: encounter.player.maxHp, foe: encounter.opponentSide.maxHp },
+  };
+}
+
+interface Totals {
+  gross: number;
+  recovery: number;
+}
+
+// A round that is still being played, or resolving after its decisions. Its decisions and damage accumulate here until
+// a round entry closes it.
+class RoundAccumulator {
+  where: Where | null = null;
+  readonly hits: Hit[] = [];
+  readonly stands: Stand[] = [];
+  readonly advantage: Advantage = {
+    plays: 0,
+    foilPlays: 0,
+    exploits: 0,
+    bargaining: 0,
+    chipotle: 0,
+    chipsSpent: 0,
+    hpSpent: 0,
+  };
+  readonly you: Totals = { gross: 0, recovery: 0 };
+  readonly foe: Totals = { gross: 0, recovery: 0 };
+
+  // A change to a side's HP or shield. A loss is gross damage, a gain is recovery. During a Chipotle Pepper activation
+  // the player's own losses are the HP the pepper cost, kept apart from the damage either side took.
+  addChange(side: Side, from: number, to: number, chipotle: boolean): void {
+    if (side === "you" && chipotle) {
+      if (to < from) {
+        this.advantage.hpSpent += from - to;
+      }
+      return;
+    }
+    const totals = side === "you" ? this.you : this.foe;
+    if (to < from) {
+      totals.gross += from - to;
+    } else {
+      totals.recovery += to - from;
+    }
+  }
+
+  addHit(hit: Hit): void {
+    this.hits.push(hit);
+  }
+
+  addStand(stand: Stand): void {
+    this.stands.push(stand);
+  }
+
+  addPlay(foil: boolean): void {
+    this.advantage.plays += 1;
+    if (foil) {
+      this.advantage.foilPlays += 1;
+    }
+  }
+
+  addExploit(): void {
+    this.advantage.exploits += 1;
+  }
+
+  addBargaining(chips: number): void {
+    this.advantage.bargaining += 1;
+    this.advantage.chipsSpent += chips;
+  }
+
+  addChipotle(): void {
+    this.advantage.chipotle += 1;
+  }
+}
+
+interface ClosedRound {
+  accumulator: RoundAccumulator;
+  result: RoundResult | null;
+}
+
+export interface ActInput {
+  // The settled decision the action was taken on: the observation before the act.
+  observation: Observation;
+  actionId: string;
+  // What the act returned: the observation after it, the log, and the odds (hindsight; see the top of this file).
+  result: ActResult;
+}
+
+export interface RoundStatsOptions {
+  // Stores one completed round, in order. recordAct waits for it. Optional: without it rounds stay in memory only.
+  persist?: (record: RoundRecord) => Promise<void>;
+  // Rounds already stored for this run (see parseRoundRecords), so the tracker carries on from them.
+  rounds?: readonly RoundRecord[];
+}
+
+// Builds the round records of one run. Usage:
+//   observe(observation) for each observation the loop reads (it keeps the encounter's place);
+//   await recordAct({ observation, actionId, result }) for each act, with the observation it was taken on;
+//   rounds for the completed records, and report(current, options) for the director's text.
+// A round is complete when an act's log holds its round entry. Damage that the log reports after that entry belongs to
+// the round it closed, and the round closes at the end of the act's log.
+export class RoundStatsTracker {
+  private readonly completed: RoundRecord[];
+  private readonly persist: ((record: RoundRecord) => Promise<void>) | null;
+  private open = new RoundAccumulator();
+  private lastWhere: Where | null = null;
+
+  constructor(options: RoundStatsOptions = {}) {
+    this.completed = [...(options.rounds ?? [])];
+    this.persist = options.persist ?? null;
+  }
+
+  // The completed rounds, in order.
+  get rounds(): readonly RoundRecord[] {
+    return this.completed;
+  }
+
+  // Reads an observation. Only the encounter's place is kept: an observation with no encounter keeps the last one.
+  observe(observation: Observation): void {
+    this.lastWhere = whereOf(observation) ?? this.lastWhere;
+  }
+
+  // Records one act. The act's decision goes into the round in progress; its log then adds damage and closes any
+  // rounds it reports. Acts taken outside an encounter are not recorded.
+  async recordAct(input: ActInput): Promise<void> {
+    const { observation: before, actionId, result } = input;
+    this.observe(before);
+    const encounter = before.encounter;
+    if (encounter === null) {
+      return;
+    }
+    const facts = readLog(result.log);
+    const youBusted = facts.some(
+      (fact) =>
+        (fact.kind === "bust" && fact.side === "you") || (fact.kind === "round" && fact.result?.youBusted === true),
+    );
+    this.open.where ??= whereOf(before);
+    recordDecision(this.open, { before, encounter, actionId, result, youBusted });
+
+    const chipotle = isChipotle(encounter, actionId);
+    const closed: ClosedRound[] = [];
+    let target = this.open;
+    for (const fact of facts) {
+      if (fact.kind === "round") {
+        const accumulator = this.open;
+        closed.push({ accumulator, result: fact.result });
+        this.open = new RoundAccumulator();
+        target = accumulator;
+      } else if (fact.kind === "change") {
+        target.addChange(fact.side, fact.from, fact.to, chipotle);
+      }
+    }
+    for (const round of closed) {
+      await this.complete(round);
+    }
+  }
+
+  // The director's text: the whole run, the rounds after round seq `since`, and the last digestRounds rounds.
+  report(current: Observation | null, options: { since: number; digestRounds: number }): string {
+    return statsReport(this.completed, { ...options, current });
+  }
+
+  private async complete(closed: ClosedRound): Promise<void> {
+    const accumulator = closed.accumulator;
+    const where = accumulator.where ?? this.lastWhere;
+    if (where === null) {
+      // Unreachable: every round is opened by a decision in an encounter, which sets where.
+      return;
+    }
+    const record: RoundRecord = {
+      kind: "round",
+      seq: this.completed.length + 1,
+      floor: where.floor,
+      foe: where.foe,
+      foeId: where.foeId,
+      encounter: where.encounter,
+      round: this.completed.filter((past) => past.encounter === where.encounter && past.foeId === where.foeId).length + 1,
+      maxHp: where.maxHp,
+      hits: [...accumulator.hits],
+      stands: [...accumulator.stands],
+      advantage: { ...accumulator.advantage },
+      result: closed.result,
+      damage: { you: sideDamage(accumulator.you), foe: sideDamage(accumulator.foe) },
+    };
+    this.completed.push(record);
+    if (this.persist !== null) {
+      await this.persist(record);
+    }
+  }
+}
+
+function isChipotle(encounter: EncounterState, actionId: string): boolean {
+  return relicClicked(encounter, actionId) === CHIPOTLE_PEPPER_RELIC;
+}
+
+function sideDamage(totals: Totals): SideDamage {
+  return { gross: totals.gross, recovery: totals.recovery, net: totals.gross - totals.recovery };
+}
+
+interface DecisionInput {
+  before: Observation;
+  encounter: EncounterState;
+  actionId: string;
+  result: ActResult;
+  youBusted: boolean;
+}
+
+// Adds the act's decision to the round: a hit, a stand, or an Advantage spend.
+function recordDecision(accumulator: RoundAccumulator, input: DecisionInput): void {
+  const { before, encounter, actionId, result, youBusted } = input;
+  const odds = result.odds;
+  if (actionId === HIT_ACTION) {
+    accumulator.addHit({ bustChance: bustChanceOf(odds), busted: youBusted, shrouded: odds?.shrouded ?? false });
+    return;
+  }
+  if (actionId === STAND_ACTION) {
+    const actionIds = (before.decision?.actions ?? []).map((action) => action.id);
+    accumulator.addStand(standOf(actionIds, encounter, odds));
+    return;
+  }
+  const playIndex = indexAfter(actionId, PLAY_HAND_PREFIX);
+  if (playIndex !== null) {
+    accumulator.addPlay(encounter.player.hand.at(playIndex)?.foil === true);
+    return;
+  }
+  if (actionId.startsWith(ACTIVATE_PLAY_PREFIX) || actionId.startsWith(ACTIVATE_OPPONENT_PLAY_PREFIX)) {
+    accumulator.addExploit();
+    return;
+  }
+  const relic = relicClicked(encounter, actionId);
+  if (relic === BARGAINING_CHIP_RELIC) {
+    accumulator.addBargaining(chipsSpent(encounter, result.observation));
+  } else if (relic === CHIPOTLE_PEPPER_RELIC) {
+    accumulator.addChipotle();
+  }
+}
+
+// Parses stored round records (the lines of the records table, in order). Other kinds and malformed lines are skipped.
+export function parseRoundRecords(lines: readonly string[]): RoundRecord[] {
+  return lines.flatMap((line) => {
+    const parsed = roundRecordSchema.safeParse(jsonOrNull(line));
+    return parsed.success ? [parsed.data] : [];
+  });
+}
+
+function jsonOrNull(text: string): unknown {
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    return null;
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Aggregation.
+// ---------------------------------------------------------------------------------------------------------------------
+
+export interface DamageTotals {
+  gross: number;
+  recovery: number;
+  net: number;
+}
+
+export interface BiggestRound {
+  seq: number;
+  foe: string;
+  gross: number;
+}
+
+export interface WinTotals {
+  count: number;
+  // Gross damage the winner dealt, summed over these wins.
+  dealt: number;
+}
+
+// Hits and stands in one bucket of bust chance (or the shrouded ones). Hindsight: a stand is hit-safe when a hit would
+// not have busted.
+export interface CalibrationCounts {
+  hits: number;
+  expected: number;
+  busts: number;
+  stands: number;
+  hitSafe: number;
+}
+
+export interface AdvantageTotals {
+  plays: number;
+  foilPlays: number;
+  exploits: number;
+  bargaining: number;
+  chipotle: number;
+  chipsSpent: number;
+  hpSpent: number;
+}
+
+export interface FoeTotals {
+  foe: string;
+  rounds: number;
+  // Net damage (gross minus recovery) summed over the foe's rounds.
+  taken: number;
+  dealt: number;
+}
+
+export interface StatsSummary {
+  rounds: number;
+  wins: number;
+  losses: number;
+  ties: number;
+  // Rounds whose round entry did not parse.
+  unknown: number;
+  youBusts: number;
+  foeBusts: number;
+  taken: DamageTotals;
+  dealt: DamageTotals;
+  maxHpYou: number;
+  maxHpFoe: number;
+  biggestTaken: BiggestRound | null;
+  biggestDealt: BiggestRound | null;
+  blackjacks: { you: number; foe: number };
+  blackjackWins: WinTotals;
+  otherWins: WinTotals;
+  // One row per bust-chance bucket of 10 points, open (not shrouded) decisions only.
+  calibration: CalibrationCounts[];
+  shrouded: CalibrationCounts;
+  advantage: AdvantageTotals;
+  sleeve: { none: number; playable: number; buyable: number; locked: number };
+  // Most net damage taken first.
+  foes: FoeTotals[];
+}
+
+interface CalibrationItem {
+  kind: "hit" | "stand";
+  chance: number;
+  shrouded: boolean;
+  busted: boolean;
+  hitSafe: boolean;
+}
+
+function sum(values: readonly number[]): number {
+  return values.reduce((total, value) => total + value, 0);
+}
+
+function count<T>(items: readonly T[], test: (item: T) => boolean): number {
+  return items.filter(test).length;
+}
+
+function damageTotals(damages: readonly SideDamage[]): DamageTotals {
+  const gross = sum(damages.map((damage) => damage.gross));
+  const recovery = sum(damages.map((damage) => damage.recovery));
+  return { gross, recovery, net: gross - recovery };
+}
+
+function biggest(rounds: readonly RoundRecord[], pick: (round: RoundRecord) => SideDamage): BiggestRound | null {
+  let best: BiggestRound | null = null;
+  for (const round of rounds) {
+    const gross = pick(round).gross;
+    if (gross > 0 && (best === null || gross > best.gross)) {
+      best = { seq: round.seq, foe: round.foe, gross };
+    }
+  }
+  return best;
+}
+
+function bucketOf(chance: number): number {
+  return Math.min(BUCKETS - 1, Math.floor(chance * BUCKETS));
+}
+
+// One calibration row per bust-chance bucket, from 0 up to the last bucket.
+function calibrationBuckets(items: readonly CalibrationItem[]): CalibrationCounts[] {
+  const buckets: CalibrationCounts[] = [];
+  for (let bucket = 0; bucket < BUCKETS; bucket += 1) {
+    buckets.push(calibrationOf(items.filter((item) => bucketOf(item.chance) === bucket)));
+  }
+  return buckets;
+}
+
+function calibrationOf(items: readonly CalibrationItem[]): CalibrationCounts {
+  const hits = items.filter((item) => item.kind === "hit");
+  const stands = items.filter((item) => item.kind === "stand");
+  return {
+    hits: hits.length,
+    expected: sum(hits.map((item) => item.chance)),
+    busts: count(hits, (item) => item.busted),
+    stands: stands.length,
+    hitSafe: count(stands, (item) => item.hitSafe),
+  };
+}
+
+function advantageTotals(rounds: readonly RoundRecord[]): AdvantageTotals {
+  const total = (pick: (advantage: Advantage) => number): number =>
+    sum(rounds.map((round) => pick(round.advantage)));
+  return {
+    plays: total((advantage) => advantage.plays),
+    foilPlays: total((advantage) => advantage.foilPlays),
+    exploits: total((advantage) => advantage.exploits),
+    bargaining: total((advantage) => advantage.bargaining),
+    chipotle: total((advantage) => advantage.chipotle),
+    chipsSpent: total((advantage) => advantage.chipsSpent),
+    hpSpent: total((advantage) => advantage.hpSpent),
+  };
+}
+
+function foeTotals(rounds: readonly RoundRecord[]): FoeTotals[] {
+  const byFoe = new Map<string, FoeTotals>();
+  for (const round of rounds) {
+    const entry = byFoe.get(round.foe) ?? { foe: round.foe, rounds: 0, taken: 0, dealt: 0 };
+    byFoe.set(round.foe, {
+      foe: round.foe,
+      rounds: entry.rounds + 1,
+      taken: entry.taken + round.damage.you.net,
+      dealt: entry.dealt + round.damage.foe.net,
+    });
+  }
+  return [...byFoe.values()].sort((a, b) => b.taken - a.taken);
+}
+
+// Totals over the rounds: results, busts, damage, blackjacks, calibration, Advantage and sleeve stands, and damage by
+// foe. Pure; statsReport formats it.
+export function summarizeRounds(rounds: readonly RoundRecord[]): StatsSummary {
+  const outcome = (round: RoundRecord): Side | null | undefined => round.result?.winner;
+  const items: CalibrationItem[] = [];
+  for (const round of rounds) {
+    for (const hit of round.hits) {
+      if (hit.bustChance !== null) {
+        items.push({ kind: "hit", chance: hit.bustChance, shrouded: hit.shrouded, busted: hit.busted, hitSafe: false });
+      }
+    }
+    for (const stand of round.stands) {
+      if (stand.bustChance !== null) {
+        items.push({
+          kind: "stand",
+          chance: stand.bustChance,
+          shrouded: stand.shrouded,
+          busted: false,
+          hitSafe: stand.hitWouldBust === false,
+        });
+      }
+    }
+  }
+  const open = items.filter((item) => !item.shrouded);
+  const blackjackWins = rounds.filter((round) => round.result?.blackjack === true && outcome(round) !== null);
+  const winnerDealt = (round: RoundRecord): number => (outcome(round) === "you" ? round.damage.foe.gross : round.damage.you.gross);
+  const otherWins = rounds.filter((round) => outcome(round) !== null && round.result?.blackjack !== true);
+  const sleeveStands = rounds.flatMap((round) => round.stands.map((stand) => stand.sleeveAccess));
+  return {
+    rounds: rounds.length,
+    wins: count(rounds, (round) => outcome(round) === "you"),
+    losses: count(rounds, (round) => outcome(round) === "foe"),
+    ties: count(rounds, (round) => round.result !== null && round.result.winner === null),
+    unknown: count(rounds, (round) => round.result === null),
+    youBusts: count(rounds, (round) => round.result?.youBusted === true),
+    foeBusts: count(rounds, (round) => round.result?.foeBusted === true),
+    taken: damageTotals(rounds.map((round) => round.damage.you)),
+    dealt: damageTotals(rounds.map((round) => round.damage.foe)),
+    maxHpYou: sum(rounds.map((round) => round.maxHp.you)),
+    maxHpFoe: sum(rounds.map((round) => round.maxHp.foe)),
+    biggestTaken: biggest(rounds, (round) => round.damage.you),
+    biggestDealt: biggest(rounds, (round) => round.damage.foe),
+    blackjacks: {
+      you: count(blackjackWins, (round) => outcome(round) === "you"),
+      foe: count(blackjackWins, (round) => outcome(round) === "foe"),
+    },
+    blackjackWins: { count: blackjackWins.length, dealt: sum(blackjackWins.map(winnerDealt)) },
+    otherWins: { count: otherWins.length, dealt: sum(otherWins.map(winnerDealt)) },
+    calibration: calibrationBuckets(open),
+    shrouded: calibrationOf(items.filter((item) => item.shrouded)),
+    advantage: advantageTotals(rounds),
+    sleeve: {
+      none: count(sleeveStands, (access) => access === "none"),
+      playable: count(sleeveStands, (access) => access === "playable"),
+      buyable: count(sleeveStands, (access) => access === "buyable"),
+      locked: count(sleeveStands, (access) => access === "locked"),
+    },
+    foes: foeTotals(rounds),
+  };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The report.
+// ---------------------------------------------------------------------------------------------------------------------
+
+export interface ReportOptions {
+  // The seq of the last round before the last direction (0 when there was none). The stretch since is the rounds with
+  // a larger seq.
+  since: number;
+  // How many of the latest rounds the digest lists.
+  digestRounds: number;
+  // The current observation, for the deck snapshot. Null when no run is in progress.
+  current: Observation | null;
+}
+
+// The text for the director: the whole run, the stretch since the last direction, a digest of the latest rounds, and a
+// snapshot of the deck. A pure function of the records and the observation.
+export function statsReport(rounds: readonly RoundRecord[], options: ReportOptions): string {
+  const sinceRounds = rounds.filter((round) => round.seq > options.since);
+  const lines: string[] = [
+    "## Round statistics",
+    "you = your side, foe = the foe. taken = damage to you, dealt = damage to the foe. Damage is HP plus shield; a heal or a shield gain counts as negative damage (net).",
+    "",
+    ...summaryLines("Whole run", rounds),
+    "",
+    ...summaryLines("Since the last direction", sinceRounds),
+    "",
+    ...digestLines(rounds, options.digestRounds),
+    "",
+    ...deckLines(options.current),
+  ];
+  return lines.join("\n");
+}
+
+function fixed(value: number): string {
+  return value.toFixed(1);
+}
+
+function percent(part: number, whole: number): string {
+  return whole === 0 ? "n/a" : `${String(Math.round((part / whole) * 100))}%`;
+}
+
+function perRound(total: number, rounds: number): string {
+  return rounds === 0 ? "n/a" : fixed(total / rounds);
+}
+
+// Gross, recovery and net per round, each with its share of the side's max HP summed over the rounds.
+function damageText(damage: DamageTotals, rounds: number, maxHp: number): string {
+  const part = (label: string, value: number): string => `${label} ${perRound(value, rounds)} (${percent(value, maxHp)})`;
+  return `${part("gross", damage.gross)}, ${part("recovery", damage.recovery)}, ${part("net", damage.net)} per round, share of max HP in brackets`;
+}
+
+function biggestText(round: BiggestRound | null): string {
+  return round === null ? "none" : `${String(round.gross)} (vs ${round.foe}, #${String(round.seq)})`;
+}
+
+function summaryLines(title: string, rounds: readonly RoundRecord[]): string[] {
+  if (rounds.length === 0) {
+    return [`### ${title}`, "No rounds."];
+  }
+  const s = summarizeRounds(rounds);
+  const unknown = s.unknown > 0 ? `, unknown ${String(s.unknown)}` : "";
+  return [
+    `### ${title} (${String(s.rounds)} rounds)`,
+    `Results: won ${String(s.wins)}, lost ${String(s.losses)}, tied ${String(s.ties)}${unknown}. Busts: you ${String(s.youBusts)} (${percent(s.youBusts, s.rounds)}), foe ${String(s.foeBusts)} (${percent(s.foeBusts, s.rounds)}).`,
+    `Taken: ${damageText(s.taken, s.rounds, s.maxHpYou)}.`,
+    `Dealt: ${damageText(s.dealt, s.rounds, s.maxHpFoe)}.`,
+    `Biggest round, gross: taken ${biggestText(s.biggestTaken)}; dealt ${biggestText(s.biggestDealt)}.`,
+    `Blackjacks: yours ${String(s.blackjacks.you)} (${percent(s.blackjacks.you, s.rounds)}), foe's ${String(s.blackjacks.foe)} (${percent(s.blackjacks.foe, s.rounds)}). Gross damage by the winner: ${perRound(s.blackjackWins.dealt, s.blackjackWins.count)} on ${String(s.blackjackWins.count)} blackjack wins, ${perRound(s.otherWins.dealt, s.otherWins.count)} on ${String(s.otherWins.count)} other wins.`,
+    ...calibrationLines(s),
+    `Advantage per round: sleeve plays ${perRound(s.advantage.plays, s.rounds)} (${String(s.advantage.foilPlays)} foil, free), exploits ${perRound(s.advantage.exploits, s.rounds)}, Bargaining Chip ${String(s.advantage.bargaining)} (${String(s.advantage.chipsSpent)} chips), Chipotle Pepper ${String(s.advantage.chipotle)} (${String(s.advantage.hpSpent)} HP to yourself).`,
+    `Stands holding sleeve cards: playable ${String(s.sleeve.playable)}, buyable ${String(s.sleeve.buyable)}, locked out ${String(s.sleeve.locked)}; stands with an empty sleeve ${String(s.sleeve.none)}.`,
+    "Damage by foe, net per round (taken / dealt):",
+    ...s.foes.map((foe) => `- ${foe.foe} (${String(foe.rounds)} rounds): ${perRound(foe.taken, foe.rounds)} / ${perRound(foe.dealt, foe.rounds)}`),
+  ];
+}
+
+function calibrationLines(s: StatsSummary): string[] {
+  const lines: string[] = [];
+  const rows = s.calibration.flatMap((row, bucket) => (row.hits + row.stands === 0 ? [] : [{ row, bucket }]));
+  if (rows.length === 0) {
+    lines.push("Hit calibration: no hits or stands with odds.");
+  } else {
+    lines.push("Hit calibration (bust chance, hits, expected busts, busts, stands, stands where a hit was safe):");
+    lines.push("| bust chance | hits | expected | busts | stands | hit safe |");
+    lines.push("|---|---|---|---|---|---|");
+    for (const { row, bucket } of rows) {
+      const label = `${String(bucket * 10)}-${String(bucket * 10 + 9)}%`;
+      lines.push(
+        `| ${label} | ${String(row.hits)} | ${fixed(row.expected)} | ${String(row.busts)} | ${String(row.stands)} | ${String(row.hitSafe)} |`,
+      );
+    }
+  }
+  const shrouded = s.shrouded;
+  if (shrouded.hits + shrouded.stands > 0) {
+    lines.push(
+      `Moon-shrouded (score hidden): hits ${String(shrouded.hits)}, expected ${fixed(shrouded.expected)} busts, busts ${String(shrouded.busts)}; stands ${String(shrouded.stands)}, hit safe ${String(shrouded.hitSafe)}.`,
+    );
+  }
+  return lines;
+}
+
+function digestLines(rounds: readonly RoundRecord[], digestRounds: number): string[] {
+  const latest = digestRounds > 0 ? rounds.slice(-digestRounds) : [];
+  if (latest.length === 0) {
+    return ["### Latest rounds", "None."];
+  }
+  return [`### Latest ${String(latest.length)} rounds`, ...latest.map(digestLine)];
+}
+
+function digestLine(round: RoundRecord): string {
+  const result = round.result;
+  let outcome = "result unknown";
+  if (result !== null) {
+    const verdict = result.winner === "you" ? "won" : result.winner === "foe" ? "lost" : "tied";
+    const notes: string[] = [];
+    if (result.blackjack) {
+      notes.push("blackjack");
+    }
+    if (result.youBusted) {
+      notes.push("you busted");
+    }
+    if (result.foeBusted) {
+      notes.push("foe busted");
+    }
+    outcome = notes.length === 0 ? verdict : `${verdict} (${notes.join(", ")})`;
+  }
+  const hits =
+    round.hits.length === 0
+      ? "no hits"
+      : `${String(round.hits.length)} hit${round.hits.length === 1 ? "" : "s"} (chance ${round.hits.map((hit) => (hit.bustChance === null ? "?" : `${String(Math.round(hit.bustChance * 100))}%`)).join(", ")}; ${String(count(round.hits, (hit) => hit.busted))} busted)`;
+  const stands =
+    round.stands.length === 0
+      ? "no stand"
+      : round.stands
+          .map((stand) => `stood ${stand.score === null ? "?" : String(stand.score)}/${String(stand.maxScore)} with sleeve ${String(stand.sleeve)} (${stand.sleeveAccess})`)
+          .join("; ");
+  const advantage = round.advantage;
+  const spent: string[] = [];
+  if (advantage.plays > 0) {
+    spent.push(`${String(advantage.plays)} sleeve play${advantage.plays === 1 ? "" : "s"}`);
+  }
+  if (advantage.exploits > 0) {
+    spent.push(`${String(advantage.exploits)} exploit${advantage.exploits === 1 ? "" : "s"}`);
+  }
+  if (advantage.bargaining > 0) {
+    spent.push(`Bargaining Chip ${String(advantage.bargaining)} (${String(advantage.chipsSpent)} chips)`);
+  }
+  if (advantage.chipotle > 0) {
+    spent.push(`Chipotle Pepper ${String(advantage.chipotle)} (${String(advantage.hpSpent)} HP)`);
+  }
+  const advantageText = spent.length === 0 ? "no advantage used" : spent.join(", ");
+  return `- #${String(round.seq)} vs ${round.foe}, round ${String(round.round)}: ${outcome}. Taken ${String(round.damage.you.net)}, dealt ${String(round.damage.foe.net)} (net). ${hits}; ${stands}; ${advantageText}.`;
+}
+
+function deckLines(current: Observation | null): string[] {
+  const run = current?.run ?? null;
+  if (run === null) {
+    return ["### Deck", "No run in progress."];
+  }
+  const suits = tally(run.deck.flatMap((card) => (card.suit === null ? [] : [card.suit])));
+  const values = new Map<number, number>();
+  for (const card of run.deck) {
+    if (card.value !== null) {
+      values.set(card.value, (values.get(card.value) ?? 0) + 1);
+    }
+  }
+  const valueList = [...values.entries()].sort(([a], [b]) => a - b);
+  const valueSum = sum(valueList.map(([value, n]) => value * n));
+  const valueCount = sum(valueList.map(([, n]) => n));
+  const names = (list: readonly { name: string }[]): string => (list.length === 0 ? "none" : list.map((item) => item.name).join(", "));
+  return [
+    "### Deck",
+    `HP ${String(run.hp)}/${String(run.maxHp)}, chips ${String(run.chips)}. Relics: ${names(run.relics)}. Charms: ${names(run.luckyCharms)}.`,
+    `Cards: ${String(run.deck.length)}. Suits: ${suits.length === 0 ? "none" : suits.map(([suit, n]) => `${suit} ${String(n)}`).join(", ")}. Values: ${valueList.length === 0 ? "none" : valueList.map(([value, n]) => `${String(value)}x${String(n)}`).join(" ")}. Average value: ${valueCount === 0 ? "n/a" : fixed(valueSum / valueCount)}.`,
+  ];
+}
+
+// Counts of each key, sorted by key.
+function tally(keys: readonly string[]): [string, number][] {
+  const counts = new Map<string, number>();
+  for (const key of keys) {
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  return [...counts.entries()].sort(([a], [b]) => a.localeCompare(b));
+}

@@ -62,6 +62,7 @@ const ROOM_CARDS_STILL_FRAMES := 20
 const ROOM_CARDS_WAIT_MS := 8000
 const DEFAULT_TIMEOUT_MS := 60000
 const LOG_CAP := 200
+const HIT_ACTION := "hit"
 const STAND_ACTION := "stand"
 const PHASE_BUSY := "busy"
 const PHASE_UNKNOWN := "unknown"
@@ -363,6 +364,8 @@ func _act(id: int, params: Dictionary) -> Dictionary:
 	var handler: Variant = before["handler"]
 	var log_mark := _log.size()
 	var is_stand := str(action_id) == STAND_ACTION
+	# The odds are read before the action changes anything, so they are the odds the agent chose on.
+	var odds: Variant = _action_odds(before, str(action_id))
 	if is_stand:
 		_append_log(_game_log.begin_player_stand(before["ctx"]["game_controller"]))
 	var performed: bool = handler != null and handler.perform(before["ctx"], str(action_id))
@@ -381,7 +384,15 @@ func _act(id: int, params: Dictionary) -> Dictionary:
 		var after := _compute_frame()
 		var error_text: String = after["handler"].error_text(after["ctx"]) if after["handler"] != null else ""
 		return _error(id, "action_rejected", "action had no effect: " + str(action_id), {"errorText": error_text})
-	return await _settle_after_action(id, start_seq, timeout_ms)
+	return await _settle_after_action(id, start_seq, timeout_ms, odds)
+
+
+# The odds of a hit or a stand, read from the player's side before the action is performed. Only those two actions
+# have odds; any other action gets null.
+func _action_odds(frame: Dictionary, action_id: String) -> Variant:
+	if action_id != HIT_ACTION and action_id != STAND_ACTION:
+		return null
+	return _observer.hit_odds(frame["ctx"]["game_controller"])
 
 
 # Waits up to GRACE_FRAMES for the observation signature to differ from start_signature.
@@ -394,15 +405,19 @@ func _await_change(start_signature: String) -> bool:
 
 
 # Waits for a new settled decision after start_seq, as `act` does.
-func _settle_after_action(id: int, start_seq: int, timeout_ms: int) -> Dictionary:
+# The odds are added to the result only when given (a hit or a stand).
+func _settle_after_action(id: int, start_seq: int, timeout_ms: int, odds: Variant = null) -> Dictionary:
 	var deadline := Time.get_ticks_msec() + timeout_ms
 	while Time.get_ticks_msec() < deadline:
 		var current := _compute_frame()
 		if _seq > start_seq and _is_settled(current):
-			return _ok(id, {
+			var result: Dictionary = {
 				"observation": _observation(current),
 				"log": _take_log(),
-			})
+			}
+			if odds != null:
+				result["odds"] = odds
+			return _ok(id, result)
 		await get_tree().process_frame
 	return _timeout_error(id, timeout_ms)
 

@@ -2,7 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 import type { ChatMessage, ChatModel, ChatRequest, ChatResult } from "../chat/types.js";
 import { MemoryStore } from "../memory/store.js";
 import type { Memory, MemoryCondition } from "../memory/types.js";
-import { toolReply, makeObservation, testConfig } from "./test-support.js";
+import { DISABLED_DIRECTION_CONFIG } from "./config.js";
+import { ENABLED_DIRECTION_CONFIG, toolReply, makeObservation, testConfig } from "./test-support.js";
 import type { TurnRecord } from "./loop.js";
 import { chooseActionTool, viewCardsTool } from "./tool.js";
 import {
@@ -15,6 +16,7 @@ import {
   offeredActionIds,
   parseObservationMessage,
   parseRunConfigRecord,
+  parseTurnRecords,
   replayDecision,
   replayMemoryNote,
   selectReplayTarget,
@@ -641,5 +643,51 @@ describe("parseRunConfigRecord", () => {
 
   it("refuses a record with no config", () => {
     expect(() => parseRunConfigRecord({ promptFiles: hashes })).toThrow(/the run's stored config cannot be replayed/);
+  });
+
+  it("replays a config from before the direction agent with the agent disabled", () => {
+    const older: Record<string, unknown> = { ...testConfig({ direction: ENABLED_DIRECTION_CONFIG }) };
+    delete older.direction;
+    const parsed = parseRunConfigRecord({ config: older, promptFiles: hashes });
+    expect(parsed.config.direction).toEqual(DISABLED_DIRECTION_CONFIG);
+    expect(parsed.config.direction.enabled).toBe(false);
+    expect(parsed.config).toEqual(testConfig());
+  });
+
+  it("keeps the direction block of a config that has one", () => {
+    const parsed = parseRunConfigRecord({ config: testConfig({ direction: ENABLED_DIRECTION_CONFIG }), promptFiles: hashes });
+    expect(parsed.config.direction).toEqual(ENABLED_DIRECTION_CONFIG);
+  });
+
+  it("refuses a direction block that is invalid with the schema's message", () => {
+    const broken = { ...testConfig(), direction: { ...DISABLED_DIRECTION_CONFIG, thresholds: [2] } };
+    expect(() => parseRunConfigRecord({ config: broken, promptFiles: hashes })).toThrow(/config\.direction\.thresholds/);
+  });
+});
+
+describe("replay: direction and memory search turns", () => {
+  it("parses them as turns of their own kinds", () => {
+    const lines = [
+      JSON.stringify(record({ kind: "direction", seq: 2, content: "a direction" })),
+      JSON.stringify(record({ kind: "memory_search", seq: 2, content: "[]" })),
+    ];
+    expect(parseTurnRecords(lines).map((turn) => turn.kind)).toEqual(["direction", "memory_search"]);
+  });
+
+  it("are not replay targets, and do not move the summary or the first move after it", () => {
+    const records = [
+      moveRecord(1, ["a"]),
+      summaryRecord(1),
+      resetRecord(1, ["a"]),
+      record({ kind: "direction", seq: 2, appended: [userMessage("DIRECTOR STATE")], content: "a direction" }),
+      record({ kind: "memory_search", seq: 2, appended: [userMessage("SEARCH")], content: "[]" }),
+      moveRecord(2, ["a"], { historyLength: 5 }),
+    ];
+    const window = selectReplayTarget(records, 2);
+    expect(window.target.kind).toBe("move");
+    expect(window.targetIndex).toBe(5);
+    expect(window.summaryIndex).toBe(1);
+    expect(window.firstPostSummaryMoveIndex).toBe(2);
+    expect(() => selectReplayTarget([record({ kind: "direction", seq: 3 })], 3)).toThrow(/no move record with seq 3/);
   });
 });

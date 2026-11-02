@@ -25,6 +25,51 @@ export const memoryConfigSchema = z
 
 export type MemoryConfig = z.infer<typeof memoryConfigSchema>;
 
+// The direction agent (architecture.md section 5.16). It uses the backend and model of the player. thresholds are
+// fractions of summarizeAtTokens at which a direction is due, each in (0,1], strictly ascending. searchPromptFile is the
+// system prompt of the memory search subagent. maxToolRounds bounds the director's tool rounds before it must give its
+// direction, searchChunkChars is the size of one search request's memory chunk, and digestRounds the number of recent
+// rounds the statistics report lists.
+export const directionConfigSchema = z
+  .object({
+    enabled: z.boolean(),
+    promptFiles: z.array(z.string().min(1)).min(1),
+    searchPromptFile: z.string().min(1),
+    thresholds: z.array(z.number().gt(0).max(1)),
+    maxOutputTokens: z.number().int().positive(),
+    maxToolRounds: z.number().int().positive(),
+    searchChunkChars: z.number().int().positive(),
+    digestRounds: z.number().int().positive(),
+  })
+  .strict()
+  .superRefine((value, context) => {
+    value.thresholds.forEach((threshold, index) => {
+      const previous = value.thresholds[index - 1];
+      if (previous !== undefined && threshold <= previous) {
+        context.addIssue({
+          code: "custom",
+          path: ["thresholds", index],
+          message: "must be strictly ascending",
+        });
+      }
+    });
+  });
+
+export type DirectionConfig = z.infer<typeof directionConfigSchema>;
+
+// The direction block replay fills in for a stored config that predates the direction agent: disabled, with the values
+// config/agent.json ships, so the record still validates.
+export const DISABLED_DIRECTION_CONFIG: DirectionConfig = {
+  enabled: false,
+  promptFiles: ["prompts/direction.md", "prompts/game-primer.md"],
+  searchPromptFile: "prompts/memory-search.md",
+  thresholds: [0.375, 0.625, 0.875],
+  maxOutputTokens: 16384,
+  maxToolRounds: 8,
+  searchChunkChars: 40000,
+  digestRounds: 12,
+};
+
 // The starting deck (architecture.md section 4). Mode "model" leaves the deck_selection screen to the model. Mode
 // "harness" makes the loop choose: the first offered id of priority, else random_deck, else the first deck; then the
 // configured difficulty, which must be offered (null: the lowest one offered). With no chips, confirm_deck is taken
@@ -87,6 +132,7 @@ export const agentConfigSchema = z
     windowed: z.boolean(),
     viewer: viewerConfigSchema,
     memory: memoryConfigSchema,
+    direction: directionConfigSchema,
   })
   .strict()
   .superRefine((value, context) => {

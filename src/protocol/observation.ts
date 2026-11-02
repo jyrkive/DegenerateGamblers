@@ -219,7 +219,8 @@ export const logEntrySchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("dialogue"), text: z.string() }),
   z.object({ kind: z.literal("phase"), from: phaseSchema, to: phaseSchema }),
   z.object({ kind: z.literal("note"), text: z.string() }),
-  z.object({ kind: z.literal("game"), event: gameLogEventSchema, text: z.string() }),
+  // The structured numbers of some events (hp, shield, round, bust); `text` is always the one the agent reads.
+  z.object({ kind: z.literal("game"), event: gameLogEventSchema, text: z.string(), data: z.record(z.string(), jsonValueSchema).optional() }),
 ]);
 export type LogEntry = z.infer<typeof logEntrySchema>;
 

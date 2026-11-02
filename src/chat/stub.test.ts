@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { StubModel } from "./stub.js";
+import { DIRECTOR_MARKER, MEMORY_SEARCH_MARKER, STUB_DIRECTION, StubModel } from "./stub.js";
 import type { ChatDelta, ChatMessage, ChatRequest, ChatResult } from "./types.js";
 
 // A move request: the observation in the messages, and the choose_action tool offered.
@@ -168,6 +168,69 @@ describe("StubModel", () => {
       throw new Error("listener failed");
     });
     expect(pickedId(result)).toBe("a");
+  });
+});
+
+describe("StubModel direction and memory search requests", () => {
+  // A director request: the direction reviewer's system prompt, then the run state as a user message.
+  function directorRequest(stream = false): ChatRequest {
+    return {
+      ...moveRequest(["a"], [
+        { role: "system", content: `${DIRECTOR_MARKER}\n\nAn agent is playing the game.` },
+        { role: "user", content: "## Run\nfloor: tavern" },
+      ]),
+      tools: [{ name: "give_direction", description: "Give the direction.", parameters: { type: "object" } }],
+      stream,
+    };
+  }
+
+  // A memory search request: the filter's system prompt, then the criteria and the notes as a user message.
+  function searchRequest(): ChatRequest {
+    return moveRequest(["a"], [
+      { role: "system", content: `${MEMORY_SEARCH_MARKER}. Answer with only a JSON array.` },
+      { role: "user", content: "Criteria: about bluffing\n\nNotes:\n- path: x" },
+    ]);
+  }
+
+  it("answers a director request with a give_direction call carrying the fixed direction", async () => {
+    const result = await new StubModel("first", 1).complete(directorRequest());
+    expect(result.content).toBeNull();
+    expect(result.finishReason).toBe("tool_calls");
+    expect(result.toolCalls).toEqual([
+      { id: "stub-call-1", name: "give_direction", arguments: JSON.stringify({ direction: STUB_DIRECTION }) },
+    ]);
+    expect(JSON.parse(result.toolCalls[0]?.arguments ?? "{}")).toEqual({ direction: STUB_DIRECTION });
+  });
+
+  it("answers a director request the same whichever kind of stub", async () => {
+    const first = await new StubModel("first", 1).complete(directorRequest());
+    const random = await new StubModel("random", 77).complete(directorRequest());
+    expect(random.toolCalls).toEqual(first.toolCalls);
+  });
+
+  it("streams the reasoning of a director request as deltas, like a move", async () => {
+    const deltas: ChatDelta[] = [];
+    const result = await new StubModel("first", 1).complete(directorRequest(true), undefined, (delta) => {
+      deltas.push(delta);
+    });
+    expect(deltas.map((delta) => delta.reasoning)).toEqual(["stub reasoning: ", "giving a direction"]);
+    expect(result.toolCalls[0]?.name).toBe("give_direction");
+  });
+
+  it("answers a memory search request with an empty JSON array and no call", async () => {
+    const result = await new StubModel("first", 1).complete(searchRequest());
+    expect(result.content).toBe("[]");
+    expect(result.toolCalls).toEqual([]);
+    expect(result.finishReason).toBe("stop");
+  });
+
+  it("does not take a request whose system message only mentions the marker as a director or search request", async () => {
+    const request = moveRequest(["x"], [
+      { role: "system", content: `Notes say: ${DIRECTOR_MARKER}` },
+      toolObservationMessage(["x"]),
+    ]);
+    const result = await new StubModel("first", 1).complete(request);
+    expect(result.toolCalls).toEqual([{ id: "stub-call-1", name: "choose_action", arguments: '{"actionId":"x"}' }]);
   });
 });
 

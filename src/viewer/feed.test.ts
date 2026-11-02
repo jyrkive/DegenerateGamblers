@@ -490,6 +490,67 @@ describe("streamed text", () => {
   });
 });
 
+describe("direction and memory search", () => {
+  it("shows a direction as its own card, numbered within the run, and touches only its key", () => {
+    const state = run(emptyFeed(), [
+      started(),
+      observation(1, 1100),
+      { type: "direction", seq: 1, text: "Play safer at low HP.", t: 1200 },
+    ]);
+    expect(state.cards.map((card) => [card.kind, card.key])).toEqual([
+      ["decision", "d1"],
+      ["direction", "dir1"],
+    ]);
+    expect(state.cards[1]).toMatchObject({ kind: "direction", index: 1, text: "Play safer at low HP." });
+    expect(state.touched).toEqual(["dir1"]);
+    expect(state.totals.decisions).toBe(1);
+  });
+
+  it("keeps a direction card apart from a decision with the same number", () => {
+    const state = run(emptyFeed(), [
+      started(),
+      { type: "direction", seq: 1, text: "First.", t: 1000 },
+      observation(1, 1100),
+    ]);
+    expect(state.cards.map((card) => card.key)).toEqual(["dir1", "d1"]);
+  });
+
+  it("leaves the decision card alone when a direction request streams and replies, and keeps the player's prompt size", () => {
+    let state = run(emptyFeed(), [started(), observation(1, 1100), reply(1, 1150, { usage: { ...usage, promptTokens: 900 } })]);
+    const before = currentDecision(state);
+    state = run(state, [
+      { type: "request_started", seq: 1, kind: "direction", attempt: 1, t: 1200 },
+      streamDelta({ seq: 1, kind: "direction", reasoning: "weighing" }),
+      reply(1, 1300, { kind: "direction", reasoning: "director thoughts", usage: { ...usage, promptTokens: 4000 }, latencyMs: 700 }),
+    ]);
+    expect(currentDecision(state)).toEqual(before);
+    expect(state.pending).toBeNull();
+    expect(state.status).toBe("thinking");
+    expect(state.touched).toEqual([]);
+    expect(state.totals.lastPromptTokens).toBe(900);
+    expect(state.totals.promptTokens).toBe(900 + 4000);
+    expect(state.totals.thinkingMs).toBe(1500 + 700);
+  });
+
+  it("shows a memory search as a pending request and ignores its reply for the decision it shares a seq with", () => {
+    let state = run(emptyFeed(), [started(), observation(1, 1100), { type: "request_started", seq: 1, kind: "memory_search", attempt: 1, t: 1200 }]);
+    expect(state.pending).toEqual({ kind: "memory_search", since: 1200 });
+    expect(state.status).toBe("thinking");
+    state = run(state, [reply(1, 1300, { kind: "memory_search", reasoning: null, content: "[]" })]);
+    expect(state.pending).toBeNull();
+    expect(currentDecision(state)).toMatchObject({ reasoning: null, thinkingMs: 0 });
+  });
+
+  it("does not start a provisional summary card for a direction reply", () => {
+    const state = run(emptyFeed(), [
+      started(),
+      { type: "request_started", seq: 1, kind: "direction", attempt: 1, t: 1200 },
+      reply(1, 1300, { kind: "direction", reasoning: "r" }),
+    ]);
+    expect(state.cards).toEqual([]);
+  });
+});
+
 describe("feed labels", () => {
   it("builds the title from the model and the effort", () => {
     const state = run(emptyFeed(), [started()]);

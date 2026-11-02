@@ -103,6 +103,14 @@ export interface SummaryEvent {
   text: string;
 }
 
+// The director's direction for the player's next move (architecture.md section 5.16). `seq` counts the directions of the
+// run from 1, the way a summary's index counts summaries; it is not a decision's seq.
+export interface DirectionEvent {
+  type: "direction";
+  seq: number;
+  text: string;
+}
+
 // A loop log line that matters to someone watching: schema switches, re-asks, summaries, stall waits.
 export interface NoticeEvent {
   type: "notice";
@@ -152,6 +160,7 @@ export type ViewerEventBody =
   | AnswerEvent
   | ActResultEvent
   | SummaryEvent
+  | DirectionEvent
   | NoticeEvent
   | MemoryEvent
   | SetupEvent

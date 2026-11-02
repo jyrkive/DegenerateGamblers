@@ -74,6 +74,18 @@ export class MemoryStore {
     return row === undefined ? null : toMemory(row);
   }
 
+  // Every memory under path/, at any depth, sorted by path. The memory at path itself is not included. An empty path
+  // gives every memory.
+  descendants(path: string): Memory[] {
+    if (path === "") {
+      return this.list();
+    }
+    return this.childrenOf(path).flatMap((child): Memory[] => {
+      const memory = this.get(child);
+      return memory === null ? [] : [memory];
+    });
+  }
+
   // Deletes every memory and returns how many went.
   clear(): number {
     return withTransaction(this.db, () => {

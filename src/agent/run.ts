@@ -16,6 +16,7 @@ import { startViewerServer, type ViewerServer } from "../viewer/server.js";
 import type { ViewerEventBody } from "../viewer/events.js";
 import { RunArtifacts, readGitCommit, readPromptFiles, type PromptFileHash } from "./artifacts.js";
 import { loadAgentConfig, type AgentConfig } from "./config.js";
+import type { DirectionPrompts } from "./direction.js";
 import { loadEnvFileIfPresent } from "./env.js";
 import { backendLabel, createModel } from "./model.js";
 import type { RunOutcome } from "./outcome.js";
@@ -38,6 +39,8 @@ interface AgentSetup {
   summaryMemoryPrompt: string;
   // The text of finalTurnPromptFile, or null when the final turn is off.
   finalTurnPrompt: string | null;
+  // The texts of the direction agent's prompts, or null when the direction agent is off.
+  directionPrompts: DirectionPrompts | null;
   promptHashes: PromptFileHash[];
   apiKey: string;
   stubKind: StubKind | undefined;
@@ -156,6 +159,9 @@ async function prepareSetup(options: AgentOptions): Promise<AgentSetup> {
   const summaryMemoryPrompt = await readPromptFiles([config.summaryMemoryPromptFile], REPO_ROOT);
   const finalTurn =
     config.finalTurnPromptFile === null ? null : await readPromptFiles([config.finalTurnPromptFile], REPO_ROOT);
+  // The direction agent's prompts are hashed here so the run record shows which texts it used (architecture.md 5.16).
+  const directionPrompts = await readPromptFiles(config.direction.promptFiles, REPO_ROOT);
+  const directionSearchPrompt = await readPromptFiles([config.direction.searchPromptFile], REPO_ROOT);
 
   let apiKey = "";
   if (options.stubModel === undefined) {
@@ -176,7 +182,20 @@ async function prepareSetup(options: AgentOptions): Promise<AgentSetup> {
     summaryPrompt: summaryPrompt.texts[0] ?? "",
     summaryMemoryPrompt: summaryMemoryPrompt.texts[0] ?? "",
     finalTurnPrompt: finalTurn?.texts[0] ?? null,
-    promptHashes: [...prompts.hashes, ...summaryPrompt.hashes, ...summaryMemoryPrompt.hashes, ...(finalTurn?.hashes ?? [])],
+    directionPrompts: config.direction.enabled
+      ? {
+          system: buildSystemPrompt(directionPrompts.texts.map(fillPlaceholders)),
+          search: fillPlaceholders(directionSearchPrompt.texts[0] ?? ""),
+        }
+      : null,
+    promptHashes: [
+      ...prompts.hashes,
+      ...summaryPrompt.hashes,
+      ...summaryMemoryPrompt.hashes,
+      ...(finalTurn?.hashes ?? []),
+      ...directionPrompts.hashes,
+      ...directionSearchPrompt.hashes,
+    ],
     apiKey,
     stubKind: options.stubModel,
     seed: options.stubModel === "random" ? (options.seed ?? randomSeed()) : undefined,
@@ -283,6 +302,7 @@ async function runOnce(
         summaryPrompt: setup.summaryPrompt,
         summaryMemoryPrompt: setup.summaryMemoryPrompt,
         finalTurnPrompt: setup.finalTurnPrompt,
+        directionPrompts: setup.directionPrompts,
         artifacts,
         signal,
         log: (line: string) => {

@@ -37,6 +37,9 @@ src/
   ollama/                Ollama Cloud chat client over fetch (§5.11)
   viewer/                live viewer and replay server (§5.2-5.4); web/ is the browser page
   choices/               the choice history: resolver, counts and prompt section (§5.10)
+  agent/stats.ts         per-round statistics and the report for the director (§5.16)
+  agent/direction.ts     the director conversation and its tools (§5.16)
+  agent/memory-search.ts the memory search subagent (§5.16)
 config/agent.json        agent loop configuration, the default (§5.1)
 config/agent.openrouter.json  the OpenRouter variant of the same configuration
 config/agent.memtest.json     the DeepSeek variant, for scratch runs (§5.6)
@@ -97,7 +100,7 @@ The install dir (`E:\SteamLibrary\steamapps\common\Dungeons & Degenerate Gambler
 | `hello` | – | `{ protocolVersion: 1, bridgeVersion: string, gameVersion: string, godotVersion: string }` |
 | `observe` | `{ debug?: boolean }` | `Observation`, taken immediately; it may be unsettled |
 | `wait` | `{ timeoutMs?: number }` | `Observation` once settled. On timeout, returns error `timeout` with the last observation in `details`. |
-| `act` | `{ actionId: string, timeoutMs?: number }` | `{ observation: Observation, log: LogEntry[] }`. The observation is the next settled decision. |
+| `act` | `{ actionId: string, timeoutMs?: number }` | `{ observation: Observation, log: LogEntry[], odds?: HitOdds }`. The observation is the next settled decision. `odds` is present only for `hit` and `stand` (§3.1 Hit odds). |
 | `configure` | `{ timeScale?: number, animationSpeed?: number }` | `{ timeScale, animationSpeed }`, the values now in effect |
 
 - **`act` semantics:**
@@ -271,10 +274,18 @@ interface EncounterState {
 }
 
 type LogEntry = { kind: "dialogue"; text: string } | { kind: "phase"; from: Phase; to: Phase } | { kind: "note"; text: string }
-  | { kind: "game"; event: GameLogEvent; text: string };   // §5.5
+  | { kind: "game"; event: GameLogEvent; text: string; data?: Record<string, JsonValue> };   // §5.5, §5.16
+type HitOdds = { score: number; maxScore: number; shrouded: boolean; drawCount: number; bustCount: number;
+  next: { id: string; value: number; flexible: boolean; busts: boolean } | null };   // §5.16
 type GameLogEvent = "card" | "stand" | "bust" | "round" | "hp" | "shield" | "chips" | "advantage" | "score"
   | "deck" | "effect_blocked" | "damage" | "charm" | "lock" | "value";
 ```
+
+**Structured log data and hit odds (§5.16).** `data` is optional and only set on some game entries; `text` is unchanged and is all the player and the viewer ever see.
+- `hp` and `shield` diffs: `{side: "you"|"foe", from, to}`. Max-HP entries carry `{side, stat: "maxHp", from, to}`; the run-level `run|hp` and `run|maxhp` entries carry `{side: "you"}` (plus `stat: "maxHp"` for max HP).
+- `bust`: `{side}`.
+- `round`: `{winner: "you"|"foe"|null, damage, blackjack, spades, diamonds, hearts, everything, additional, multiplier, youScore, foeScore, youBusted, foeBusted}`. A busted side's final score is 0 (null if the side's node is missing); `winner` is null on a tie.
+- `ActResult.odds` is a snapshot of the player's side taken before a `hit` or `stand` is performed: `score`, `maxScore`, `shrouded` (the Moon hides the draw pile, the score is still read), `drawCount` (the size of the pile a hit draws from; the discard pile when the draw pile is empty, as a hit reshuffles it), `bustCount` (draw cards that would bust: `score + v - slack > maxScore`, with `v` the card's low value when flexible, else its live value, and `slack` the sum of `value - low` over the play pile's flexible cards that are not at their low value), and `next` (`draw_pile[0]` as `{id, value, flexible, busts}`; null when the draw pile is empty). Play effects that fire on landing are not modelled. **`odds` is hindsight** (for a stand `next` is the card a hit would have drawn): it goes only to the stats tracker and is never shown to the player, put in the history or sent to the viewer.
 
 **Visibility rule (hard requirement).** A normal observation may only contain information a human player could see on screen or through the in-game pile and deck viewers:
 
@@ -858,6 +869,20 @@ User decision (2026-10-29), after runs `20261028T161055Z-1`, `20261028T185955Z-1
   - A reply with `choose_action` and view calls: the action is performed first, and the views are read from the settled observation after it (or the latest one when the act was refused or timed out). Tool results keep call order, and the act's record carries `toolResults`.
   - Each view shows in the viewer as a notice.
 - **Replay probe.** Message observations are parsed leniently (only `decision` is needed), so runs from before and after this change both replay. `toolResults` rebuilds view results; a target whose `appended` is empty walks back to the decision's opening message.
+
+### 5.16 Direction agent
+
+User decisions (2026-11-02), after Beam beat Double Down only narrowly. Before moving to Triple Down the player should play better without switching models. A **director** is a separate conversation on the same backend and model as the player (the run is a benchmark, so there is no model of its own in `direction`). It audits the player's play at the strategic level and gives it direction; it never suggests individual moves. Damage is the measure: damage taken is bad, a heal or a shield gain is negative damage, and the same holds in reverse for the foe. Scale matters, so the director gets aggregate statistics, and the bridge logs the data they need during the run.
+
+- **Trigger** (`src/agent/loop.ts`). The loop keeps `lastPromptTokens` from the last reply. When it crosses one of `direction.thresholds x summarizeAtTokens` (default 3/8, 5/8 and 7/8) that has not fired yet in the current history segment, `directionDue` is set; several thresholds crossed by one reply fire once. The fired set is cleared at a summary reset, so each segment gets up to three directions. If `summarizeDue` is also set the summary goes first and the direction is skipped. `openMove()` runs the director before it builds the move message, and the text becomes a `## Direction` section of that message (next to `## Setup`). The latest direction is repeated in the summary reset message like `pendingResult`, so it survives a summary.
+- **Failure** is not fatal: the failed turn is recorded, a `notice` is emitted and the player carries on. Usage and cost go through `callModel` and count toward `maxCostUsdPerRun`.
+- **Director conversation** (`src/agent/direction.ts`). A separate `messages` array sent through the same `deps.model.complete`, `config.model` and reasoning effort, with `direction.maxOutputTokens`. The system prompt is `direction.promptFiles` (`prompts/direction.md`, `prompts/game-primer.md`). The user message carries the run state (floor, HP, chips, deck, charms, relics), the statistics report, the latest run summary, the director's earlier directions of this run, the memory index and the always memories. It does **not** carry the player's reasoning. Tools: `search_memories {path, criteria}`, `read_memories {paths}` and the final `give_direction {direction}`. The director gets up to `maxToolRounds` rounds, then is told to call `give_direction` now; if it still does not, no direction is given. The memory audit is advice only: the director names bad memories and says why, and the player makes the edits.
+- **Memory search subagent** (`src/agent/memory-search.ts`). "Find all child memories of `<path>` which `<criteria>`". It gets every descendant of the memory (`MemoryStore.descendants`, empty auto-created parents left out) in a request with no tools; the system prompt is `direction.searchPromptFile` and the reply is a JSON array of the matching paths. The memories are split into chunks of `searchChunkChars`, one request each, and the results are merged; the first JSON array in a reply is taken, a parse failure is re-asked once, and paths that do not exist are dropped. The tool result carries path, title and full text of the matches, capped by a character budget. Turns of kind `memory_search` are recorded and show in the viewer's request feed.
+- **Structured log data** (§3.1). `LogEntry.data` on `hp`, `shield`, `round` and `bust` game entries, and `ActResult.odds` on hit and stand. `odds` is hindsight (for a stand `next` is the card a hit would have drawn) and goes only to the stats tracker: never to the player, the history, the stored turns or the viewer.
+- **Round statistics** (`src/agent/stats.ts`). The `RoundStatsTracker` reads each observation and each act with its result log and builds one record per round: where (floor, foe, encounter, round), each hit with its bust probability and whether it busted, the stand with score, bust probability had it hit, hindsight (would a hit have been safe), sleeve size and whether a sleeve card was playable (a sleeve-play action was offered), buyable (a Bargaining Chip or Chipotle Pepper activation was offered, so Advantage could be bought) or locked out; Advantage use (sleeve plays, Exploits, chip and Pepper activations, with the HP Chipotle costs counted as self-inflicted damage apart from the foe's damage); the result from the `round` data; and each side's damage as gross (sum of negative HP and shield deltas), recovery (heals plus shield gains) and net (`-delta(hp + shield)`). Records go to the log database `records` table with kind `round` through `RunRecorder.appendRecord`. `statsReport(rounds, since)` renders the whole run and the stretch since the last direction: rounds won, lost and tied and bust rates; damage per round (also as a share of max HP) and the largest hits; blackjack frequency and average damage on a blackjack versus other wins; the hit-calibration table by bust-probability bucket; sleeve and Advantage use; damage by foe; a deck snapshot; and a digest of the last `digestRounds` rounds. There is no simulated odds estimate: deck card views carry no flexible values, so a simulation would be biased, and the observed blackjack frequency stands in.
+- **Hit odds** are approximate. A draw busts only if `score + v - slack > maxScore`, with `v` the drawn card's low value when it is flexible (else its live value) and `slack` the total `high - low` of flexible cards in the play pile at their high value, which mirrors `ScoreCard.check_for_bust_and_change_flexible_values`. Play effects that fire on landing are not modelled. An empty draw pile uses the discard pile, which a hit would reshuffle in. Moon-shrouded rounds are flagged (`shrouded`).
+- **Replay and records.** `TurnKind` gains `direction` and `memory_search`. Stored configs from before this section have no `direction` and replay as disabled. The viewer shows a direction card the way it shows a summary card.
+- **Stub model.** A director request (marked in its text) calls `give_direction` with a fixed text and a search request returns `[]`.
 
 ## 6. Milestones
 

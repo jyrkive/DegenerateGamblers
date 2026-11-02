@@ -269,8 +269,8 @@ func _track_run(scene: Node, controller: Node, encounter: bool, entries: Array[D
 	var vitals: Dictionary = _observer.run_vitals(scene, controller)
 	var values := {"hp": int(vitals["hp"]), "maxhp": int(vitals["maxHp"]), "chips": int(vitals["chips"])}
 	if not _run_values.is_empty() and not encounter:
-		_compare_value(entries, "run|hp", "hp", YOUR + " HP", int(_run_values["hp"]), values["hp"], true)
-		_compare_value(entries, "run|maxhp", "hp", YOUR + " max HP", int(_run_values["maxhp"]), values["maxhp"], true)
+		_compare_value(entries, "run|hp", "hp", YOUR + " HP", int(_run_values["hp"]), values["hp"], true, {"side": "you"})
+		_compare_value(entries, "run|maxhp", "hp", YOUR + " max HP", int(_run_values["maxhp"]), values["maxhp"], true, {"side": "you", "stat": "maxHp"})
 		_compare_value(entries, "run|chips", "chips", YOUR + " chips", int(_run_values["chips"]), values["chips"], true)
 	_run_values = values
 
@@ -503,9 +503,9 @@ func _side_snapshot(side: Node) -> Dictionary:
 
 func _compare_side(entries: Array[Dictionary], key: String, who: String, previous: Dictionary, current: Dictionary) -> void:
 	var word := YOUR if who == YOU else FOE
-	_compare_value(entries, key + "|hp", "hp", word + " HP", int(previous["hp"]), int(current["hp"]), true)
-	_compare_value(entries, key + "|maxhp", "hp", word + " max HP", int(previous["maxhp"]), int(current["maxhp"]), true)
-	_compare_value(entries, key + "|shield", "shield", word + " shield", int(previous["shield"]), int(current["shield"]), true)
+	_compare_value(entries, key + "|hp", "hp", word + " HP", int(previous["hp"]), int(current["hp"]), true, {"side": key})
+	_compare_value(entries, key + "|maxhp", "hp", word + " max HP", int(previous["maxhp"]), int(current["maxhp"]), true, {"side": key, "stat": "maxHp"})
+	_compare_value(entries, key + "|shield", "shield", word + " shield", int(previous["shield"]), int(current["shield"]), true, {"side": key})
 	_compare_value(entries, key + "|chips", "chips", word + " chips", int(previous["chips"]), int(current["chips"]), true)
 	_compare_value(entries, key + "|advantage", "advantage", word + " advantage", int(previous["advantage"]), int(current["advantage"]), true)
 	if previous.has("score") and current.has("score"):
@@ -516,7 +516,8 @@ func _compare_side(entries: Array[Dictionary], key: String, who: String, previou
 # One value's change, in the frame it happens. Score and max score tick during animations, so a score that changes
 # again within the act updates the act's entry for it, and that entry reads "from -> to" from the first value of the
 # act to the last.
-func _compare_value(entries: Array[Dictionary], key: String, event: String, label: String, previous: int, current: int, with_delta: bool) -> void:
+# `data` is the entry's structured part. The from and to values are added to it here, so it is given without them.
+func _compare_value(entries: Array[Dictionary], key: String, event: String, label: String, previous: int, current: int, with_delta: bool, data: Dictionary = {}) -> void:
 	if previous == current:
 		return
 	var coalesce := event == "score"
@@ -537,6 +538,11 @@ func _compare_value(entries: Array[Dictionary], key: String, event: String, labe
 		"_unchanged": false,
 	}
 	entry["text"] = _value_text(entry)
+	if not data.is_empty():
+		var structured: Dictionary = data.duplicate()
+		structured["from"] = previous
+		structured["to"] = current
+		entry["data"] = structured
 	if coalesce:
 		_open[key] = entry
 	entries.append(entry)
@@ -1407,15 +1413,15 @@ func _result_stood(controller: Variant, key: String) -> bool:
 
 
 func _on_player_busted() -> void:
-	_signalled.append(_entry("bust", "You busted"))
+	_signalled.append(_entry("bust", "You busted", {"side": "you"}))
 
 
 func _on_opponent_busted() -> void:
-	_signalled.append(_entry("bust", "Foe busted"))
+	_signalled.append(_entry("bust", "Foe busted", {"side": "foe"}))
 
 
 func _on_damage_determined(round_result: Dictionary) -> void:
-	_signalled.append(_entry("round", _round_text(round_result)))
+	_signalled.append(_entry("round", _round_text(round_result), _round_data(round_result)))
 
 
 func _round_text(round_result: Dictionary) -> String:
@@ -1449,15 +1455,61 @@ func _round_text(round_result: Dictionary) -> String:
 	return text
 
 
-# The score the round was decided on: a busted side counts as 0 (AfterRoundPhase.get_effective_score).
+# The round's numbers as data, the ones _round_text names. A tie has no winner, and its sides are the controller's.
+func _round_data(round_result: Dictionary) -> Dictionary:
+	var winner: Variant = round_result.get("winner", null)
+	var winner_name: Variant = null
+	var you_side: Variant = null
+	var foe_side: Variant = null
+	if is_instance_valid(winner):
+		var you_won := _is_player(winner)
+		winner_name = "you" if you_won else "foe"
+		var loser: Variant = round_result.get("loser", null)
+		you_side = winner if you_won else loser
+		foe_side = loser if you_won else winner
+	else:
+		var controller := _live_controller()
+		if controller != null:
+			you_side = controller.get_node_or_null(PLAYER_NODE)
+			foe_side = controller.get_node_or_null(OPPONENT_NODE)
+	var data: Dictionary = {
+		"winner": winner_name,
+		"damage": int(round_result.get("damage", 0)),
+		"blackjack": bool(round_result.get("winner_blackjacked", false)),
+	}
+	for part in ROUND_PARTS:
+		data[part[1]] = int(round_result.get(part[0], 0))
+	data["multiplier"] = int(round_result.get("multiplier_value", 1))
+	data["youScore"] = _final_score(you_side)
+	data["foeScore"] = _final_score(foe_side)
+	data["youBusted"] = _side_busted(you_side)
+	data["foeBusted"] = _side_busted(foe_side)
+	return data
+
+
+# The score the round was decided on: a busted side counts as 0 (AfterRoundPhase.get_effective_score). Null when the
+# side is not there.
+func _final_score(side: Variant) -> Variant:
+	if not is_instance_valid(side):
+		return null
+	if _side_busted(side):
+		return 0
+	return int(side.get("score"))
+
+
 func _final_score_text(side: Variant) -> String:
 	if not is_instance_valid(side):
 		return "?"
-	var score_card: Node = side.get_node_or_null(SCORE_CARD_NODE)
-	var score := int(side.get("score"))
-	if score_card != null and score > int(score_card.get("max_score")):
+	if _side_busted(side):
 		return "0 (busted)"
-	return str(score)
+	return str(int(side.get("score")))
+
+
+func _side_busted(side: Variant) -> bool:
+	if not is_instance_valid(side):
+		return false
+	var score_card: Node = side.get_node_or_null(SCORE_CARD_NODE)
+	return score_card != null and int(side.get("score")) > int(score_card.get("max_score"))
 
 
 func _is_player(side: Object) -> bool:
@@ -1468,5 +1520,8 @@ func _card_name(card_id: Variant) -> String:
 	return str(_views.card_view_from_id(str(card_id), false, null)["name"])
 
 
-func _entry(event: String, text: String) -> Dictionary:
-	return {"kind": "game", "event": event, "text": text}
+func _entry(event: String, text: String, data: Dictionary = {}) -> Dictionary:
+	var entry := {"kind": "game", "event": event, "text": text}
+	if not data.is_empty():
+		entry["data"] = data
+	return entry

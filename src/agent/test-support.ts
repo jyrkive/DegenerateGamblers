@@ -12,9 +12,12 @@ import type {
   SideState,
 } from "../protocol/index.js";
 import type { ViewerEventBody, ViewerSink } from "../viewer/events.js";
-import type { AgentConfig } from "./config.js";
+import { DISABLED_DIRECTION_CONFIG, type AgentConfig, type DirectionConfig } from "./config.js";
 import type { AgentBridge, RunRecorder, TurnRecord } from "./loop.js";
 import { CHOOSE_ACTION } from "./tool.js";
+
+// A direction block with the agent switched on, for tests that exercise the director; testConfig keeps it off.
+export const ENABLED_DIRECTION_CONFIG: DirectionConfig = { ...DISABLED_DIRECTION_CONFIG, enabled: true };
 
 export function testConfig(overrides: Partial<AgentConfig> = {}): AgentConfig {
   return {
@@ -50,6 +53,7 @@ export function testConfig(overrides: Partial<AgentConfig> = {}): AgentConfig {
     windowed: true,
     viewer: { enabled: false, port: 47800, fps: 0, saveDecisionFrames: false },
     memory: { enabled: false, database: ":memory:", maxTextChars: 2000 },
+    direction: DISABLED_DIRECTION_CONFIG,
     ...overrides,
   };
 }
@@ -191,6 +195,21 @@ export function toolReply(
   };
 }
 
+// A reply with one call of the named tool, its arguments given as an object.
+export function callReply(name: string, args: Record<string, unknown>): ChatResult {
+  return {
+    content: null,
+    reasoning: null,
+    toolCalls: [{ id: "call-1", name, arguments: JSON.stringify(args) }],
+    finishReason: "tool_calls",
+    usage: { promptTokens: 10, completionTokens: 5, reasoningTokens: 2, cachedTokens: 0, costUsd: 0 },
+    latencyMs: 1,
+    provider: null,
+    generationId: null,
+    raw: null,
+  };
+}
+
 export function actOk(observation: Observation, log: LogEntry[] = []): ActResult {
   return { observation, log };
 }
@@ -287,10 +306,16 @@ export class FakeBridge implements AgentBridge {
 
 export class MemoryRecorder implements RunRecorder {
   readonly turns: TurnRecord[] = [];
+  readonly records: unknown[] = [];
   readonly debugDumps: unknown[] = [];
 
   appendTurn(record: TurnRecord): Promise<void> {
     this.turns.push(record);
+    return Promise.resolve();
+  }
+
+  appendRecord(entry: unknown): Promise<void> {
+    this.records.push(entry);
     return Promise.resolve();
   }
 

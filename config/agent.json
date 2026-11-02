@@ -47,5 +47,22 @@
     "enabled": true,
     "database": "data/memory.sqlite",
     "maxTextChars": 2000
+  },
+  "direction": {
+    "enabled": true,
+    "promptFiles": [
+      "prompts/direction.md",
+      "prompts/game-primer.md"
+    ],
+    "searchPromptFile": "prompts/memory-search.md",
+    "thresholds": [
+      0.375,
+      0.625,
+      0.875
+    ],
+    "maxOutputTokens": 16384,
+    "maxToolRounds": 8,
+    "searchChunkChars": 40000,
+    "digestRounds": 12
   }
 }

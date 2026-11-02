@@ -62,9 +62,27 @@ export type HelloResult = z.infer<typeof helloResultSchema>;
 export const observeResultSchema = observationSchema;
 export const waitResultSchema = observationSchema;
 
+// The odds of a hit, read before the act (a hit or a stand only). `next` is the top of the draw pile, or null when the
+// draw pile is empty and the discard pile is what a hit would draw from. Never shown to the agent.
+export const hitOddsSchema = z.object({
+  score: z.number(),
+  maxScore: z.number(),
+  shrouded: z.boolean(),
+  drawCount: z.number(),
+  bustCount: z.number(),
+  next: z.object({
+    id: z.string(),
+    value: z.number(),
+    flexible: z.boolean(),
+    busts: z.boolean(),
+  }).nullable(),
+});
+export type HitOdds = z.infer<typeof hitOddsSchema>;
+
 export const actResultSchema = z.object({
   observation: observationSchema,
   log: z.array(logEntrySchema),
+  odds: hitOddsSchema.optional(),
 });
 export type ActResult = z.infer<typeof actResultSchema>;
 

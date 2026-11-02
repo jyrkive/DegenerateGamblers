@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { ChatMessage, ChatModel, ChatRequest, ChatResult, ToolCall } from "../chat/types.js";
-import type { ActResult, Observation, RunState } from "../protocol/index.js";
+import type { ActResult, HitOdds, Observation, RunState } from "../protocol/index.js";
 import type { AgentConfig } from "./config.js";
+import { GIVE_DIRECTION } from "./direction.js";
 import { SUMMARY_TOOL_NOTE, SUMMARY_TOOL_RETRY_NOTE } from "./prompt.js";
 import { chooseActionTool, viewCardsTool } from "./tool.js";
 import {
@@ -13,10 +14,11 @@ import {
   type AgentMemory,
   type RunSummary,
 } from "./loop.js";
-import type { ViewerEventBody } from "../viewer/events.js";
+import type { DirectionEvent, ViewerEventBody } from "../viewer/events.js";
 import { MemoryStore } from "../memory/store.js";
 import type { ChoiceHistory } from "../choices/history.js";
 import type { ChoicePick } from "../logs/store.js";
+import type { RoundRecord } from "./stats.js";
 import {
   FakeBridge,
   MemoryRecorder,
@@ -25,7 +27,9 @@ import {
   type ScriptedReply,
   actOk,
   bridgeError,
+  callReply,
   cardView,
+  ENABLED_DIRECTION_CONFIG,
   encounterState,
   makeObservation,
   sideState,
@@ -39,6 +43,7 @@ import {
 const SYSTEM = "SYSTEM PROMPT";
 const SUMMARY_PROMPT = "SUMMARIZE NOW";
 const SUMMARY_MEMORY_PROMPT = "WRITE MEMORY FIRST";
+const DIRECTION_PROMPTS = { system: "DIRECTOR SYSTEM", search: "SEARCH SYSTEM" };
 
 interface Script {
   waits: (Observation | Error)[];
@@ -76,15 +81,17 @@ async function run(script: Script, model?: ChatModel): Promise<Outcome> {
   const recorder = new MemoryRecorder();
   const logs: string[] = [];
   const viewer = new RecordingSink();
+  const config = testConfig({ maxDecisions: 100, ...script.config });
   const summary = await runAgentRun({
     viewer,
     bridge,
     model: model ?? scripted,
-    config: testConfig({ maxDecisions: 100, ...script.config }),
+    config,
     systemPrompt: SYSTEM,
     summaryPrompt: SUMMARY_PROMPT,
     summaryMemoryPrompt: SUMMARY_MEMORY_PROMPT,
     finalTurnPrompt: script.finalTurn ?? null,
+    directionPrompts: config.direction.enabled ? DIRECTION_PROMPTS : null,
     artifacts: recorder,
     memory: script.memory ?? null,
     choices: script.choices ?? null,
@@ -612,6 +619,186 @@ describe("runAgentRun: summaries", () => {
     });
     expect(out.recorder.turns.map((turn) => turn.kind)).toEqual(["move", "move"]);
     expect(out.summary.summaries).toBe(0);
+  });
+});
+
+describe("runAgentRun: direction", () => {
+  const enabled: Partial<AgentConfig> = { direction: ENABLED_DIRECTION_CONFIG, summarizeAtTokens: 800 };
+
+  function directionEvents(out: Outcome): DirectionEvent[] {
+    return out.viewer.events.filter((event): event is DirectionEvent => event.type === "direction");
+  }
+
+  it("asks the director once a reply's prompt tokens reach a threshold, and shows its direction in the next move", async () => {
+    const out = await run({
+      config: enabled,
+      waits: [makeObservation(1, ["a", "b"])],
+      replies: [toolReply("a", { promptTokens: 320 }), callReply(GIVE_DIRECTION, { direction: "Play safer." }), toolReply("a")],
+      acts: [actOk(makeObservation(2, ["a", "b"])), actOk(terminal(3, "run_won"))],
+    });
+    expect(out.summary.outcome).toBe("won");
+    expect(out.recorder.turns.map((turn) => turn.kind)).toEqual(["move", "direction", "move"]);
+    expect(requestAt(out.model, 1).tools.map((tool) => tool.name)).toEqual([GIVE_DIRECTION]);
+    expect(String(messagesAt(out.model, 2).at(-1)?.content)).toContain("## Direction\nPlay safer.");
+    expect(directionEvents(out)).toEqual([{ type: "direction", seq: 1, text: "Play safer." }]);
+  });
+
+  it("asks again at each threshold the prompt tokens reach, and each direction joins the move after it", async () => {
+    const out = await run({
+      config: enabled,
+      waits: [makeObservation(1, ["a", "b"])],
+      replies: [
+        toolReply("a", { promptTokens: 320 }),
+        callReply(GIVE_DIRECTION, { direction: "First." }),
+        toolReply("a", { promptTokens: 520 }),
+        callReply(GIVE_DIRECTION, { direction: "Second." }),
+        toolReply("a", { promptTokens: 720 }),
+        callReply(GIVE_DIRECTION, { direction: "Third." }),
+        toolReply("b"),
+      ],
+      acts: [
+        actOk(makeObservation(2, ["a", "b"])),
+        actOk(makeObservation(3, ["a", "b"])),
+        actOk(makeObservation(4, ["a", "b"])),
+        actOk(terminal(5, "run_won")),
+      ],
+    });
+    expect(out.bridge.acts).toEqual(["a", "a", "a", "b"]);
+    expect(out.recorder.turns.map((turn) => turn.kind)).toEqual([
+      "move",
+      "direction",
+      "move",
+      "direction",
+      "move",
+      "direction",
+      "move",
+    ]);
+    expect(String(messagesAt(out.model, 2).at(-1)?.content)).toContain("## Direction\nFirst.");
+    expect(String(messagesAt(out.model, 4).at(-1)?.content)).toContain("## Direction\nSecond.");
+    expect(String(messagesAt(out.model, 6).at(-1)?.content)).toContain("## Direction\nThird.");
+    expect(directionEvents(out).map((event) => event.seq)).toEqual([1, 2, 3]);
+  });
+
+  it("asks once when one reply crosses several thresholds", async () => {
+    const out = await run({
+      config: enabled,
+      waits: [makeObservation(1, ["a", "b"])],
+      replies: [toolReply("a", { promptTokens: 520 }), callReply(GIVE_DIRECTION, { direction: "One." }), toolReply("b")],
+      acts: [actOk(makeObservation(2, ["a", "b"])), actOk(terminal(3, "run_won"))],
+    });
+    expect(out.recorder.turns.map((turn) => turn.kind)).toEqual(["move", "direction", "move"]);
+    expect(directionEvents(out)).toHaveLength(1);
+  });
+
+  it("summarizes first, when a reply reaches the summary threshold, and asks no director for that move", async () => {
+    const out = await run({
+      config: enabled,
+      waits: [makeObservation(1, ["a", "b"])],
+      replies: [toolReply("a", { promptTokens: 900 }), reply("A SUMMARY"), toolReply("b")],
+      acts: [actOk(makeObservation(2, ["a", "b"])), actOk(terminal(3, "run_won"))],
+    });
+    expect(out.recorder.turns.map((turn) => turn.kind)).toEqual(["move", "summary", "move"]);
+    expect(directionEvents(out)).toEqual([]);
+    expect(String(messagesAt(out.model, 2)[1]?.content)).not.toContain("## Direction");
+  });
+
+  it("repeats the latest direction in the summary reset, and asks again after the reset", async () => {
+    const out = await run({
+      config: enabled,
+      waits: [makeObservation(1, ["a", "b"])],
+      replies: [
+        toolReply("a", { promptTokens: 320 }),
+        callReply(GIVE_DIRECTION, { direction: "d1" }),
+        toolReply("a", { promptTokens: 900 }),
+        reply("A SUMMARY"),
+        toolReply("a", { promptTokens: 320 }),
+        callReply(GIVE_DIRECTION, { direction: "d2" }),
+        toolReply("b"),
+      ],
+      acts: [
+        actOk(makeObservation(2, ["a", "b"])),
+        actOk(makeObservation(3, ["a", "b"])),
+        actOk(makeObservation(4, ["a", "b"])),
+        actOk(terminal(5, "run_won")),
+      ],
+    });
+    expect(out.summary.summaries).toBe(1);
+    expect(out.recorder.turns.map((turn) => turn.kind)).toEqual([
+      "move",
+      "direction",
+      "move",
+      "summary",
+      "move",
+      "direction",
+      "move",
+    ]);
+    expect(messagesAt(out.model, 4)).toHaveLength(2);
+    expect(String(messagesAt(out.model, 4)[1]?.content)).toContain("## Direction\nd1");
+    expect(String(messagesAt(out.model, 6).at(-1)?.content)).toContain("## Direction\nd2");
+    expect(directionEvents(out).map((event) => event.text)).toEqual(["d1", "d2"]);
+  });
+
+  it("records the hit odds' bust chance in the round record, and keeps the odds out of the model's view", async () => {
+    const hitOdds: HitOdds = { score: 12, maxScore: 21, shrouded: false, drawCount: 37, bustCount: 13, next: null };
+    const out = await run({
+      config: enabled,
+      waits: [
+        makeObservation(1, ["hit", "stand"], {
+          run: runState("upward", 1),
+          encounter: encounterState({
+            player: sideState({ hp: 20, maxHp: 20, score: 12, maxScore: 21 }),
+            opponentSide: sideState({ hp: 20, maxHp: 20 }),
+          }),
+        }),
+      ],
+      replies: [toolReply("hit")],
+      acts: [
+        {
+          observation: terminal(2, "run_won"),
+          log: [
+            {
+              kind: "game",
+              event: "round",
+              text: "round",
+              data: {
+                winner: "you",
+                damage: 4,
+                blackjack: false,
+                spades: 0,
+                diamonds: 0,
+                hearts: 0,
+                everything: 0,
+                additional: 0,
+                multiplier: 1,
+                youScore: 19,
+                foeScore: 14,
+                youBusted: false,
+                foeBusted: false,
+              },
+            },
+          ],
+          odds: hitOdds,
+        },
+      ],
+    });
+    expect(out.summary.outcome).toBe("won");
+    const rounds = out.recorder.records as RoundRecord[];
+    expect(rounds).toHaveLength(1);
+    expect(rounds[0]?.hits[0]?.bustChance).toBeCloseTo(13 / 37, 10);
+    expect(JSON.stringify([out.model.requests, out.recorder.turns, out.viewer.events])).not.toContain("bustCount");
+  });
+
+  it("asks no director and writes no round records when direction is off", async () => {
+    const out = await run({
+      config: { summarizeAtTokens: 800 },
+      waits: [makeObservation(1, ["a", "b"])],
+      replies: [toolReply("a", { promptTokens: 320 }), toolReply("b")],
+      acts: [actOk(makeObservation(2, ["a", "b"])), actOk(terminal(3, "run_won"))],
+    });
+    expect(out.model.requests).toHaveLength(2);
+    expect(out.recorder.turns.map((turn) => turn.kind)).toEqual(["move", "move"]);
+    expect(out.recorder.records).toEqual([]);
+    expect(directionEvents(out)).toEqual([]);
   });
 });
 
