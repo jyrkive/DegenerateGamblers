@@ -1098,17 +1098,25 @@ func _burn_of(id: int) -> Dictionary:
 # no later than the burn, when the burned card was in that side's play pile, and only when that card's effect is in
 # OPPOSING_BURNER_IDS. A burn first seen in the discard phase names no cause, since nothing there burns a card because
 # the other side played one (see _burn_cause).
+# The prefix is the side the line is about. With a cause, it is the side that played the cause (the other side from
+# the burned card), and the burned card is named with its owner: "your" or "the foe's". With no cause, it is the
+# side whose card was burned, and the card is named plainly.
 func _burn_text(gone: Dictionary, burn: Dictionary, burn_frame: int, in_discard: bool) -> String:
 	var who: String = gone["who"]
 	var name := _visible_name(gone["name"])
 	var shredded: bool = bool(burn.get("shredded", false))
 	var verb := "shredded" if shredded else "burned"
 	var cause := _burn_cause(gone, burn, burn_frame, in_discard)
-	var text := "%s: %s" % [who, cause]
+	var text: String
 	if cause == "":
 		text = "%s: %s was %s" % [who, name, verb]
 	else:
-		text = "%s: %s %s %s" % [who, cause, verb, name]
+		# The cause is a card of the other side, so the prefix is that side, and the burned card carries its owner.
+		var burner: String = FOE if bool(gone.get("is_player", false)) else YOU
+		var card_whose := "your" if bool(gone.get("is_player", false)) else "the foe's"
+		var card_name: String = gone["name"]
+		var burned_label := "%s %s" % [card_whose, card_name if card_name != "" else "hidden card"]
+		text = "%s: %s %s %s" % [burner, cause, verb, burned_label]
 	if shredded:
 		# The count is given because the deck is now one card shorter, and the run deck is only diffed outside an
 		# encounter (the game rewrites macro.player_deck at the encounter's end, so the diff cannot see this). The
