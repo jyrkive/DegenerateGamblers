@@ -6,6 +6,7 @@ import {
   MemorySearchError,
   parsePathArray,
   renderMemory,
+  sampleMemories,
   searchMemories,
   type SearchModel,
   type SearchReply,
@@ -84,6 +85,94 @@ describe("chunkMemories", () => {
 
   it("keeps the order of the memories", () => {
     expect(chunkMemories([c, a, b], 10000)).toEqual([[c, a, b]]);
+  });
+});
+
+// A random number source that gives the same numbers for the same seed: the Park-Miller generator. The seed is positive.
+function seededRandom(seed: number): () => number {
+  let state = seed;
+  return () => {
+    state = (state * 16807) % 2147483647;
+    return state / 2147483647;
+  };
+}
+
+// A random number source that gives the numbers in turn, then starts again.
+function sequenced(numbers: readonly number[]): () => number {
+  let index = 0;
+  return () => {
+    const value = numbers[index % numbers.length] ?? 0;
+    index += 1;
+    return value;
+  };
+}
+
+// The rendered size of a sample as chunkMemories measures it: the texts joined by a blank line.
+function sampleSize(memories: readonly Memory[]): number {
+  return memories.reduce((size, item, index) => size + (index > 0 ? 2 : 0) + renderMemory(item).length, 0);
+}
+
+describe("sampleMemories", () => {
+  const a = memory("a");
+  const b = memory("b");
+  const c = memory("c");
+  const big = memory("big", { text: "x".repeat(500) });
+
+  it("keeps every memory with text, in the order given, when they all fit", () => {
+    const parent = memory("cards", { text: "" });
+    expect(sampleMemories([c, parent, a, b], 100000, () => 0.5)).toEqual([c, a, b]);
+  });
+
+  it("gives no memories for no memories, or for memories that all have empty text", () => {
+    expect(sampleMemories([], 100, () => 0.5)).toEqual([]);
+    expect(sampleMemories([memory("cards", { text: "" })], 100, () => 0.5)).toEqual([]);
+  });
+
+  it("keeps the sample within the budget, measured as chunkMemories measures it", () => {
+    const memories = [a, b, c, big, memory("d"), memory("e", { text: "y".repeat(120) })];
+    for (const budget of [50, 150, 300, 600, 1000]) {
+      const sample = sampleMemories(memories, budget, seededRandom(budget));
+      expect(sampleSize(sample)).toBeLessThanOrEqual(budget);
+    }
+  });
+
+  it("takes a sample that fits its budget in one chunk of that size", () => {
+    const memories = [a, b, c, memory("d"), memory("e")];
+    const budget = pairSize(a, b) + 1;
+    const sample = sampleMemories(memories, budget, seededRandom(7));
+    expect(sample.length).toBeGreaterThan(0);
+    expect(chunkMemories(sample, budget)).toHaveLength(1);
+  });
+
+  it("takes at least one memory, even one longer than the budget", () => {
+    expect(sampleMemories([big], 10, () => 0.5)).toEqual([big]);
+    expect(sampleMemories([a, big], 1, () => 0.5)).toHaveLength(1);
+  });
+
+  it("skips a memory that would overflow and still takes a later one that fits", () => {
+    // The numbers are drawn in the order given, so the shuffled order is a, big, b. a is taken, big overflows and is
+    // skipped, and b still fits within the budget of a and b side by side.
+    const sample = sampleMemories([a, big, b], pairSize(a, b), sequenced([0.1, 0.2, 0.3]));
+    expect(sample).toEqual([a, b]);
+  });
+
+  it("gives the same sample for the same numbers, and a fixed sample for a rng that always gives the same number", () => {
+    const memories = [a, b, c, memory("d"), memory("e"), memory("f")];
+    const budget = pairSize(a, b);
+    expect(sampleMemories(memories, budget, seededRandom(42))).toEqual(
+      sampleMemories(memories, budget, seededRandom(42)),
+    );
+    expect(sampleMemories(memories, budget, () => 0)).toEqual([a, b]);
+  });
+
+  it("draws from the memories in a shuffled order, so the samples differ between random numbers", () => {
+    const memories = [a, b, c, memory("d"), memory("e"), memory("f")];
+    const budget = pairSize(a, b);
+    const samples = new Set<string>();
+    for (let seed = 1; seed <= 20; seed += 1) {
+      samples.add(sampleMemories(memories, budget, seededRandom(seed)).map((item) => item.path).join(","));
+    }
+    expect(samples.size).toBeGreaterThan(1);
   });
 });
 

@@ -89,6 +89,8 @@ export interface ProvisionalCard extends CardBase {
   reasoning: string;
   text: string;
   streamKey: string | null;
+  // The memory searches the director has started since its last request. The card's progress line shows them.
+  searches: number;
 }
 
 export const PROVISIONAL_KEY = "ps";
@@ -322,8 +324,9 @@ function isAuxiliaryKind(kind: TurnKind): boolean {
 }
 
 // A request starts. A direction's request restarts the provisional direction card empty, so no text of an earlier request
-// shows as this one's. Any other request except a memory search comes after the director's conversation, so a direction
-// card still there never got its direction, and it goes.
+// shows as this one's, and its search count starts again. A memory search counts on that card. Any other request except
+// a memory search comes after the director's conversation, so a direction card still there never got its direction, and
+// it goes.
 function requested(state: FeedState, event: Extract<ViewerEvent, { type: "request_started" }>): FeedState {
   const next: FeedState = {
     ...state,
@@ -335,7 +338,7 @@ function requested(state: FeedState, event: Extract<ViewerEvent, { type: "reques
     return restartedDirection(next);
   }
   if (event.kind === "memory_search") {
-    return next;
+    return searchStarted(next, event.t);
   }
   return withoutProvisional(next, "direction");
 }
@@ -345,7 +348,19 @@ function restartedDirection(state: FeedState): FeedState {
   if (current === null) {
     return state;
   }
-  return withCard(state, { ...current, reasoning: "", text: "", streamKey: null });
+  return withCard(state, { ...current, reasoning: "", text: "", streamKey: null, searches: 0 });
+}
+
+// A memory search of the director: one more on the direction card's progress line. The card is made empty when it is not
+// there yet, so the progress shows at once. The director's text is done while it searches, so the caret stops. The
+// search's own text and reply are never shown.
+function searchStarted(state: FeedState, t: number): FeedState {
+  const current = findProvisional(state, "direction");
+  const card: ProvisionalCard =
+    current === null
+      ? { kind: "provisional", key: PROVISIONAL_KEY, source: "direction", t, reasoning: "", text: "", streamKey: null, searches: 1 }
+      : { ...current, streamKey: null, searches: current.searches + 1 };
+  return withCard(state, card);
 }
 
 function replied(state: FeedState, event: Extract<ViewerEvent, { type: "reply" }>): FeedState {
@@ -396,16 +411,25 @@ function replied(state: FeedState, event: Extract<ViewerEvent, { type: "reply" }
   });
 }
 
-// The director's reply. Its reasoning goes to the provisional direction card, and is kept for the direction card that
-// the reply may give. A replay has no provisional card, so the reply's reasoning is the only source there.
+// The director's reply. It makes the provisional direction card when none is there (a replay, or a view that joined
+// mid-direction), and otherwise updates it. The reply's text is the request's full text, so it replaces any text streamed
+// for the request, unless the reply has none. The reasoning is kept for the direction card that the reply may give.
 function repliedDirection(state: FeedState, event: Extract<ViewerEvent, { type: "reply" }>): FeedState {
-  const provisional = findProvisional(state, "direction");
-  const reasoning = event.reasoning ?? provisional?.reasoning ?? null;
+  const current = findProvisional(state, "direction");
+  const reasoning = event.reasoning ?? current?.reasoning ?? null;
+  const text = event.content === null || event.content === "" ? (current?.text ?? "") : event.content;
   const next: FeedState = { ...state, directorReasoning: reasoning };
-  if (provisional === null) {
-    return next;
-  }
-  return withCard(next, { ...provisional, reasoning: event.reasoning ?? provisional.reasoning, streamKey: null });
+  const card: ProvisionalCard = {
+    kind: "provisional",
+    key: PROVISIONAL_KEY,
+    source: "direction",
+    t: current?.t ?? event.t,
+    reasoning: reasoning ?? "",
+    text,
+    streamKey: null,
+    searches: current?.searches ?? 0,
+  };
+  return withCard(next, card);
 }
 
 // Streamed text. A move's reasoning goes to its decision card; a summary's and a direction's go to the provisional card.
@@ -453,6 +477,7 @@ function streamedProvisional(
     reasoning: (continuing ? current.reasoning : "") + event.reasoning,
     text: (continuing ? current.text : "") + event.content,
     streamKey,
+    searches: current?.searches ?? 0,
   };
   return withCard(state, provisional);
 }

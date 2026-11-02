@@ -154,7 +154,7 @@ function setupElement(card: SetupCard): HTMLElement {
 }
 
 // The summary or direction being written. Its reasoning shows dimmed until its text starts; the caret follows the text
-// that is arriving.
+// that is arriving. A director's memory searches show a progress line under the text.
 function provisionalElement(card: ProvisionalCard): HTMLElement {
   const node = el("div", `card ${card.source} provisional`);
   node.dataset.key = card.key;
@@ -173,6 +173,9 @@ function provisionalElement(card: ProvisionalCard): HTMLElement {
       appendCaret(text, caretElement());
     }
     node.append(text);
+  }
+  if (card.searches > 0) {
+    node.append(el("div", "search-progress", `Searching memories… (request ${String(card.searches)})`));
   }
   return node;
 }

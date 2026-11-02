@@ -541,17 +541,23 @@ describe("direction and memory search", () => {
     expect(currentDecision(state)).toMatchObject({ reasoning: null, thinkingMs: 0 });
   });
 
-  it("does not start a provisional summary card for a direction reply", () => {
+  it("shows a direction reply's reasoning on a provisional direction card, never a summary card", () => {
     const state = run(emptyFeed(), [
       started(),
       { type: "request_started", seq: 1, kind: "direction", attempt: 1, t: 1200 },
-      reply(1, 1300, { kind: "direction", reasoning: "r" }),
+      reply(1, 1300, { kind: "direction", reasoning: "r", content: null }),
     ]);
-    expect(state.cards).toEqual([]);
+    expect(state.cards).toEqual([
+      { kind: "provisional", key: "ps", t: 1300, source: "direction", reasoning: "r", text: "", streamKey: null, searches: 0 },
+    ]);
   });
 });
 
 describe("director's text", () => {
+  function searchStarted(attempt: number, t: number): ViewerEvent {
+    return { type: "request_started", seq: 1, kind: "memory_search", attempt, t };
+  }
+
   function directorStarted(attempt: number, t: number): ViewerEvent {
     return { type: "request_started", seq: 1, kind: "direction", attempt, t };
   }
@@ -616,17 +622,14 @@ describe("director's text", () => {
     expect(provisionalCard(state)).toMatchObject({ text: "second", streamKey: "1/2/1" });
   });
 
-  it("leaves the provisional card alone while a memory search runs", () => {
+  it("keeps the director's text while its memory search runs, counting the search instead of showing it", () => {
     let state = run(emptyFeed(), [started(), observation(1, 1100), directorStarted(1, 1200), directorDelta(1, { content: "Play" })]);
-    state = run(state, [
-      { type: "request_started", seq: 1, kind: "memory_search", attempt: 2, t: 1300 },
-      directorDelta(2, { kind: "memory_search", content: '["floor/tavern"]' }),
-    ]);
-    expect(provisionalCard(state)).toMatchObject({ source: "direction", text: "Play", streamKey: "1/1/1" });
+    state = run(state, [searchStarted(2, 1300), directorDelta(2, { kind: "memory_search", reasoning: "looking", content: '["floor/tavern"]' })]);
+    expect(provisionalCard(state)).toMatchObject({ source: "direction", text: "Play", reasoning: "", streamKey: null, searches: 1 });
     expect(state.touched).toEqual([]);
 
-    state = run(state, [reply(1, 1400, { attempt: 2, kind: "memory_search", reasoning: null, content: '["floor/tavern"]' })]);
-    expect(provisionalCard(state)).toMatchObject({ text: "Play", streamKey: "1/1/1" });
+    state = run(state, [reply(1, 1400, { attempt: 2, kind: "memory_search", reasoning: "looking", content: '["floor/tavern"]' })]);
+    expect(provisionalCard(state)).toMatchObject({ text: "Play", searches: 1 });
     expect(state.touched).toEqual([]);
   });
 
@@ -697,6 +700,78 @@ describe("director's text", () => {
   it("gives a direction card no reasoning when its director sent none", () => {
     const state = run(emptyFeed(), [started(), observation(1, 1100), { type: "direction", seq: 1, text: "Hold.", t: 1200 }]);
     expect(directionCard(state)).toMatchObject({ kind: "direction", reasoning: null });
+  });
+
+  it("makes the provisional direction card from a direction reply when nothing streamed, as a reload or replay has it", () => {
+    const state = run(emptyFeed(), [
+      started(),
+      observation(1, 1100),
+      directorStarted(1, 1200),
+      reply(1, 1300, { kind: "direction", reasoning: "replayed thoughts", content: "Let me look." }),
+    ]);
+    expect(provisionalCard(state)).toMatchObject({
+      source: "direction",
+      reasoning: "replayed thoughts",
+      text: "Let me look.",
+      streamKey: null,
+      searches: 0,
+    });
+    expect(state.touched).toEqual(["ps"]);
+  });
+
+  it("replaces the text streamed for a direction request with the reply's full text, without appending or duplicating", () => {
+    const state = run(emptyFeed(), [
+      started(),
+      observation(1, 1100),
+      directorStarted(1, 1200),
+      directorDelta(1, { reasoning: "weigh", content: "Let" }),
+      reply(1, 1300, { kind: "direction", reasoning: "weigh", content: "Let me look." }),
+    ]);
+    expect(provisionalCard(state)).toMatchObject({ reasoning: "weigh", text: "Let me look.", streamKey: null });
+    expect(state.cards.filter((card) => card.kind === "provisional")).toHaveLength(1);
+  });
+
+  it("keeps the streamed text when the direction reply has no text", () => {
+    const state = run(emptyFeed(), [
+      started(),
+      observation(1, 1100),
+      directorStarted(1, 1200),
+      directorDelta(1, { content: "Let me look." }),
+      reply(1, 1300, { kind: "direction", reasoning: null, content: "" }),
+    ]);
+    expect(provisionalCard(state)).toMatchObject({ text: "Let me look.", streamKey: null });
+  });
+
+  it("counts a director's memory searches on its card, and a search with no card yet makes one", () => {
+    let state = run(emptyFeed(), [started(), observation(1, 1100), searchStarted(2, 1200)]);
+    expect(provisionalCard(state)).toMatchObject({ source: "direction", reasoning: "", text: "", streamKey: null, searches: 1 });
+    expect(state.touched).toEqual(["ps"]);
+
+    state = run(state, [searchStarted(3, 1300), searchStarted(4, 1400)]);
+    expect(provisionalCard(state)).toMatchObject({ searches: 3 });
+  });
+
+  it("shows a replayed director's reasoning and search count, then restarts the count with its next request, then gives its direction", () => {
+    let state = run(emptyFeed(), [
+      started(),
+      observation(1, 1100),
+      directorStarted(1, 1200),
+      reply(1, 1300, { kind: "direction", reasoning: "search for it", content: null }),
+      searchStarted(2, 1400),
+      searchStarted(3, 1500),
+      searchStarted(4, 1600),
+    ]);
+    expect(provisionalCard(state)).toMatchObject({ reasoning: "search for it", searches: 3, streamKey: null });
+
+    state = run(state, [directorStarted(5, 1700)]);
+    expect(provisionalCard(state)).toMatchObject({ reasoning: "", text: "", searches: 0, streamKey: null });
+
+    state = run(state, [
+      reply(1, 1800, { attempt: 5, kind: "direction", reasoning: "final", content: null }),
+      { type: "direction", seq: 1, text: "Hold.", t: 1900 },
+    ]);
+    expect(provisionalCard(state)).toBeUndefined();
+    expect(directionCard(state)).toMatchObject({ kind: "direction", reasoning: "final", text: "Hold." });
   });
 });
 

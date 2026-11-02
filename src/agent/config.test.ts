@@ -161,6 +161,8 @@ describe("loadAgentConfig direction", () => {
     expect(config.direction.maxOutputTokens).toBe(16384);
     expect(config.direction.maxToolRounds).toBe(8);
     expect(config.direction.searchChunkChars).toBe(40000);
+    expect(config.direction.searchSampleChars).toBe(40000);
+    expect(config.direction.searchReasoningEffort).toBe("low");
     expect(config.direction.digestRounds).toBe(12);
   });
 
@@ -188,6 +190,10 @@ describe("loadAgentConfig direction", () => {
       { ...direction, maxOutputTokens: 0 },
       { ...direction, maxToolRounds: 1.5 },
       { ...direction, searchChunkChars: -1 },
+      { ...direction, searchSampleChars: 0 },
+      { ...direction, searchSampleChars: 1.5 },
+      { ...direction, searchReasoningEffort: "extreme" },
+      { ...direction, searchReasoningEffort: null },
       { ...direction, digestRounds: 0 },
       { ...direction, model: "other/model" },
     ];
@@ -195,10 +201,21 @@ describe("loadAgentConfig direction", () => {
       await writeFile(path, JSON.stringify({ ...original, direction: block }));
       await expect(loadAgentConfig(path)).rejects.toThrow(/direction/);
     }
-    const withoutKey: Record<string, unknown> = { ...direction };
-    delete withoutKey.digestRounds;
-    await writeFile(path, JSON.stringify({ ...original, direction: withoutKey }));
-    await expect(loadAgentConfig(path)).rejects.toThrow(/digestRounds/);
+    for (const key of ["digestRounds", "searchSampleChars", "searchReasoningEffort"]) {
+      const withoutKey: Record<string, unknown> = Object.fromEntries(Object.entries(direction).filter(([name]) => name !== key));
+      await writeFile(path, JSON.stringify({ ...original, direction: withoutKey }));
+      await expect(loadAgentConfig(path)).rejects.toThrow(new RegExp(key));
+    }
+  });
+
+  it("accepts every reasoning effort for the memory search, as it does for the player", async () => {
+    const original = await committedConfig();
+    const path = join(dir, "agent.json");
+    const direction = { ...(original.direction as Record<string, unknown>) };
+    for (const effort of REASONING_EFFORTS) {
+      await writeFile(path, JSON.stringify({ ...original, direction: { ...direction, searchReasoningEffort: effort } }));
+      expect((await loadAgentConfig(path)).direction.searchReasoningEffort).toBe(effort);
+    }
   });
 
   it("accepts thresholds up to 1 and an empty list, and a disabled block", async () => {

@@ -29,7 +29,9 @@ export type MemoryConfig = z.infer<typeof memoryConfigSchema>;
 // fractions of summarizeAtTokens at which a direction is due, each in (0,1], strictly ascending. searchPromptFile is the
 // system prompt of the memory search subagent. maxToolRounds bounds the director's tool rounds before it must give its
 // direction, searchChunkChars is the size of one search request's memory chunk, and digestRounds the number of recent
-// rounds the statistics report lists.
+// rounds the statistics report lists. A search over every memory (empty path) reads a random sample of at most
+// searchSampleChars rendered characters of them, and searchReasoningEffort is the reasoning effort of the search's
+// requests (the player's reasoningEffort is used by the director's).
 export const directionConfigSchema = z
   .object({
     enabled: z.boolean(),
@@ -39,6 +41,8 @@ export const directionConfigSchema = z
     maxOutputTokens: z.number().int().positive(),
     maxToolRounds: z.number().int().positive(),
     searchChunkChars: z.number().int().positive(),
+    searchSampleChars: z.number().int().positive(),
+    searchReasoningEffort: z.enum(REASONING_EFFORTS),
     digestRounds: z.number().int().positive(),
   })
   .strict()
@@ -67,6 +71,8 @@ export const DISABLED_DIRECTION_CONFIG: DirectionConfig = {
   maxOutputTokens: 16384,
   maxToolRounds: 8,
   searchChunkChars: 40000,
+  searchSampleChars: 40000,
+  searchReasoningEffort: "low",
   digestRounds: 12,
 };
 

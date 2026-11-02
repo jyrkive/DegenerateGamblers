@@ -12,7 +12,7 @@ import type { AgentConfig } from "./config.js";
 import type { ActRecord, TurnRecord, TurnUsage } from "./loop.js";
 import { modelObservation } from "./model-view.js";
 import { alwaysMemoriesSection, memoryIndexSection } from "./prompt.js";
-import { searchMemories, type SearchModel, type SearchReply } from "./memory-search.js";
+import { sampleMemories, searchMemories, type SearchModel, type SearchReply } from "./memory-search.js";
 
 export const SEARCH_MEMORIES = "search_memories";
 export const READ_MEMORIES = "read_memories";
@@ -57,7 +57,8 @@ export interface RequestMeta {
 }
 
 export interface DirectionDeps {
-  // The run's config: the model, reasoning effort, sampling and routing are the player's; direction holds the rest.
+  // The run's config: the model, reasoning effort, sampling and routing are the player's; direction holds the rest. The
+  // memory search's requests take direction.searchReasoningEffort instead of the player's reasoning effort.
   config: AgentConfig;
   // The director's system prompt, and the memory search's.
   systemPrompt: string;
@@ -70,6 +71,8 @@ export interface DirectionDeps {
   record(turn: TurnRecord): Promise<void>;
   // The clock, in milliseconds. It times a failed request, which has no latency of its own.
   now(): number;
+  // A random number in [0, 1) for the sample of a search over every memory. Defaults to Math.random.
+  random?: () => number;
 }
 
 // Splits a summary-due threshold sequence into the prompt-token limits of the history segment. Each threshold fires once
@@ -158,18 +161,18 @@ const REMINDER = `Reply by calling ${GIVE_DIRECTION} with your direction. A repl
 const FORCED_NOTE = `Your tool rounds are used up. Call ${GIVE_DIRECTION} now with your direction; no other tool is available.`;
 const GIVE_REFUSED = `${GIVE_DIRECTION} needs a direction: a non-empty string. Call it again with the direction.`;
 const NO_MEMORY_TOOLS = "The memory tools are off in this run.";
-const SEARCH_ARGUMENTS = `${SEARCH_MEMORIES} needs path (text; empty for every memory) and criteria (text).`;
+const SEARCH_ARGUMENTS = `${SEARCH_MEMORIES} needs path (text; empty for a random sample of all memories) and criteria (text).`;
 const READ_ARGUMENTS = `${READ_MEMORIES} needs paths: a list of memory paths.`;
 
 const SEARCH_TOOL: ToolSpec = {
   name: SEARCH_MEMORIES,
   description:
     "Find the memories under a path that match the criteria. Each match comes with its path, title and full text. " +
-    "The path names a memory: its child memories at any depth are searched; empty searches every memory.",
+    "The path names a memory: its child memories at any depth are searched; empty searches a random sample of all memories.",
   parameters: {
     type: "object",
     properties: {
-      path: { type: "string", description: "The memory whose descendants to search; empty for every memory." },
+      path: { type: "string", description: "The memory whose descendants to search; empty for a random sample of all memories." },
       criteria: { type: "string", description: "What the memories must say or be about." },
     },
     required: ["path", "criteria"],
@@ -293,7 +296,7 @@ class Director {
     const request: ChatRequest = {
       model: config.model,
       messages,
-      reasoningEffort: config.reasoningEffort,
+      reasoningEffort: kind === "memory_search" ? config.direction.searchReasoningEffort : config.reasoningEffort,
       maxOutputTokens: config.direction.maxOutputTokens,
       temperature: config.temperature,
       providerRouting: config.providerRouting,
@@ -335,7 +338,9 @@ class Director {
     }
   }
 
-  // Finds the memories under a path that match the criteria. A failed search is a result, and the director carries on.
+  // Finds the memories under a path that match the criteria. An empty path searches a random sample of every memory with
+  // text (sampleMemories, within searchSampleChars); a path searches all of its descendants. A failed search is a result,
+  // and the director carries on.
   private async search(args: unknown): Promise<string> {
     const input = searchArguments(args);
     if (input === null) {
@@ -345,11 +350,17 @@ class Director {
     if (store === null) {
       return NO_MEMORY_TOOLS;
     }
-    const memories = store.descendants(input.path);
+    const all = store.descendants(input.path);
     const label = input.path === "" ? "any path" : `"${input.path}"`;
-    if (memories.length === 0) {
+    if (all.length === 0) {
       return `No memories under ${label}.`;
     }
+    const sampled = input.path === "";
+    const withText = all.filter((memory) => memory.text.length > 0);
+    const memories = sampled
+      ? sampleMemories(withText, this.deps.config.direction.searchSampleChars, this.deps.random ?? Math.random)
+      : all;
+    const notes = sampled ? [sampleNote(memories.length, withText.length)] : [];
     try {
       const found = await searchMemories(memories, input.criteria, {
         model: this.searchModel(),
@@ -358,11 +369,11 @@ class Director {
       });
       const matches = found.paths.flatMap((path) => memories.filter((memory) => memory.path === path));
       if (matches.length === 0) {
-        return `No memory under ${label} matches "${input.criteria}".`;
+        return [...notes, `No memory under ${label} matches "${input.criteria}".`].join("\n\n");
       }
-      return [`Matches (${String(matches.length)}):`, memoriesResult(matches, [])].join("\n\n");
+      return [...notes, `Matches (${String(matches.length)}):`, memoriesResult(matches, [])].join("\n\n");
     } catch (error: unknown) {
-      return `The search failed: ${describe(error)}`;
+      return [...notes, `The search failed: ${describe(error)}`].join("\n\n");
     }
   }
 
@@ -471,6 +482,11 @@ function toolMessage(call: ToolCall, content: string): ChatMessage {
     message.toolCallId = call.id;
   }
   return message;
+}
+
+// The first line of a search over every memory's result: how much of the memories it covered.
+function sampleNote(sampled: number, total: number): string {
+  return `Searched a random sample of ${String(sampled)} of ${String(total)} memories (path was empty); for performance reasons, don't repeat the search.`;
 }
 
 // The memories as a tool result: one block each, in order, within TOOL_RESULT_CHARS. The ones that do not fit are named,

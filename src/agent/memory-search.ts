@@ -117,6 +117,39 @@ export function chunkMemories(memories: readonly Memory[], chunkChars: number): 
   return chunks;
 }
 
+// A random sample of the memories with text, for a search over every memory. The memories are taken in a shuffled order,
+// and each is kept while the sample's rendered size (measured as chunkMemories measures it, so a sample within maxChars
+// is one chunk) stays within maxChars. A memory that would overflow is skipped and the later ones are still tried. The
+// first memory taken is always kept, even when it alone exceeds maxChars. The sample keeps the order of the memories
+// given. random gives numbers in [0, 1); the same numbers give the same sample.
+export function sampleMemories(
+  memories: readonly Memory[],
+  maxChars: number,
+  random: () => number = Math.random,
+): Memory[] {
+  const eligible = memories.filter((memory) => memory.text.length > 0);
+  const taken = new Set<Memory>();
+  let size = 0;
+  for (const memory of shuffled(eligible, random)) {
+    const length = renderMemory(memory).length;
+    const grown = taken.size === 0 ? length : size + SEPARATOR.length + length;
+    if (taken.size > 0 && grown > maxChars) {
+      continue;
+    }
+    taken.add(memory);
+    size = grown;
+  }
+  return eligible.filter((memory) => taken.has(memory));
+}
+
+// A shuffled copy of the items: each item gets a random key and they are sorted by it.
+function shuffled<T>(items: readonly T[], random: () => number): T[] {
+  return items
+    .map((item) => ({ item, key: random() }))
+    .sort((first, second) => first.key - second.key)
+    .map((keyed) => keyed.item);
+}
+
 // One memory as the model reads it: its path and title, its conditions in the index's format, then its text.
 export function renderMemory(memory: Memory): string {
   const conditions = memory.conditions.length === 0 ? "none" : memory.conditions.map(conditionKey).join(", ");

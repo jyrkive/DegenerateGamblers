@@ -72,6 +72,8 @@
     "maxOutputTokens": 16384,
     "maxToolRounds": 8,
     "searchChunkChars": 40000,
+    "searchSampleChars": 40000,
+    "searchReasoningEffort": "low",
     "digestRounds": 12
   }
 }

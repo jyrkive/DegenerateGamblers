@@ -478,6 +478,12 @@ h2 {
   color: var(--direction);
 }
 
+.search-progress {
+  margin-top: 6px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
 .reasoning.dimmed {
   color: var(--muted);
 }

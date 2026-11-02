@@ -15,6 +15,7 @@ import {
   type RequestMeta,
 } from "./direction.js";
 import type { DirectionConfig } from "./config.js";
+import { renderMemory } from "./memory-search.js";
 import { ENABLED_DIRECTION_CONFIG, callReply, makeObservation, reply, runState, testConfig } from "./test-support.js";
 
 function at<T>(items: readonly T[], index: number): T {
@@ -40,7 +41,7 @@ interface Harness {
 // an Error reply makes that request fail.
 function harness(
   replies: (ChatResult | Error)[],
-  options: { store?: MemoryStore | null; direction?: Partial<DirectionConfig> } = {},
+  options: { store?: MemoryStore | null; direction?: Partial<DirectionConfig>; random?: () => number } = {},
 ): Harness {
   const queue = [...replies];
   const requests: ChatRequest[] = [];
@@ -65,8 +66,26 @@ function harness(
       return Promise.resolve();
     },
     now: () => 0,
+    random: options.random ?? Math.random,
   };
   return { deps, requests, metas, turns };
+}
+
+// The first line of a search over every memory's result, for a store of `total` memories all sampled.
+function sampleLine(sampled: number, total: number): string {
+  return `Searched a random sample of ${String(sampled)} of ${String(total)} memories (path was empty); for performance reasons, don't repeat the search.`;
+}
+
+// A store of count memories under notes/, m1 to mN, each with a short text.
+function storeOf(count: number): MemoryStore {
+  const store = MemoryStore.open(":memory:", { maxTextChars: 2000 });
+  for (let index = 1; index <= count; index += 1) {
+    store.apply(
+      { op: "save", path: `notes/m${String(index)}`, title: `Memory ${String(index)}`, text: `Text ${String(index)}.`, conditions: [] },
+      { runId: null, model: null },
+    );
+  }
+  return store;
 }
 
 function directionRequest(overrides: Partial<DirectionRequest> = {}): DirectionRequest {
@@ -239,7 +258,7 @@ describe("runDirection", () => {
     const outcome = await runDirection(directionRequest(), h.deps);
     store.close();
     expect(outcome).toEqual({ kind: "given", text: "Go." });
-    expect(lastMessage(at(h.requests, 2)).content).toBe("The search failed: search down");
+    expect(lastMessage(at(h.requests, 2)).content).toBe(`${sampleLine(1, 1)}\n\nThe search failed: search down`);
     expect(h.turns.map((turn) => turn.kind)).toEqual(["direction", "memory_search", "direction"]);
   });
 
@@ -251,7 +270,75 @@ describe("runDirection", () => {
     );
     await runDirection(directionRequest(), h.deps);
     store.close();
-    expect(lastMessage(at(h.requests, 2)).content).toBe('No memory under any path matches "x".');
+    expect(lastMessage(at(h.requests, 2)).content).toBe(`${sampleLine(1, 1)}\n\nNo memory under any path matches "x".`);
+  });
+
+  it("searches a random sample of the memories when the path is empty, and says so first", async () => {
+    const store = storeOf(5);
+    // The store also holds the empty parent notes, which the sample leaves out.
+    const withText = store.list().filter((memory) => memory.text !== "");
+    // The sample budget holds exactly two memories. A rng of 0 gives every memory the same key, so the sample keeps the
+    // path order: notes/m1 and notes/m2.
+    const pair = renderMemory(at(withText, 0)).length + 2 + renderMemory(at(withText, 1)).length;
+    const h = harness(
+      [
+        callReply(SEARCH_MEMORIES, { path: "", criteria: "x" }),
+        reply('["notes/m2"]'),
+        callReply(GIVE_DIRECTION, { direction: "Go." }),
+      ],
+      { store, direction: { searchSampleChars: pair }, random: () => 0 },
+    );
+    await runDirection(directionRequest(), h.deps);
+    store.close();
+
+    const userMessage = at(at(h.requests, 1).messages, 1).content;
+    expect(userMessage).toContain("### notes/m1: Memory 1");
+    expect(userMessage).toContain("### notes/m2: Memory 2");
+    expect(userMessage).not.toContain("notes/m3");
+    expect(lastMessage(at(h.requests, 2)).content).toBe(
+      `${sampleLine(2, 5)}\n\nMatches (1):\n\n### notes/m2: Memory 2\n\nText 2.`,
+    );
+  });
+
+  it("searches every memory under a path, with no sample line, whatever the sample size", async () => {
+    const store = storeOf(5);
+    const h = harness(
+      [callReply(SEARCH_MEMORIES, { path: "notes", criteria: "x" }), reply("[]"), callReply(GIVE_DIRECTION, { direction: "Go." })],
+      { store, direction: { searchSampleChars: 1 } },
+    );
+    await runDirection(directionRequest(), h.deps);
+    store.close();
+
+    const userMessage = at(at(h.requests, 1).messages, 1).content;
+    for (let index = 1; index <= 5; index += 1) {
+      expect(userMessage).toContain(`### notes/m${String(index)}: Memory ${String(index)}`);
+    }
+    expect(lastMessage(at(h.requests, 2)).content).toBe('No memory under "notes" matches "x".');
+  });
+
+  it("says the sample covers every memory when they all fit", async () => {
+    const store = storeOf(2);
+    const h = harness(
+      [callReply(SEARCH_MEMORIES, { path: "", criteria: "x" }), reply("[]"), callReply(GIVE_DIRECTION, { direction: "Go." })],
+      { store },
+    );
+    await runDirection(directionRequest(), h.deps);
+    store.close();
+    expect(lastMessage(at(h.requests, 2)).content).toBe(`${sampleLine(2, 2)}\n\nNo memory under any path matches "x".`);
+  });
+
+  it("sends the memory search's requests with the search reasoning effort, and the director's with the player's", async () => {
+    const store = memoryStore();
+    const h = harness(
+      [callReply(SEARCH_MEMORIES, { path: "", criteria: "x" }), reply("[]"), callReply(GIVE_DIRECTION, { direction: "Go." })],
+      { store, direction: { searchReasoningEffort: "minimal" } },
+    );
+    await runDirection(directionRequest(), h.deps);
+    store.close();
+
+    expect(h.metas.map((meta) => meta.kind)).toEqual(["direction", "memory_search", "direction"]);
+    expect(h.requests.map((request) => request.reasoningEffort)).toEqual(["high", "minimal", "high"]);
+    expect(h.requests[1]?.maxOutputTokens).toBe(ENABLED_DIRECTION_CONFIG.maxOutputTokens);
   });
 });
 
