@@ -32,6 +32,10 @@ const LUCKY_CHARM_CONTROLLER_NODE := "LuckyCharmController"
 const SPIRAL_BACK_NODE := "SpiralBack"
 const DISCARD_STATE := "DiscardPhase"
 const CHARM_IDLE := "default"
+# The Chariot (card 129), and the signal its forced stand connects to before forcing (CardEffect129.gd:30).
+const CHARIOT_CARD_ID := "129"
+const CHARIOT_EFFECT_SCRIPT := "res://card_effect_resources/CardEffect129.gd"
+const ALL_STAND_EFFECTS_DONE := "all_stand_effects_completed"
 # How close a damage origin must be to a card's centre, a charm's position or the stake cost's position to be that source.
 const ORIGIN_TOLERANCE := 6.0
 # A card move's text waits until the card has stopped at its destination with its face shown: at least MOVE_MIN_FRAMES
@@ -1322,14 +1326,42 @@ func _on_has_stood(current_player: Object, other_player: Object) -> void:
 	if not is_player and _foe_stand_open:
 		_foe_stand_open = false
 		return
-	var other_key := PLAYER_RESULT if _is_player(other_player) else OPPONENT_RESULT
-	_signalled.append(_entry("stand", _stand_text(is_player, _result_stood(_live_controller(), other_key))))
+	var other_key: String = PLAYER_RESULT if _is_player(other_player) else OPPONENT_RESULT
+	var other_stood: bool = _result_stood(_live_controller(), other_key)
+	var text: String = _chariot_stand_text(is_player, other_stood) if _forced_by_chariot(current_player) else _stand_text(is_player, other_stood)
+	_signalled.append(_entry("stand", text))
 
 
 func _stand_text(is_player: bool, other_stood: bool) -> String:
 	var head := "You stood" if is_player else "Foe stood"
 	var other := "the foe" if is_player else "you"
 	return "%s; %s had %s stood" % [head, other, "already" if other_stood else "not"]
+
+
+# The Chariot forces a side to stand (CardEffect129.gd:30, DeckController.gd:2907), so the log names it as the cause.
+func _chariot_stand_text(is_player: bool, other_stood: bool) -> String:
+	var chariot: String = _card_name(CHARIOT_CARD_ID)
+	var head: String = "%s forced you to stand" % chariot if is_player else "%s forced the foe to stand" % chariot
+	var other: String = "the foe" if is_player else "you"
+	return "%s; %s had %s stood" % [head, other, "already" if other_stood else "not"]
+
+
+# A forced stand (DeckController.gd:2907) has no cause in the game's signals. The Chariot connects the forced side's
+# all_stand_effects_completed to its own effect resource before forcing (CardEffect129.gd:30), so that connection marks
+# it. Only the stood side is read: a nested force by another card can leave the other side holding one. The method name
+# is not used, because card 258 forces through the same method.
+func _forced_by_chariot(side: Object) -> bool:
+	if not side.has_signal(ALL_STAND_EFFECTS_DONE):
+		return false
+	for connection in side.get_signal_connection_list(ALL_STAND_EFFECTS_DONE):
+		var callable: Callable = connection["callable"]
+		var target: Object = callable.get_object()
+		if not is_instance_valid(target):
+			continue
+		var target_script: Variant = target.get_script()
+		if target_script is Script and (target_script as Script).resource_path == CHARIOT_EFFECT_SCRIPT:
+			return true
+	return false
 
 
 func _result_stood(controller: Variant, key: String) -> bool:
