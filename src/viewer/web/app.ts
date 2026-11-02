@@ -195,7 +195,7 @@ function renderCards(): void {
   for (const key of keys) {
     const card = feed.cards.find((candidate) => candidate.key === key);
     if (card === undefined) {
-      // The card was removed, as the provisional summary card is when the summary arrives.
+      // The card was removed, as the provisional card is when its summary or direction arrives.
       cardElements.get(key)?.remove();
       cardElements.delete(key);
       continue;

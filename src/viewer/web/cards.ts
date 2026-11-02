@@ -6,7 +6,7 @@ import {
   type FeedCard,
   type MemoryRow,
   type NoticeCard,
-  type ProvisionalSummaryCard,
+  type ProvisionalCard,
   type ResultView,
   type SetupCard,
   type SummaryCard,
@@ -110,22 +110,32 @@ function resultNodes(result: ResultView): HTMLElement[] {
 }
 
 function summaryElement(card: SummaryCard): HTMLElement {
-  return foldedElement("summary", `Summary ${String(card.index)}`, card);
+  return foldedElement("summary", `Summary ${String(card.index)}`, card, null);
 }
 
-// A direction is folded like a summary, under its own label and colour.
+// A direction is folded like a summary, under its own label and colour. The director's reasoning, when there is any, sits
+// dimmed above its text.
 function directionElement(card: DirectionCard): HTMLElement {
-  return foldedElement("direction", `Direction ${String(card.index)}`, card);
+  return foldedElement("direction", `Direction ${String(card.index)}`, card, card.reasoning);
 }
 
-// A collapsible card: the label and the first line of the text form the heading, and the full text opens under it.
-function foldedElement(kind: "summary" | "direction", label: string, card: SummaryCard | DirectionCard): HTMLElement {
+// A collapsible card: the label and the first line of the text form the heading, and the full text opens under it, after
+// the reasoning when there is one.
+function foldedElement(
+  kind: "summary" | "direction",
+  label: string,
+  card: SummaryCard | DirectionCard,
+  reasoning: string | null,
+): HTMLElement {
   const node = el("details", `card ${kind}`);
   node.dataset.key = card.key;
   const firstLine = card.text.split("\n").find((line) => line.trim() !== "") ?? "";
   const plain = markdownPlainText(firstLine);
   const preview = plain.length > 90 ? `${plain.slice(0, 90)}…` : plain;
   node.append(el("summary", "", `${label}: ${preview}`));
+  if (reasoning !== null && reasoning !== "") {
+    node.append(markdownElement(reasoning, "reasoning dimmed"));
+  }
   node.append(markdownElement(card.text, `${kind}-text`));
   return node;
 }
@@ -143,12 +153,12 @@ function setupElement(card: SetupCard): HTMLElement {
   return node;
 }
 
-// The summary being written. Its reasoning shows dimmed until the summary text starts; the caret follows the text that
-// is arriving.
-function provisionalElement(card: ProvisionalSummaryCard): HTMLElement {
-  const node = el("div", "card summary provisional");
+// The summary or direction being written. Its reasoning shows dimmed until its text starts; the caret follows the text
+// that is arriving.
+function provisionalElement(card: ProvisionalCard): HTMLElement {
+  const node = el("div", `card ${card.source} provisional`);
   node.dataset.key = card.key;
-  node.append(el("div", "summary-heading", "Summarizing…"));
+  node.append(el("div", "provisional-heading", card.source === "summary" ? "Summarizing…" : "Directing…"));
   const streaming = card.streamKey !== null;
   if (card.reasoning !== "") {
     const reasoning = markdownElement(card.reasoning, "reasoning dimmed");
@@ -158,7 +168,7 @@ function provisionalElement(card: ProvisionalSummaryCard): HTMLElement {
     node.append(reasoning);
   }
   if (card.text !== "") {
-    const text = markdownElement(card.text, "summary-text");
+    const text = markdownElement(card.text, `${card.source}-text`);
     if (streaming) {
       appendCaret(text, caretElement());
     }

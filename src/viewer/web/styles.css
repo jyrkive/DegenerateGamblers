@@ -466,9 +466,16 @@ h2 {
   padding: 4px 10px;
 }
 
-.card.summary.provisional .summary-heading {
-  color: var(--summary);
+.card.provisional .provisional-heading {
   font-weight: 600;
+}
+
+.card.summary.provisional .provisional-heading {
+  color: var(--summary);
+}
+
+.card.direction.provisional .provisional-heading {
+  color: var(--direction);
 }
 
 .reasoning.dimmed {

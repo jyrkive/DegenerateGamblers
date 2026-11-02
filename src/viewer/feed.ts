@@ -64,11 +64,13 @@ export interface SummaryCard extends CardBase {
   text: string;
 }
 
-// The director's direction, numbered within the run like a summary.
+// The director's direction, numbered within the run like a summary. `reasoning` is the director's reasoning of its last
+// request, or null when it sent none.
 export interface DirectionCard extends CardBase {
   kind: "direction";
   index: number;
   text: string;
+  reasoning: string | null;
 }
 
 export interface NoticeCard extends CardBase {
@@ -76,10 +78,14 @@ export interface NoticeCard extends CardBase {
   text: string;
 }
 
-// The summary being written, shown while its request streams. It has one fixed key and is replaced by the summary
-// card when the summary arrives, or removed when the run finishes first.
-export interface ProvisionalSummaryCard extends CardBase {
+// The summary or direction being written, shown while its request streams. `source` says which. It has one fixed key and
+// is replaced by the summary or direction card when that arrives, or removed when the run finishes first, or, for a
+// direction, when the next request that is not the director's starts.
+export type ProvisionalSource = "summary" | "direction";
+
+export interface ProvisionalCard extends CardBase {
   kind: "provisional";
+  source: ProvisionalSource;
   reasoning: string;
   text: string;
   streamKey: string | null;
@@ -87,7 +93,7 @@ export interface ProvisionalSummaryCard extends CardBase {
 
 export const PROVISIONAL_KEY = "ps";
 
-export type FeedCard = DecisionCard | SetupCard | SummaryCard | DirectionCard | NoticeCard | ProvisionalSummaryCard;
+export type FeedCard = DecisionCard | SetupCard | SummaryCard | DirectionCard | NoticeCard | ProvisionalCard;
 
 export interface Totals {
   decisions: number;
@@ -120,6 +126,8 @@ export interface FeedState {
   selectedSeq: number | null;
   totals: Totals;
   noticeCount: number;
+  // The reasoning of the director's latest reply. The direction card it is given with takes it, and it is then cleared.
+  directorReasoning: string | null;
   // The keys of the cards this event changed or added, in the order they were touched.
   touched: readonly string[];
 }
@@ -145,6 +153,7 @@ export function emptyFeed(): FeedState {
       lastPromptTokens: 0,
     },
     noticeCount: 0,
+    directorReasoning: null,
     touched: [],
   };
 }
@@ -160,12 +169,7 @@ export function applyEvent(state: FeedState, event: ViewerEvent): FeedState {
     case "observation":
       return observed(state, event.seq, event.t, event.observation, event.frame ?? null);
     case "request_started":
-      return {
-        ...state,
-        status: event.kind === "summary" ? "summarizing" : "thinking",
-        pending: { kind: event.kind, since: event.t },
-        touched: [],
-      };
+      return requested(state, event);
     case "reply":
       return replied(state, event);
     case "reply_delta":
@@ -311,10 +315,37 @@ function observed(
   };
 }
 
-// The requests that are neither a move nor a summary: the director's and the memory search's. Their seq is not a
-// decision's, so they never touch a decision card, and their prompt size is not the player's context size.
+// The requests that are neither a move nor a summary: the director's and the memory search's. They never touch a
+// decision card, and their prompt size is not the player's context size.
 function isAuxiliaryKind(kind: TurnKind): boolean {
   return kind === "direction" || kind === "memory_search";
+}
+
+// A request starts. A direction's request restarts the provisional direction card empty, so no text of an earlier request
+// shows as this one's. Any other request except a memory search comes after the director's conversation, so a direction
+// card still there never got its direction, and it goes.
+function requested(state: FeedState, event: Extract<ViewerEvent, { type: "request_started" }>): FeedState {
+  const next: FeedState = {
+    ...state,
+    status: event.kind === "summary" ? "summarizing" : "thinking",
+    pending: { kind: event.kind, since: event.t },
+    touched: [],
+  };
+  if (event.kind === "direction") {
+    return restartedDirection(next);
+  }
+  if (event.kind === "memory_search") {
+    return next;
+  }
+  return withoutProvisional(next, "direction");
+}
+
+function restartedDirection(state: FeedState): FeedState {
+  const current = findProvisional(state, "direction");
+  if (current === null) {
+    return state;
+  }
+  return withCard(state, { ...current, reasoning: "", text: "", streamKey: null });
 }
 
 function replied(state: FeedState, event: Extract<ViewerEvent, { type: "reply" }>): FeedState {
@@ -336,11 +367,14 @@ function replied(state: FeedState, event: Extract<ViewerEvent, { type: "reply" }
     status: event.kind === "summary" || auxiliary ? state.status : "acting",
     touched: [],
   };
+  if (event.kind === "direction") {
+    return repliedDirection(next, event);
+  }
   if (auxiliary) {
     return next;
   }
   if (event.kind === "summary") {
-    const provisional = findProvisional(state);
+    const provisional = findProvisional(state, "summary");
     if (provisional === null) {
       return next;
     }
@@ -362,13 +396,31 @@ function replied(state: FeedState, event: Extract<ViewerEvent, { type: "reply" }
   });
 }
 
-// Streamed text. A move's reasoning goes to its decision card; a summary's goes to the provisional summary card. Text
-// of the same request and attempt is appended; text of any other one replaces what was shown.
+// The director's reply. Its reasoning goes to the provisional direction card, and is kept for the direction card that
+// the reply may give. A replay has no provisional card, so the reply's reasoning is the only source there.
+function repliedDirection(state: FeedState, event: Extract<ViewerEvent, { type: "reply" }>): FeedState {
+  const provisional = findProvisional(state, "direction");
+  const reasoning = event.reasoning ?? provisional?.reasoning ?? null;
+  const next: FeedState = { ...state, directorReasoning: reasoning };
+  if (provisional === null) {
+    return next;
+  }
+  return withCard(next, { ...provisional, reasoning: event.reasoning ?? provisional.reasoning, streamKey: null });
+}
+
+// Streamed text. A move's reasoning goes to its decision card; a summary's and a direction's go to the provisional card.
+// Text of the same request is appended, and text of any other request replaces what was shown. A memory search's text is
+// not shown.
 function streamed(state: FeedState, event: Extract<ViewerEvent, { type: "reply_delta" }>): FeedState {
-  const streamKey = `${String(event.attempt)}/${String(event.httpAttempt)}`;
+  const attemptKey = `${String(event.attempt)}/${String(event.httpAttempt)}`;
   const next: FeedState = { ...state, touched: [] };
   if (event.kind === "summary") {
-    return streamedSummary(next, event, streamKey);
+    return streamedProvisional(next, event, "summary", attemptKey);
+  }
+  if (event.kind === "direction") {
+    // The director's requests all carry the seq of the decision they direct, and their attempts count up within one
+    // direction only, so the seq goes in the key too.
+    return streamedProvisional(next, event, "direction", `${String(event.seq)}/${attemptKey}`);
   }
   if (isAuxiliaryKind(event.kind)) {
     return next;
@@ -377,24 +429,26 @@ function streamed(state: FeedState, event: Extract<ViewerEvent, { type: "reply_d
   if (decision === null) {
     return next;
   }
-  const continuing = decision.streamKey === streamKey;
+  const continuing = decision.streamKey === attemptKey;
   return withCard(next, {
     ...decision,
     reasoning: (continuing ? (decision.reasoning ?? "") : "") + event.reasoning,
-    streamKey,
+    streamKey: attemptKey,
   });
 }
 
-function streamedSummary(
+function streamedProvisional(
   state: FeedState,
   event: Extract<ViewerEvent, { type: "reply_delta" }>,
+  source: ProvisionalSource,
   streamKey: string,
 ): FeedState {
-  const current = findProvisional(state);
+  const current = findProvisional(state, source);
   const continuing = current !== null && current.streamKey === streamKey;
-  const provisional: ProvisionalSummaryCard = {
+  const provisional: ProvisionalCard = {
     kind: "provisional",
     key: PROVISIONAL_KEY,
+    source,
     t: current?.t ?? event.t,
     reasoning: (continuing ? current.reasoning : "") + event.reasoning,
     text: (continuing ? current.text : "") + event.content,
@@ -429,7 +483,7 @@ function acted(state: FeedState, event: Extract<ViewerEvent, { type: "act_result
 
 function summarized(state: FeedState, event: Extract<ViewerEvent, { type: "summary" }>): FeedState {
   const card: SummaryCard = { kind: "summary", key: `s${String(event.index)}`, t: event.t, index: event.index, text: event.text };
-  const dropped = withoutProvisional(state);
+  const dropped = withoutProvisional(state, "summary");
   const next = withCard(dropped, card);
   return {
     ...next,
@@ -438,6 +492,7 @@ function summarized(state: FeedState, event: Extract<ViewerEvent, { type: "summa
   };
 }
 
+// The direction takes the reasoning of the director's latest reply. The provisional card that showed it goes.
 function directed(state: FeedState, event: Extract<ViewerEvent, { type: "direction" }>): FeedState {
   const card: DirectionCard = {
     kind: "direction",
@@ -445,8 +500,11 @@ function directed(state: FeedState, event: Extract<ViewerEvent, { type: "directi
     t: event.t,
     index: event.seq,
     text: event.text,
+    reasoning: state.directorReasoning,
   };
-  return withCard(state, card);
+  const dropped = withoutProvisional(state, "direction");
+  const next = withCard(dropped, card);
+  return { ...next, touched: [...dropped.touched, card.key], directorReasoning: null };
 }
 
 // The run ended. A request that failed mid-stream sends no reply to close its streaming, so every decision card still
@@ -469,20 +527,23 @@ function runFinished(state: FeedState, event: Extract<ViewerEvent, { type: "run_
   };
 }
 
-// The state without the provisional summary card. Its key is touched when the card was there, so the page drops it.
-function withoutProvisional(state: FeedState): FeedState {
-  if (findProvisional(state) === null) {
+// The state without the provisional card. With a source, the card goes only when it shows that source. Its key is touched
+// when the card was there, so the page drops it.
+function withoutProvisional(state: FeedState, source: ProvisionalSource | null = null): FeedState {
+  const card = state.cards.find((existing): existing is ProvisionalCard => existing.kind === "provisional");
+  if (card === undefined || (source !== null && card.source !== source)) {
     return { ...state, touched: [] };
   }
   return {
     ...state,
-    cards: state.cards.filter((card) => card.key !== PROVISIONAL_KEY),
+    cards: state.cards.filter((existing) => existing.key !== PROVISIONAL_KEY),
     touched: [PROVISIONAL_KEY],
   };
 }
 
-function findProvisional(state: FeedState): ProvisionalSummaryCard | null {
-  return state.cards.find((card): card is ProvisionalSummaryCard => card.kind === "provisional") ?? null;
+// The provisional card that shows this source, or null.
+function findProvisional(state: FeedState, source: ProvisionalSource): ProvisionalCard | null {
+  return state.cards.find((card): card is ProvisionalCard => card.kind === "provisional" && card.source === source) ?? null;
 }
 
 function noticed(state: FeedState, event: Extract<ViewerEvent, { type: "notice" }>): FeedState {
