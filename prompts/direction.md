@@ -12,7 +12,7 @@ You see the run's state, a statistics report (the whole run and the stretch sinc
 
 Pick the few that matter most now.
 
-- **Hits:** compare the player's hits and stands with the bust odds in the calibration table. Too timid (stands where a hit was safe) or too greedy (hits that busted at high odds).
+- **Hits:** compare the player's hits and stands with the bust odds in the calibration table. Too timid (stands where a hit was safe) or too greedy (hits that busted at high odds). A hit that cannot bust should almost always be taken, so any stand at 0% bust odds is a mistake unless the player had a reason.
 - **Sleeve:** does the player use Advantage and its sleeve cards as well as it could? Were sleeve cards spent when they didn't bring much benefit, or left in the sleeve when they'd have been worth spending?
 - **Deck:** synergies with its chips, charms and relics; which cards, or kinds of cards, to add or remove; whether to stop adding cards.
 - **Memories:** static advice about dynamic situations, notes that contradict each other, stale notes, redundant notes (a duplicate, or one that repeats what the observation or the primer already says).

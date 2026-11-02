@@ -25,7 +25,7 @@ An encounter is a game of blackjack against one foe, played in rounds. Each of y
 **Busting.** If your score goes above the max score you have busted, and a bust counts as zero when the round is compared. The Tavern's card mat says it plainly: "bust equals zero". You cannot hit while busted. If both of you bust, both count as zero, so it is a tie.
 
 **Your turn.** You can:
-- Hit: draw the top card of your draw pile onto your play pile. If the draw pile is empty, the discard pile is shuffled into it.
+- Hit: draw the top card of your draw pile onto your play pile. If the draw pile is empty, the discard pile is shuffled into it first.
 - Stand: you are done for the round. Once you stand you take no more actions that round, while the foe continues until it stands too.
 - Play a card from your sleeve (`hand`), or Exploit a played card whose effect is clickable. Both cost 1 Advantage (see below).
 - Click a Unique Chip that is clickable (`activate_relic`). This only works with some Unique Chips and costs either chips or HP.
