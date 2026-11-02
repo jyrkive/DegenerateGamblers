@@ -47,6 +47,11 @@ const MOVE_MAX_FRAMES := 30
 # the pile up to this many frames after the burn may be its cause. A card first seen later was played after the burn,
 # so it cannot have caused it.
 const BURN_CAUSE_GRACE_FRAMES := 5
+# The card effects that burn a card in the other side's play pile (CardEffect155, 190, 230, 240, 279, 282, 283). Only a
+# card of these can have burned a played card, so the cause is the newest of them rather than the newest card played.
+const OPPOSING_BURNER_IDS := ["155", "190", "230", "240", "279", "282", "283"]
+# The Glitched Card (CardEffect166), which runs the effect of the card it copied.
+const GLITCHED_CARD_ID := "166"
 # How long a value change may still be attributed to the effect that caused it, in frames. The game's effect chains
 # run one effect at a time, with awaits between them, so a cause stays the best explanation for a short while. The
 # window is short on purpose: a cause that is too old is a wrong cause, and a wrong cause is worse than none.
@@ -214,7 +219,7 @@ func finish_act(act_log: Array[Dictionary]) -> Array[Dictionary]:
 func _settle_burns() -> void:
 	for pending in _pending_burns:
 		var entry: Dictionary = pending["entry"]
-		entry["text"] = _burn_text(pending["gone"], pending["burn"], int(pending["frame"]))
+		entry["text"] = _burn_text(pending["gone"], pending["burn"], int(pending["frame"]), bool(pending["in_discard"]))
 	_pending_burns.clear()
 
 
@@ -1090,13 +1095,15 @@ func _burn_of(id: int) -> Dictionary:
 # What the log says about a card that was burned. A burn takes the card out of the encounter; a shred takes it out
 # of the run deck for good, which is the difference the agent has to know. The cause is named when it can be
 # established: the game records no cause of its own, so the bridge credits a card the other side played in this act,
-# no later than the burn, when the burned card was in that side's play pile.
-func _burn_text(gone: Dictionary, burn: Dictionary, burn_frame: int) -> String:
+# no later than the burn, when the burned card was in that side's play pile, and only when that card's effect is in
+# OPPOSING_BURNER_IDS. A burn first seen in the discard phase names no cause, since nothing there burns a card because
+# the other side played one (see _burn_cause).
+func _burn_text(gone: Dictionary, burn: Dictionary, burn_frame: int, in_discard: bool) -> String:
 	var who: String = gone["who"]
 	var name := _visible_name(gone["name"])
 	var shredded: bool = bool(burn.get("shredded", false))
 	var verb := "shredded" if shredded else "burned"
-	var cause := _burn_cause(gone, burn, burn_frame)
+	var cause := _burn_cause(gone, burn, burn_frame, in_discard)
 	var text := "%s: %s" % [who, cause]
 	if cause == "":
 		text = "%s: %s was %s" % [who, name, verb]
@@ -1121,11 +1128,17 @@ func _burn_text(gone: Dictionary, burn: Dictionary, burn_frame: int) -> String:
 # sound inference is temporal: a card played in this act by the other side, and only when the burned card was in that
 # side's play pile, which is what a card that burns another's played card targets. The cause must have been played no
 # later than the burn (plus BURN_CAUSE_GRACE_FRAMES, for the game's play effect running ahead of the card's move), so
-# the newest such card is the one taken, and a card played after the burn is never blamed for it. A wrong cause is
-# worse than none, and so is a cause the agent cannot see: a card played face down is named as "a hidden card", which
-# says nothing, so the cause is left out in that case.
-func _burn_cause(gone: Dictionary, burn: Dictionary, burn_frame: int) -> String:
+# the newest such card is the one taken, and a card played after the burn is never blamed for it. Only a card whose
+# effect is in OPPOSING_BURNER_IDS can burn a played card, so only the newest of those is taken. A burn first seen in
+# the discard phase has no cause: nothing there burns a card because the other side played one. Its burns are the
+# card's own discard burns and the start-of-round self-burns of cards 129 and 280 (CardEffect129.gd:24,
+# CardEffect280.gd:35). A wrong cause is worse than none, and so is a cause the agent cannot see: a card played face
+# down is named as "a hidden card", which says nothing, so the cause is left out in that case.
+func _burn_cause(gone: Dictionary, burn: Dictionary, burn_frame: int, in_discard: bool) -> String:
 	if str(gone.get("pile", "")) != PILE_PLAY:
+		return ""
+	# Nothing in the discard phase burns a card because the other side played one, so such a burn has no cause.
+	if in_discard:
 		return ""
 	# A card the game burns on discard was burned by the game, not by another card.
 	if _burns_itself(burn.get("card", null)):
@@ -1143,10 +1156,14 @@ func _burn_cause(gone: Dictionary, burn: Dictionary, burn_frame: int) -> String:
 		if int(played["frame"]) > latest:
 			continue
 		var candidate: Object = instance_from_id(int(played["id"]))
-		if is_instance_valid(candidate):
-			node = candidate
-			is_player = bool(played["is_player"])
-			break
+		if not is_instance_valid(candidate):
+			continue
+		# A card whose effect cannot burn a played card is not a cause, so it is passed over for an older one that can.
+		if not OPPOSING_BURNER_IDS.has(_effect_card_id(candidate)):
+			continue
+		node = candidate
+		is_player = bool(played["is_player"])
+		break
 	if not is_instance_valid(node):
 		return ""
 	# The card's name is read now, not when it was played: a card drawn from the draw pile is still face down at
@@ -1155,6 +1172,17 @@ func _burn_cause(gone: Dictionary, burn: Dictionary, burn_frame: int) -> String:
 	if name == "":
 		return ""
 	return name
+
+
+# The id of the card whose effect this card runs. A Glitched Card (166) runs the effect of the card it copied.
+func _effect_card_id(card: Object) -> String:
+	var card_id: String = str(card.get("card_id"))
+	if card_id != GLITCHED_CARD_ID:
+		return card_id
+	var resource: Variant = card.get("card_effect_resource")
+	if not is_instance_valid(resource):
+		return card_id
+	return str(resource.get("copied_card_effect_id"))
 
 
 func _compare_cards(previous: Dictionary, current: Dictionary, entries: Array[Dictionary]) -> void:
@@ -1195,7 +1223,7 @@ func _compare_cards(previous: Dictionary, current: Dictionary, entries: Array[Di
 				# cause is not known yet when the burn is first seen.
 				var entry := _entry("card", "")
 				entries.append(entry)
-				_pending_burns.append({"entry": entry, "gone": gone, "burn": burn, "frame": _frame})
+				_pending_burns.append({"entry": entry, "gone": gone, "burn": burn, "frame": _frame, "in_discard": _game_state == DISCARD_STATE})
 
 
 # Error bubbles are found by polling: a Card's own label, and the labels Utilities.show_custom_error adds to a parent (in
