@@ -794,7 +794,7 @@ function calibrationLines(s: StatsSummary): string[] {
     lines.push("Hit calibration: no hits or stands with odds.");
   } else {
     lines.push("Hit calibration (bust chance, hits, expected busts, busts, stands, stands where a hit was safe):");
-    lines.push("| bust chance | hits | expected | busts | stands | hit safe |");
+    lines.push("| bust chance | hits | expected | busts | stands | hit safe (hindsight, unseen by player) |");
     lines.push("|---|---|---|---|---|---|");
     for (const { row, bucket } of rows) {
       const label = `${String(bucket * 10)}-${String(bucket * 10 + 9)}%`;
@@ -806,7 +806,7 @@ function calibrationLines(s: StatsSummary): string[] {
   const shrouded = s.shrouded;
   if (shrouded.hits + shrouded.stands > 0) {
     lines.push(
-      `Moon-shrouded (score hidden): hits ${String(shrouded.hits)}, expected ${fixed(shrouded.expected)} busts, busts ${String(shrouded.busts)}; stands ${String(shrouded.stands)}, hit safe ${String(shrouded.hitSafe)}.`,
+      `Moon-shrouded (score hidden): hits ${String(shrouded.hits)}, expected ${fixed(shrouded.expected)} busts, busts ${String(shrouded.busts)}; stands ${String(shrouded.stands)}, hit safe (hindsight, unseen by player) ${String(shrouded.hitSafe)}.`,
     );
   }
   return lines;

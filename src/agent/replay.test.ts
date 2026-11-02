@@ -628,6 +628,19 @@ describe("parseRunConfigRecord", () => {
     expect(parsed.memoryCount).toBe(3);
   });
 
+  it("drops the obsolete stopAfterFloor key and replays with no floor limit", () => {
+    const stored: Record<string, unknown> = { ...testConfig(), stopAfterFloor: "floor_1" };
+    delete stored.stopAfterFloors;
+    const parsed = parseRunConfigRecord({ config: stored, promptFiles: hashes });
+    expect(parsed.config).toEqual(testConfig());
+    expect(parsed.config.stopAfterFloors).toBeNull();
+  });
+
+  it("keeps the floor limit of a config that has one", () => {
+    const parsed = parseRunConfigRecord({ config: testConfig({ stopAfterFloors: 2 }), promptFiles: hashes });
+    expect(parsed.config.stopAfterFloors).toBe(2);
+  });
+
   it("refuses a run that used the JSON answer format, by name", () => {
     const stored = { ...testConfig(), answerFormat: "json" };
     expect(() => parseRunConfigRecord({ config: stored, promptFiles: hashes })).toThrow(

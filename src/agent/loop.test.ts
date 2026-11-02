@@ -243,53 +243,82 @@ describe("runAgentRun: moves", () => {
     expect(out.summary.decisions).toBe(1);
   });
 
-  it("stops floor_complete once the floor has been left to another floor, with no final turn", async () => {
+  it("stops floor_complete at land_card_choice once the Tavern is the one floor allowed, before the model is asked", async () => {
     const out = await run({
-      config: { stopAfterFloor: "floor_1" },
+      config: { stopAfterFloors: 1 },
       finalTurn: "FINAL TURN",
-      waits: [onFloor(1, "floor_1", ["a"])],
-      replies: [toolReply("a"), toolReply("a")],
-      acts: [actOk(onFloor(2, "floor_1", ["a"])), actOk(onFloor(3, "floor_2", ["a"]))],
+      waits: [onFloor(1, "tavern", ["a"])],
+      replies: [toolReply("a")],
+      acts: [actOk(onFloor(2, "tavern", ["a", "b"], "land_card_choice"))],
     });
     expect(out.summary.outcome).toBe("floor_complete");
-    expect(out.summary.message).toBe("left floor_1: stopAfterFloor");
-    expect(out.summary.decisions).toBe(2);
-    expect(out.summary.finalRun?.floor).toBe("floor_2");
-    expect(out.bridge.acts).toEqual(["a", "a"]);
-    expect(out.model.requests).toHaveLength(2);
-    expect(out.recorder.turns).toHaveLength(2);
+    expect(out.summary.message).toBe("entered 1 floors: stopAfterFloors");
+    expect(out.summary.decisions).toBe(1);
+    expect(out.bridge.acts).toEqual(["a"]);
+    expect(out.model.requests).toHaveLength(1);
+    expect(out.recorder.turns).toHaveLength(1);
   });
 
-  it("stops floor_complete at land_card_choice on the floor, before the model is asked about that screen", async () => {
+  it("stops floor_complete as soon as a floor is entered past the limit, without a land_card_choice", async () => {
     const out = await run({
-      config: { stopAfterFloor: "floor_1" },
-      waits: [onFloor(1, "floor_1", ["a"])],
+      config: { stopAfterFloors: 1 },
+      waits: [onFloor(1, "tavern", ["a", "b"])],
       replies: [toolReply("a")],
-      acts: [actOk(onFloor(2, "floor_1", ["a", "b"], "land_card_choice"))],
+      acts: [actOk(onFloor(2, "secret_passage", ["a"]))],
     });
     expect(out.summary.outcome).toBe("floor_complete");
-    expect(out.summary.message).toBe("left floor_1: stopAfterFloor");
+    expect(out.summary.message).toBe("entered 1 floors: stopAfterFloors");
     expect(out.summary.decisions).toBe(1);
+    expect(out.summary.finalRun?.floor).toBe("secret_passage");
     expect(out.bridge.acts).toEqual(["a"]);
     expect(out.model.requests).toHaveLength(1);
   });
 
-  it("does not stop before the floor has been seen, even on another floor or at land_card_choice", async () => {
+  it("lets one more floor through when the limit is 2, and stops at the land_card_choice of that floor", async () => {
     const out = await run({
-      config: { stopAfterFloor: "floor_1" },
-      waits: [onFloor(1, "floor_2", ["a"], "land_card_choice")],
+      config: { stopAfterFloors: 2 },
+      waits: [onFloor(1, "tavern", ["a"], "land_card_choice")],
       replies: [toolReply("a"), toolReply("a")],
-      acts: [actOk(onFloor(2, "floor_3", ["a"])), actOk(terminal(3, "run_lost"))],
+      acts: [actOk(onFloor(2, "lounge", ["a"])), actOk(onFloor(3, "lounge", ["a", "b"], "land_card_choice"))],
+    });
+    expect(out.summary.outcome).toBe("floor_complete");
+    expect(out.summary.message).toBe("entered 2 floors: stopAfterFloors");
+    expect(out.summary.decisions).toBe(2);
+    expect(out.summary.finalRun?.floor).toBe("lounge");
+    expect(out.bridge.acts).toEqual(["a", "a"]);
+    expect(out.model.requests).toHaveLength(2);
+  });
+
+  it("stops once the second floor is entered past a limit of 2 without a land_card_choice", async () => {
+    const out = await run({
+      config: { stopAfterFloors: 2 },
+      waits: [onFloor(1, "tavern", ["a"], "land_card_choice")],
+      replies: [toolReply("a"), toolReply("a")],
+      acts: [actOk(onFloor(2, "lounge", ["a"])), actOk(onFloor(3, "vip_area", ["a"]))],
+    });
+    expect(out.summary.outcome).toBe("floor_complete");
+    expect(out.summary.message).toBe("entered 2 floors: stopAfterFloors");
+    expect(out.summary.decisions).toBe(2);
+    expect(out.bridge.acts).toEqual(["a", "a"]);
+    expect(out.model.requests).toHaveLength(2);
+  });
+
+  it("does not stop at land_card_choice before any floor has been entered", async () => {
+    const out = await run({
+      config: { stopAfterFloors: 1 },
+      waits: [makeObservation(1, ["a", "b"], { phase: "land_card_choice" })],
+      replies: [toolReply("a"), toolReply("a")],
+      acts: [actOk(onFloor(2, "tavern", ["a"])), actOk(terminal(3, "run_lost"))],
     });
     expect(out.summary.outcome).toBe("lost");
     expect(out.summary.decisions).toBe(2);
     expect(out.model.requests).toHaveLength(2);
   });
 
-  it("does not count an observation with no run as leaving the floor", async () => {
+  it("does not count an observation with no run as entering a floor", async () => {
     const out = await run({
-      config: { stopAfterFloor: "floor_1" },
-      waits: [onFloor(1, "floor_1", ["a"])],
+      config: { stopAfterFloors: 1 },
+      waits: [onFloor(1, "tavern", ["a"])],
       replies: [toolReply("a"), toolReply("a")],
       acts: [actOk(makeObservation(2, ["a"])), actOk(terminal(3, "run_lost"))],
     });
@@ -297,13 +326,13 @@ describe("runAgentRun: moves", () => {
     expect(out.summary.decisions).toBe(2);
   });
 
-  it("plays on through the floor and its land_card_choice when stopAfterFloor is null", async () => {
+  it("plays on through every floor and its land_card_choice when stopAfterFloors is null", async () => {
     const out = await run({
-      waits: [onFloor(1, "floor_1", ["a"])],
+      waits: [onFloor(1, "tavern", ["a"])],
       replies: [toolReply("a"), toolReply("a"), toolReply("a")],
       acts: [
-        actOk(onFloor(2, "floor_1", ["a"], "land_card_choice")),
-        actOk(onFloor(3, "floor_2", ["a"])),
+        actOk(onFloor(2, "tavern", ["a"], "land_card_choice")),
+        actOk(onFloor(3, "lounge", ["a"])),
         actOk(terminal(4, "run_won")),
       ],
     });

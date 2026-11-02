@@ -321,16 +321,24 @@ describe("loadAgentConfig startingDeck and unlockAll", () => {
   });
 });
 
-describe("loadAgentConfig stopAfterFloor", () => {
-  it("accepts null (off) and a floor name", async () => {
-    expect((await loadAgentConfig(await configWith({ stopAfterFloor: null }))).stopAfterFloor).toBeNull();
-    expect((await loadAgentConfig(await configWith({ stopAfterFloor: "tavern" }))).stopAfterFloor).toBe("tavern");
+describe("loadAgentConfig stopAfterFloors", () => {
+  it("accepts null (off) and a positive integer", async () => {
+    expect((await loadAgentConfig(await configWith({ stopAfterFloors: null }))).stopAfterFloors).toBeNull();
+    expect((await loadAgentConfig(await configWith({ stopAfterFloors: 1 }))).stopAfterFloors).toBe(1);
+    expect((await loadAgentConfig(await configWith({ stopAfterFloors: 5 }))).stopAfterFloors).toBe(5);
   });
 
-  it("rejects an empty floor name, a non-string, and a config without the key", async () => {
-    await expect(loadAgentConfig(await configWith({ stopAfterFloor: "" }))).rejects.toThrow(/stopAfterFloor/);
-    await expect(loadAgentConfig(await configWith({ stopAfterFloor: 1 }))).rejects.toThrow(/stopAfterFloor/);
-    await expect(loadAgentConfig(await configWith({ stopAfterFloor: undefined }))).rejects.toThrow(/stopAfterFloor/);
+  it("rejects zero, a negative or fractional number, a string, and a config without the key", async () => {
+    for (const value of [0, -1, 1.5, "3", ""]) {
+      await expect(loadAgentConfig(await configWith({ stopAfterFloors: value }))).rejects.toThrow(/stopAfterFloors/);
+    }
+    await expect(loadAgentConfig(await configWith({ stopAfterFloors: undefined }))).rejects.toThrow(/stopAfterFloors/);
+  });
+
+  it("rejects the old stopAfterFloor key, which is no longer in the schema", async () => {
+    await expect(loadAgentConfig(await configWith({ stopAfterFloor: "tavern" }))).rejects.toThrow(
+      /Unrecognized key: "stopAfterFloor"/,
+    );
   });
 });
 

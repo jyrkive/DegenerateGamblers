@@ -17,7 +17,7 @@
   "maxInvalidRetries": 3,
   "maxConsecutiveRejections": 5,
   "maxDecisions": 600,
-  "stopAfterFloor": "tavern",
+  "stopAfterFloors": 3,
   "maxCostUsdPerRun": 2,
   "requestTimeoutMs": 600000,
   "httpRetries": 5,

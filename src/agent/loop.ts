@@ -317,8 +317,10 @@ class AgentRun {
   private costUsd = 0;
   private costWarned = false;
   private lastObservation: Observation | null = null;
-  // Whether an observation has shown run.floor equal to stopAfterFloor. Leaving a floor counts only after that.
-  private floorSeen = false;
+  // The floors the run has entered (the stopAfterFloors limit, architecture.md section 5.1), and the last non-empty
+  // run.floor they were counted from.
+  private floorsEntered = 0;
+  private lastFloor = "";
   // The memory paths loaded in the current history: auto-loaded, saved, or loaded by an op. Cleared at a summary reset.
   private readonly memoryLoaded = new Set<string>();
   // The memory index the system prompt shows. A summary message repeats the index only when it has changed since.
@@ -426,9 +428,9 @@ class AgentRun {
       if (observation.phase === "unknown") {
         return this.dumpAndStop("the bridge reported phase unknown", observation);
       }
-      const left = this.leftStopFloor(observation);
-      if (left !== null) {
-        return left;
+      const limitStop = this.floorLimitStop(observation);
+      if (limitStop !== null) {
+        return limitStop;
       }
       if (this.decisions >= this.deps.config.maxDecisions) {
         return { outcome: "max_decisions", message: `reached ${String(this.decisions)} accepted actions` };
@@ -462,20 +464,24 @@ class AgentRun {
     }
   }
 
-  // The stopAfterFloor limit (architecture.md section 5.1). The run has left the floor once it has been on it and then
-  // either shows another non-empty floor, or reaches land_card_choice while still on it (the floor is chosen there).
-  // Checked before any decision is asked, so the model is never asked about the screen that leaves the floor.
-  private leftStopFloor(observation: Observation): Stop | null {
-    const target = this.deps.config.stopAfterFloor;
-    if (target === null) {
+  // The stopAfterFloors limit (architecture.md section 5.1). Each change of the non-empty run.floor is a floor entered,
+  // the Tavern being the first. The run stops once it has entered the limit and is at land_card_choice (the next floor
+  // is picked there), or once it has entered more floors than the limit (a floor entered without a land_card_choice,
+  // such as the Secret Passage). Checked before any decision is asked, so the model is never asked about that screen.
+  private floorLimitStop(observation: Observation): Stop | null {
+    const floor = observation.run?.floor ?? "";
+    if (floor !== "" && floor !== this.lastFloor) {
+      this.lastFloor = floor;
+      this.floorsEntered += 1;
+    }
+    const limit = this.deps.config.stopAfterFloors;
+    if (limit === null) {
       return null;
     }
-    const floor = observation.run?.floor ?? "";
-    if (floor === target) {
-      this.floorSeen = true;
-      return observation.phase === "land_card_choice" ? floorStop(target) : null;
+    if (this.floorsEntered > limit) {
+      return floorStop(limit);
     }
-    return this.floorSeen && floor !== "" ? floorStop(target) : null;
+    return this.floorsEntered >= limit && observation.phase === "land_card_choice" ? floorStop(limit) : null;
   }
 
   // One decision: ask the model for its answer, then act on the chosen id. Returns the observation to continue from.
@@ -1588,8 +1594,8 @@ function finalRunOf(run: RunState | null): FinalRun | null {
   };
 }
 
-function floorStop(floor: string): Stop {
-  return { outcome: "floor_complete", message: `left ${floor}: stopAfterFloor` };
+function floorStop(limit: number): Stop {
+  return { outcome: "floor_complete", message: `entered ${String(limit)} floors: stopAfterFloors` };
 }
 
 function toReplyUsage(result: ChatResult): ReplyUsage {

@@ -113,8 +113,9 @@ function summaryElement(card: SummaryCard): HTMLElement {
   return foldedElement("summary", `Summary ${String(card.index)}`, card, null);
 }
 
-// A direction is folded like a summary, under its own label and colour. The director's reasoning, when there is any, sits
-// dimmed above its text.
+// A direction is folded like a summary, under its own label and colour. Both open at once: their text is what the
+// player came to read. The director's reasoning, when there is any, sits dimmed above its text. A direction card is
+// touched once, when it arrives, so a collapse by hand is not undone by a re-render.
 function directionElement(card: DirectionCard): HTMLElement {
   return foldedElement("direction", `Direction ${String(card.index)}`, card, card.reasoning);
 }
@@ -128,6 +129,7 @@ function foldedElement(
   reasoning: string | null,
 ): HTMLElement {
   const node = el("details", `card ${kind}`);
+  node.setAttribute("open", "");
   node.dataset.key = card.key;
   const firstLine = card.text.split("\n").find((line) => line.trim() !== "") ?? "";
   const plain = markdownPlainText(firstLine);

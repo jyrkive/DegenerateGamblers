@@ -225,6 +225,9 @@ describe("summarizeRounds", () => {
     expect(summary.calibration[0]).toMatchObject({ hits: 0, stands: 1, hitSafe: 1 });
     expect(summary.shrouded).toMatchObject({ hits: 1, busts: 0, stands: 0 });
     expect(summary.shrouded.expected).toBeCloseTo(0.9);
+    expect(statsReport(tracker.rounds, { since: 0, digestRounds: 5, current: null })).toContain(
+      "| bust chance | hits | expected | busts | stands | hit safe (hindsight, unseen by player) |",
+    );
   });
 
   it("counts blackjack wins by each side and the damage the winner dealt", async () => {

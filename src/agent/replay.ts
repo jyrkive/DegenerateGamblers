@@ -210,15 +210,19 @@ export interface StoredRunConfig {
   memoryCount: number | null;
 }
 
-// The config keys the removed JSON answer format left in older runs' stored configs.
-const REMOVED_CONFIG_KEYS: readonly string[] = ["answerFormat", "structuredOutput"];
+// The config keys older runs' stored configs carry and the schema no longer has: the removed JSON answer format's keys,
+// and stopAfterFloor (a floor id, replaced by the count stopAfterFloors).
+const REMOVED_CONFIG_KEYS: readonly string[] = ["answerFormat", "structuredOutput", "stopAfterFloor"];
 
 // The config record the run wrote: the effective AgentConfig and the prompt file hashes. A run without one cannot be
 // replayed; a record written by another version of the harness is refused with the schema's own message. A run that
-// used the JSON answer format is refused by name, and the two obsolete keys of other older runs are dropped first. A
-// config from before the direction agent has no direction block and replays with the agent disabled.
+// used the JSON answer format is refused by name, and the obsolete keys of other older runs are dropped first. A
+// config from before the direction agent has no direction block and replays with the agent disabled; one from before
+// stopAfterFloors replays with no floor limit.
 export function parseRunConfigRecord(value: unknown): StoredRunConfig {
-  const parsed = runConfigRecordSchema.safeParse(withDisabledDirection(withoutRemovedConfigKeys(value)));
+  const parsed = runConfigRecordSchema.safeParse(
+    withFloorLimit(withDisabledDirection(withoutRemovedConfigKeys(value))),
+  );
   if (!parsed.success) {
     const issues = parsed.error.issues.map((issue) => `${issue.path.join(".") || "(root)"}: ${issue.message}`).join("; ");
     throw new Error(`the run's stored config cannot be replayed: ${issues}`);
@@ -260,6 +264,19 @@ function withDisabledDirection(value: unknown): unknown {
     return value;
   }
   return { ...value, config: { ...config, direction: DISABLED_DIRECTION_CONFIG } };
+}
+
+// The record with stopAfterFloors set to null when its config has none (a stored config from before the floor count).
+// A config that has the key is returned as it is.
+function withFloorLimit(value: unknown): unknown {
+  if (typeof value !== "object" || value === null || !("config" in value)) {
+    return value;
+  }
+  const { config } = value;
+  if (typeof config !== "object" || config === null || "stopAfterFloors" in config) {
+    return value;
+  }
+  return { ...value, config: { ...config, stopAfterFloors: null } };
 }
 
 function isTurnKind(value: unknown): value is TurnKind {
