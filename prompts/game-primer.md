@@ -98,8 +98,8 @@ Card text uses trigger words such as "On play", "On stand", "On discard", "On hi
 ## Chips, rewards, and events
 
 - Chips (`chips`) are "gained by winning encounters and spent during events." HP is your life total. Shield is a second layer that soaks damage first.
-- After an encounter you may "Choose a card to add to your deck." Rewards exclude cards already in your deck. You can skip the rewards. A mystery card is face down; you pay chips to reveal it, and you cannot pay if you lack chips or there are no valid cards. A reward might also be a Lucky Charm ("Choose a Lucky Charm") or a Unique Chip.
-- Events are special rooms with their own on-screen text and choices. They can cost chips, change your deck (permanently raise or lower a card's value by 1, remove a card, or add one), or give you items. You can often LEAVE.
+- After an encounter you may "Choose a card to add to your deck." You can skip the rewards. A mystery card is face down; you pay chips to reveal it.
+- Events are special rooms with their own on-screen text and choices. They can cost chips, change your deck (permanently raise or lower a card's value by 1, remove a card, or add one), or give you a Lucky Charm or Unique Chip. You can often LEAVE.
 
 ## Card appearance
 
