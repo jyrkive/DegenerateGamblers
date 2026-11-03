@@ -357,6 +357,11 @@ describe("directionMessage", () => {
     expect(text).not.toContain("## Memory index");
   });
 
+  it("says the player can't see nextDraw when nothing in the run has foresight", () => {
+    const text = directionMessage(directionRequest(), null);
+    expect(text).toContain("can't see `nextDraw`");
+  });
+
   it("says there are none earlier, and leaves the summary out when there is none", () => {
     const text = directionMessage(directionRequest(), null);
     expect(text).toContain("## Earlier directions\n\n(none yet)");

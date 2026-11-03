@@ -147,8 +147,19 @@ function runStateSection(observation: Observation): string {
   for (const key of RUN_STATE_KEYS) {
     shown[key] = run[key] ?? null;
   }
-  return ["## Run state", "```json", JSON.stringify(shown), "```"].join("\n");
+  const json = JSON.stringify(shown);
+  const lines = ["## Run state", "```json", json, "```"];
+  if (!FORESIGHT_TEXT.test(json)) {
+    lines.push(NO_FORESIGHT_NOTE);
+  }
+  return lines.join("\n");
 }
+
+// A card, charm or relic whose text names foresight can reveal the player's `nextDraw`. Without one in the run, the
+// player never sees it, so the director must not point the player at it.
+const FORESIGHT_TEXT = /foresight/i;
+const NO_FORESIGHT_NOTE =
+  "The player has nothing with foresight, so it can't see `nextDraw` (the top card of the draw pile). Don't tell it to check `nextDraw`.";
 
 function earlierSection(earlier: readonly string[]): string {
   if (earlier.length === 0) {
