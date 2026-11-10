@@ -86,8 +86,8 @@ func _legal_actions(ctx: Dictionary) -> Array[Dictionary]:
 	return actions
 
 
-# The game refuses the flip when there is no card of the chosen kind, and it needs chips strictly above the cost
-# (EventCounterfeiterFlip.gd:118-131).
+# The game refuses the flip when there is no card of the chosen kind, and it needs chips at least the cost
+# (EventCounterfeiterFlip.gd:118-131; strictly above the cost before v2.0.8.1).
 func _flip_legal(ctx: Dictionary) -> bool:
 	var event = _event(ctx)
 	var macro = ctx["macro"]
@@ -102,7 +102,7 @@ func _flip_legal(ctx: Dictionary) -> bool:
 	var candidates: Array = event.get("non_tarot_cards_in_deck") if is_non_tarot else event.get("tarot_cards_in_deck")
 	if candidates.is_empty():
 		return false
-	return int(macro.get_player_chips()) > cost
+	return int(macro.get_player_chips()) >= cost
 
 
 func _leave_legal(ctx: Dictionary) -> bool:

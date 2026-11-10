@@ -1,6 +1,6 @@
 # D&DG Harness architecture
 
-The harness lets an AI agent play *Dungeons & Degenerate Gamblers* (Godot 4.6.3, game v2.0.7) through JSON only.
+The harness lets an AI agent play *Dungeons & Degenerate Gamblers* (Godot 4.6.3, game v2.0.8.1) through JSON only.
 
 ```
 ┌──────────── game process (DnDG_64.exe) ────────────┐        ┌──────────── harness process (Node, TypeScript) ───────────┐
