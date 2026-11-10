@@ -1,7 +1,7 @@
 {
   "backend": "ollama",
-  "model": "beam",
-  "reasoningEffort": "max",
+  "model": "deepseek-flash",
+  "reasoningEffort": "high",
   "maxOutputTokens": 65536,
   "temperature": null,
   "providerRouting": {},
