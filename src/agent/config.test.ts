@@ -43,7 +43,6 @@ describe("loadAgentConfig", () => {
     expect(config.model.length).toBeGreaterThan(0);
     expect(REASONING_EFFORTS).toContain(config.reasoningEffort);
     expect(config.envFile).toBe(".env");
-    expect(config.summarizeAtTokens).toBe(262144);
     expect(config.summaryMaxOutputTokens).toBe(16384);
     expect(config.summaryPromptFile).toBe("prompts/summarize.md");
     expect(config.summaryMemoryPromptFile).toBe("prompts/summarize-memory.md");

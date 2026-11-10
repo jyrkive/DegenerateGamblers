@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ChatDelta, ChatRequest } from "../chat/types.js";
-import { buildChatBody, OllamaClient, OllamaError, wireThinking } from "./client.js";
+import { buildChatBody, OllamaClient, OllamaError, wireThinking, type ThinkingCapability } from "./client.js";
 
 const SECRET = "ol-test-secret-value";
 
@@ -26,6 +26,13 @@ const request: ChatRequest = {
 const toolSpec = { name: "choose_action", description: "Choose one action", parameters: { type: "object" } };
 // The wire name of the field, read through a key so the test keeps the API's snake_case.
 const TOOL_CALLS = "tool_calls";
+
+const ALL_EFFORTS = ["max", "xhigh", "high", "medium", "low", "minimal", "none"];
+
+// A capability as /api/show advertises it.
+function accepts(...values: (boolean | string)[]): ThinkingCapability {
+  return { values };
+}
 
 interface Call {
   url: string;
@@ -63,6 +70,7 @@ function json(body: unknown, status = 200, headers: [string, string][] = []): Re
 function clientWith(
   answers: (Response | Error)[],
   httpRetries = 2,
+  resolveThinking: (model: string) => Promise<ThinkingCapability | null> = () => Promise.resolve(null),
 ): { client: OllamaClient; calls: Call[]; sleeps: number[] } {
   const { fn, calls } = fakeFetch(answers);
   const sleeps: number[] = [];
@@ -75,6 +83,7 @@ function clientWith(
       sleeps.push(ms);
       return Promise.resolve();
     },
+    resolveThinking,
   });
   return { client, calls, sleeps };
 }
@@ -98,7 +107,7 @@ const okBody = wire([
 ]);
 
 describe("wireThinking", () => {
-  it("maps every reasoning effort onto the Ollama think levels and rejects any other value", () => {
+  it("keeps the old fold when the capability is unknown, and rejects any other effort", () => {
     const cases: [string, false | string][] = [
       ["max", "max"],
       ["xhigh", "max"],
@@ -109,25 +118,66 @@ describe("wireThinking", () => {
       ["none", false],
     ];
     for (const [effort, wireLevel] of cases) {
-      expect(wireThinking(effort)).toBe(wireLevel);
+      expect(wireThinking(effort, null)).toBe(wireLevel);
     }
-    expect(() => wireThinking("extreme")).toThrow(/unknown reasoning effort/);
+    expect(() => wireThinking("extreme", null)).toThrow(/unknown reasoning effort/);
+  });
+
+  it("omits the think field for a model without the thinking capability", () => {
+    for (const effort of ALL_EFFORTS) {
+      expect(wireThinking(effort, accepts())).toBeUndefined();
+    }
+  });
+
+  it("sends the boolean true to a model that only accepts booleans, and false for none", () => {
+    const capability = accepts(false, true);
+    for (const effort of ALL_EFFORTS) {
+      expect(wireThinking(effort, capability)).toBe(effort === "none" ? false : true);
+    }
+  });
+
+  it("uses a model's advertised levels, folding what it does not advertise", () => {
+    const capability = accepts(false, "low", "high", "max");
+    expect(wireThinking("high", capability)).toBe("high");
+    expect(wireThinking("medium", capability)).toBe("high");
+    expect(wireThinking("xhigh", capability)).toBe("max");
+    expect(wireThinking("minimal", capability)).toBe("low");
+    expect(wireThinking("none", capability)).toBe(false);
+  });
+
+  it("passes a richer level through verbatim when the model advertises it", () => {
+    const capability = accepts("low", "medium", "high", "xhigh", "max");
+    expect(wireThinking("medium", capability)).toBe("medium");
+    expect(wireThinking("xhigh", capability)).toBe("xhigh");
+  });
+
+  it("sends false for none even when the model does not advertise it", () => {
+    expect(wireThinking("none", accepts("low", "high", "max"))).toBe(false);
+  });
+
+  it("falls back to the folded level when the model advertises neither the effort nor true", () => {
+    expect(wireThinking("high", accepts(false, "max"))).toBe("high");
   });
 });
 
 describe("buildChatBody", () => {
   it("sends the model, the always-present stream flag and the think level", () => {
-    const body = buildChatBody(request);
+    const body = buildChatBody(request, "high");
     expect(body.model).toBe("deepseek-v4.1-flash");
     expect(body).toHaveProperty("stream", false);
     expect(body).toHaveProperty("think", "high");
-    expect(buildChatBody({ ...request, stream: true })).toHaveProperty("stream", true);
+    expect(buildChatBody({ ...request, stream: true }, "high")).toHaveProperty("stream", true);
+  });
+
+  it("omits the think field when the model takes no think value, and sends a false one", () => {
+    expect(buildChatBody(request, undefined)).not.toHaveProperty("think");
+    expect(buildChatBody(request, false)).toHaveProperty("think", false);
   });
 
   it("sends the output limit inside options, with temperature only when non-null", () => {
-    expect(buildChatBody(request)).toHaveProperty("options", wire([["num_predict", 1000]]));
-    expect(buildChatBody(request)).not.toHaveProperty("max_tokens");
-    expect(buildChatBody({ ...request, temperature: 0.5 })).toHaveProperty(
+    expect(buildChatBody(request, "high")).toHaveProperty("options", wire([["num_predict", 1000]]));
+    expect(buildChatBody(request, "high")).not.toHaveProperty("max_tokens");
+    expect(buildChatBody({ ...request, temperature: 0.5 }, "high")).toHaveProperty(
       "options",
       wire([
         ["num_predict", 1000],
@@ -138,13 +188,16 @@ describe("buildChatBody", () => {
 
 
   it("sends an assistant message's thinking text", () => {
-    const body = buildChatBody({
-      ...request,
-      messages: [
-        { role: "system", content: "sys" },
-        { role: "assistant", content: "answer", reasoning: "weigh the cards" },
-      ],
-    });
+    const body = buildChatBody(
+      {
+        ...request,
+        messages: [
+          { role: "system", content: "sys" },
+          { role: "assistant", content: "answer", reasoning: "weigh the cards" },
+        ],
+      },
+      "high",
+    );
     expect(body.messages).toEqual([
       { role: "system", content: "sys" },
       { role: "assistant", content: "answer", thinking: "weigh the cards" },
@@ -152,15 +205,15 @@ describe("buildChatBody", () => {
   });
 
   it("sends no provider or usage accounting field", () => {
-    const body = buildChatBody(request);
+    const body = buildChatBody(request, "high");
     expect(body).not.toHaveProperty("provider");
     expect(body).not.toHaveProperty("providerRouting");
     expect(body).not.toHaveProperty("usage");
   });
 
   it("sends the offered tools in the native shape, and omits them when none are offered", () => {
-    expect(buildChatBody(request)).not.toHaveProperty("tools");
-    expect(buildChatBody({ ...request, tools: [toolSpec] })).toHaveProperty("tools", [
+    expect(buildChatBody(request, "high")).not.toHaveProperty("tools");
+    expect(buildChatBody({ ...request, tools: [toolSpec] }, "high")).toHaveProperty("tools", [
       wire([
         ["type", "function"],
         [
@@ -176,19 +229,22 @@ describe("buildChatBody", () => {
   });
 
   it("maps an assistant message with thinking and tool calls, and a tool result message", () => {
-    const body = buildChatBody({
-      ...request,
-      tools: [toolSpec],
-      messages: [
-        {
-          role: "assistant",
-          content: "",
-          reasoning: "weigh the cards",
-          toolCalls: [{ id: "call-1", name: "choose_action", arguments: '{"actionId":"a"}' }],
-        },
-        { role: "tool", content: "accepted", toolCallId: "call-1", toolName: "choose_action" },
-      ],
-    });
+    const body = buildChatBody(
+      {
+        ...request,
+        tools: [toolSpec],
+        messages: [
+          {
+            role: "assistant",
+            content: "",
+            reasoning: "weigh the cards",
+            toolCalls: [{ id: "call-1", name: "choose_action", arguments: '{"actionId":"a"}' }],
+          },
+          { role: "tool", content: "accepted", toolCallId: "call-1", toolName: "choose_action" },
+        ],
+      },
+      "high",
+    );
     expect(body.messages).toEqual([
       wire([
         ["role", "assistant"],
@@ -214,14 +270,17 @@ describe("buildChatBody", () => {
   });
 
   it("omits an empty call id and tool call id, and turns argument text that is not an object into an empty one", () => {
-    const body = buildChatBody({
-      ...request,
-      tools: [toolSpec],
-      messages: [
-        { role: "assistant", content: "x", toolCalls: [{ id: "", name: "choose_action", arguments: "not json" }] },
-        { role: "tool", content: "result", toolName: "choose_action" },
-      ],
-    });
+    const body = buildChatBody(
+      {
+        ...request,
+        tools: [toolSpec],
+        messages: [
+          { role: "assistant", content: "x", toolCalls: [{ id: "", name: "choose_action", arguments: "not json" }] },
+          { role: "tool", content: "result", toolName: "choose_action" },
+        ],
+      },
+      "high",
+    );
     expect(body.messages).toEqual([
       wire([
         ["role", "assistant"],
@@ -281,6 +340,65 @@ describe("OllamaClient.complete", () => {
     const headers = (calls[0]?.init.headers ?? {}) as Record<string, string>;
     expect(headers).toEqual(wire([["Authorization", `Bearer ${SECRET}`], ["Content-Type", "application/json"]]));
     expect(JSON.stringify(calls[0]?.init.body ?? "")).not.toContain(SECRET);
+  });
+
+  it("sends the think value the model's capability resolves to", async () => {
+    const { client, calls } = clientWith([json(okBody)], 2, () => Promise.resolve(accepts(false, true)));
+    await client.complete(request);
+    expect(sentBody(calls[0])).toHaveProperty("think", true);
+  });
+
+  it("looks a model's capability up once across completions", async () => {
+    let lookups = 0;
+    const resolveThinking = (): Promise<ThinkingCapability | null> => {
+      lookups += 1;
+      return Promise.resolve(null);
+    };
+    const { client } = clientWith([json(okBody), json(okBody)], 2, resolveThinking);
+    await client.complete(request);
+    await client.complete(request);
+    expect(lookups).toBe(1);
+  });
+
+  it("treats a failed capability lookup as unknown and still sends the request", async () => {
+    const { client, calls } = clientWith([json(okBody)], 2, () => Promise.reject(new Error("show failed")));
+    const result = await client.complete(request);
+    expect(result.content).toBe('{"actionId":"a"}');
+    expect(calls).toHaveLength(1);
+    expect(sentBody(calls[0])).toHaveProperty("think", "high");
+  });
+
+  it("looks a model's thinking capability up at /api/show once and sends true to a boolean-only model", async () => {
+    const showBody = wire([
+      ["capabilities", ["completion", "thinking", "tools", "vision"]],
+      ["thinking", wire([["values", [false, true]], ["default", false]])],
+    ]);
+    const { fn, calls } = fakeFetch([json(showBody), json(okBody), json(okBody)]);
+    const client = new OllamaClient({
+      apiKey: SECRET,
+      requestTimeoutMs: 5000,
+      httpRetries: 0,
+      fetchFn: fn,
+      sleep: () => Promise.resolve(),
+    });
+    const gemma: ChatRequest = { ...request, model: "gemma4:31b" };
+    await client.complete(gemma);
+    await client.complete(gemma);
+
+    expect(calls.map((call) => call.url)).toEqual([
+      "https://ollama.com/api/show",
+      "https://ollama.com/api/chat",
+      "https://ollama.com/api/chat",
+    ]);
+    expect(sentBody(calls[0])).toEqual({ model: "gemma4:31b" });
+    expect((calls[0]?.init.headers ?? {}) as Record<string, string>).toEqual(
+      wire([
+        ["Authorization", `Bearer ${SECRET}`],
+        ["Content-Type", "application/json"],
+      ]),
+    );
+    expect(sentBody(calls[1])).toHaveProperty("think", true);
+    expect(sentBody(calls[2])).toHaveProperty("think", true);
   });
 
   it("rejects an empty API key", () => {
@@ -628,6 +746,7 @@ describe("OllamaClient streaming", () => {
       httpRetries: 2,
       fetchFn,
       sleep: () => Promise.resolve(),
+      resolveThinking: () => Promise.resolve(null),
     });
     const error: unknown = await client
       .complete(streamed, controller.signal, () => {
@@ -645,6 +764,7 @@ describe("OllamaClient streaming", () => {
       requestTimeoutMs: 20,
       httpRetries: 0,
       fetchFn: abortableFetch(""),
+      resolveThinking: () => Promise.resolve(null),
     });
     const error: unknown = await client.complete(streamed).catch((caught: unknown) => caught);
     expect(error).toBeInstanceOf(OllamaError);

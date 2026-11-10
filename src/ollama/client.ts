@@ -15,7 +15,18 @@ import {
 import type { ChatMessage, ChatModel, ChatRequest, ChatResult, ChatUsage, ToolCall, ToolSpec } from "../chat/types.js";
 
 const OLLAMA_URL = "https://ollama.com/api/chat";
+const OLLAMA_SHOW_URL = "https://ollama.com/api/show";
+// The /api/show lookup is best-effort: a short timeout keeps a slow one from holding up the chat request.
+const SHOW_TIMEOUT_MS = 30_000;
 const REDACTED = "[redacted]";
+
+// A value of the request's think field: a boolean for a model that only takes one, or a level name.
+export type OllamaThink = boolean | string;
+
+// The think values a model advertises. An empty list means the model does not think.
+export interface ThinkingCapability {
+  readonly values: readonly OllamaThink[];
+}
 
 export interface OllamaClientOptions {
   apiKey: string;
@@ -24,6 +35,8 @@ export interface OllamaClientOptions {
   httpRetries: number;
   fetchFn?: typeof fetch;
   sleep?: (ms: number) => Promise<void>;
+  // The model's thinking capability, for a test or an endpoint other than /api/show. A rejection means unknown.
+  resolveThinking?: (model: string) => Promise<ThinkingCapability | null>;
 }
 
 // A failure the client does not retry, or whose retries ran out. The message never contains the API key.
@@ -75,9 +88,48 @@ const envelopeSchema = z.looseObject({
   error: errorSchema.nullish(),
 });
 
-// The think values the Ollama API accepts. The harness's richer scale is folded onto it; a model that does not
-// advertise a level falls back to its own default, so "medium" and "minimal" never reach the wire.
-export function wireThinking(effort: string): false | "max" | "high" | "low" {
+// The parts of /api/show the client reads: the model's capabilities and, for a model that thinks, the think values it
+// takes.
+const showSchema = z.looseObject({
+  capabilities: z.array(z.string()).nullish(),
+  thinking: z
+    .looseObject({
+      values: z.array(z.union([z.boolean(), z.string()])).nullish(),
+    })
+    .nullish(),
+});
+
+// The think value a model accepts, chosen from what /api/show says about it. A model that advertises a level takes it
+// as it is, so a rich scale receives medium and xhigh unchanged; a boolean-only model receives true. A model without
+// the thinking capability gets no think field at all (undefined), because sending one might be an error. An unknown
+// capability keeps the old fold onto Ollama's three string levels.
+export function wireThinking(effort: string, capability: ThinkingCapability | null): OllamaThink | undefined {
+  const folded = foldThinking(effort);
+  if (capability === null) {
+    return folded;
+  }
+  const values = capability.values;
+  if (values.length === 0) {
+    return undefined;
+  }
+  if (effort === "none") {
+    return false;
+  }
+  if (values.includes(effort)) {
+    return effort;
+  }
+  if (values.includes(folded)) {
+    return folded;
+  }
+  if (values.includes(true)) {
+    return true;
+  }
+  return folded;
+}
+
+// The harness's richer reasoning scale folded onto Ollama's string levels. Used when the model's capability is unknown
+// or does not advertise the requested level; a model that does not advertise a level falls back to its own default.
+function foldThinking(effort: string): false | "max" | "high" | "low" {
   switch (effort) {
     case "max":
     case "xhigh":
@@ -96,9 +148,10 @@ export function wireThinking(effort: string): false | "max" | "high" | "low" {
 }
 
 // Builds the native /api/chat body. stream is always sent, because Ollama's default is true and a plain request must
-// say false. Temperature sits inside options and is omitted when null. A message's thinking and tool calls reach the
-// wire in the native shape; providerRouting is not an Ollama field.
-export function buildChatBody(req: ChatRequest): Record<string, unknown> {
+// say false. think is sent only when the model's capability gave a value, and a false value is still sent. Temperature
+// sits inside options and is omitted when null. A message's thinking and tool calls reach the wire in the native
+// shape; providerRouting is not an Ollama field.
+export function buildChatBody(req: ChatRequest, think: OllamaThink | undefined): Record<string, unknown> {
   const messages = req.messages.map((message) => wireMessage(message));
   const options: [string, unknown][] = [["num_predict", req.maxOutputTokens]];
   if (req.temperature !== null) {
@@ -108,9 +161,11 @@ export function buildChatBody(req: ChatRequest): Record<string, unknown> {
     ["model", req.model],
     ["messages", messages],
     ["stream", req.stream],
-    ["think", wireThinking(req.reasoningEffort)],
-    ["options", wireRecord(options)],
   ];
+  if (think !== undefined) {
+    pairs.push(["think", think]);
+  }
+  pairs.push(["options", wireRecord(options)]);
   if (req.tools.length > 0) {
     pairs.push(["tools", req.tools.map((spec) => wireToolSpec(spec))]);
   }
@@ -216,6 +271,10 @@ export class OllamaClient implements ChatModel {
   private readonly httpRetries: number;
   private readonly fetchFn: typeof fetch;
   private readonly sleep: (ms: number) => Promise<void>;
+  private readonly resolveThinking: (model: string) => Promise<ThinkingCapability | null>;
+  // One capability lookup per model per client, its promise cached so concurrent requests share it. A failed lookup
+  // is cached as null too: the model's capability is then unknown and the old fold applies.
+  private readonly thinkingCapabilities = new Map<string, Promise<ThinkingCapability | null>>();
 
   constructor(options: OllamaClientOptions) {
     if (options.apiKey === "") {
@@ -226,11 +285,14 @@ export class OllamaClient implements ChatModel {
     this.httpRetries = options.httpRetries;
     this.fetchFn = options.fetchFn ?? globalThis.fetch;
     this.sleep = options.sleep ?? defaultSleep;
+    this.resolveThinking =
+      options.resolveThinking ?? ((model: string): Promise<ThinkingCapability | null> => this.showThinking(model));
   }
 
   async complete(req: ChatRequest, signal?: AbortSignal, onDelta?: DeltaListener): Promise<ChatResult> {
+    const capability = await this.capabilityFor(req.model);
     const started = performance.now();
-    const body = JSON.stringify(buildChatBody(req));
+    const body = JSON.stringify(buildChatBody(req, wireThinking(req.reasoningEffort, capability)));
     for (let retry = 0; ; retry += 1) {
       const outcome = await this.attempt(body, req.stream, signal, retry + 1, onDelta);
       if (outcome.kind === "done") {
@@ -243,6 +305,52 @@ export class OllamaClient implements ChatModel {
       if (signal?.aborted === true) {
         throw abortedError("Ollama");
       }
+    }
+  }
+
+  // The model's thinking capability, looked up at most once per model. A rejecting resolver is caught and means the
+  // capability is unknown (null).
+  private capabilityFor(model: string): Promise<ThinkingCapability | null> {
+    const cached = this.thinkingCapabilities.get(model);
+    if (cached !== undefined) {
+      return cached;
+    }
+    const pending = Promise.resolve()
+      .then(() => this.resolveThinking(model))
+      .catch((): null => null);
+    this.thinkingCapabilities.set(model, pending);
+    return pending;
+  }
+
+  // The model's thinking capability from /api/show, with no retries. Every failure (an unknown model, a network error,
+  // a timeout, a non-2xx status, an unreadable body or an unexpected shape) means the capability is unknown: null.
+  // This never throws, and the response body is never surfaced.
+  private async showThinking(model: string): Promise<ThinkingCapability | null> {
+    try {
+      const response = await this.fetchFn(OLLAMA_SHOW_URL, {
+        method: "POST",
+        headers: this.headers(),
+        body: JSON.stringify({ model }),
+        signal: AbortSignal.timeout(SHOW_TIMEOUT_MS),
+      });
+      if (!response.ok) {
+        return null;
+      }
+      const parsed = showSchema.safeParse(JSON.parse(await response.text()));
+      if (!parsed.success) {
+        return null;
+      }
+      const capabilities = parsed.data.capabilities;
+      if (capabilities !== undefined && capabilities !== null && !capabilities.includes("thinking")) {
+        return { values: [] };
+      }
+      const values = parsed.data.thinking?.values;
+      if (values !== undefined && values !== null) {
+        return { values };
+      }
+      return null;
+    } catch {
+      return null;
     }
   }
 
