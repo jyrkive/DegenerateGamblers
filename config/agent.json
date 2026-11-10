@@ -1,6 +1,6 @@
 {
   "backend": "ollama",
-  "model": "deepseek-flash",
+  "model": "deepseek-v4.1-flash",
   "reasoningEffort": "high",
   "maxOutputTokens": 65536,
   "temperature": null,
