@@ -484,10 +484,15 @@ describe("directionMessage", () => {
       { op: "save", path: "notes/other", title: "Other", text: "OTHER TEXT", conditions: [] },
       { runId: null, model: null },
     );
+    store.apply(
+      { op: "save", path: "notes", title: "Notes", text: "", conditions: [] },
+      { runId: null, model: null },
+    );
     const text = directionMessage(directionRequest(), store);
     store.close();
     expect(text).toContain("## Memory index");
     expect(text).toContain("rules: Rules");
+    expect(text).toContain("notes: Notes [no conditions] (1 note below)");
     expect(text).not.toContain("notes/other");
     expect(text).not.toContain("## Always memories");
     expect(text).not.toContain("ALWAYS TEXT");

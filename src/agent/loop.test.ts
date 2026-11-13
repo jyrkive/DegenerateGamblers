@@ -1357,7 +1357,7 @@ describe("runAgentRun: memory", () => {
     });
     expect(out.summary.summaries).toBe(1);
     expect(lastContent(out.model, 2)).toContain(
-      "## Memory index\nfloor: Floor [floor_offered:tavern]\nother: Other []",
+      "## Memory index\nTop-level notes only, as `path: title [conditions]`; sub-notes are under them. `no conditions` means the note is never shown unless loaded.\nfloor: Floor [floor_offered:tavern]\nother: Other [no conditions]",
     );
   });
 
@@ -1403,7 +1403,7 @@ describe("runAgentRun: memory", () => {
     });
     expect(store.get("floor")?.conditions).toEqual([{ kind: "card_offered", id: "166" }]);
     expect(lastContent(out.model, 2)).toContain(
-      "## Summary of the run so far\n\nA SUMMARY\n\n## Memory\n- conditions floor: added card_offered 166; removed floor_offered tavern\n\n## Memory index\nfloor: Floor [card_offered:166]\n\n## Result\n",
+      "## Summary of the run so far\n\nA SUMMARY\n\n## Memory\n- conditions floor: added card_offered 166; removed floor_offered tavern\n\n## Memory index\nTop-level notes only, as `path: title [conditions]`; sub-notes are under them. `no conditions` means the note is never shown unless loaded.\nfloor: Floor [card_offered:166]\n\n## Result\n",
     );
   });
 
@@ -1426,7 +1426,7 @@ describe("runAgentRun: memory", () => {
       expect.objectContaining({ type: "memory", seq: 2, loaded: [], ops: [{ op: "save", path: "other", ok: true }] }),
     );
     expect(lastContent(out.model, 2)).toContain(
-      "## Summary of the run so far\n\nA SUMMARY\n\n## Memory\n- saved other\n\n## Memory index\nfloor: Floor [floor_offered:tavern]\nother: Other []\n\n## Result\n",
+      "## Summary of the run so far\n\nA SUMMARY\n\n## Memory\n- saved other\n\n## Memory index\nTop-level notes only, as `path: title [conditions]`; sub-notes are under them. `no conditions` means the note is never shown unless loaded.\nfloor: Floor [floor_offered:tavern]\nother: Other [no conditions]\n\n## Result\n",
     );
   });
 

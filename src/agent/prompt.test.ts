@@ -5,6 +5,7 @@ import {
   alwaysMemoriesSection,
   autoLoadedSection,
   buildSystemPrompt,
+  directorIndexSection,
   fullMemoryIndexSection,
   memoryIndexSection,
   memoryResultSection,
@@ -200,7 +201,7 @@ describe("memory sections", () => {
       memory("always", "Rules", "r", [{ kind: "always", id: null }]),
       memory("floor", "Tavern", "t", [{ kind: "floor_offered", id: "tavern" }]),
     ]);
-    expect(index).toBe("## Memory index\nalways: Rules [always]\nfloor: Tavern [floor_offered:tavern]");
+    expect(index).toBe("## Memory index\nTop-level notes only, as `path: title [conditions]`; sub-notes are under them. `no conditions` means the note is never shown unless loaded.\nalways: Rules [always]\nfloor: Tavern [floor_offered:tavern]");
   });
 
   it("leaves the nested memories out of the index, at any depth", () => {
@@ -210,10 +211,28 @@ describe("memory sections", () => {
       memory("cards/bard/hearts", "Hearts", "h", []),
       memory("rules", "Rules", "r", [{ kind: "always", id: null }]),
     ]);
-    expect(index).toBe("## Memory index\ncards: Cards []\nrules: Rules [always]");
+    expect(index).toBe("## Memory index\nTop-level notes only, as `path: title [conditions]`; sub-notes are under them. `no conditions` means the note is never shown unless loaded.\ncards: Cards [no conditions]\nrules: Rules [always]");
   });
 
-  it("gives the full index with every memory at any depth, for the director", () => {
+  it("gives the director the top-level index with the count of notes below each note, at any depth", () => {
+    expect(directorIndexSection([])).toBe("## Memory index\n(no memories yet)");
+    const index = directorIndexSection([
+      memory("cards", "Cards", "", []),
+      memory("cards/bard", "Bard", "b", [{ kind: "card_owned", id: "185" }]),
+      memory("cards/bard/hearts", "Hearts", "h", []),
+      memory("cardsharp", "Sharp", "s", []),
+      memory("rules", "Rules", "r", [{ kind: "always", id: null }]),
+      memory("rules/one", "One", "o", []),
+    ]);
+    expect(index.split("\n").slice(2)).toEqual([
+      "cards: Cards [no conditions] (2 notes below)",
+      "cardsharp: Sharp [no conditions]",
+      "rules: Rules [always] (1 note below)",
+    ]);
+    expect(index).toContain("(notes below)");
+  });
+
+  it("gives the full index with every memory at any depth, for the memory reviewer", () => {
     expect(fullMemoryIndexSection([])).toBe("## Memory index\n(no memories yet)");
     expect(
       fullMemoryIndexSection([
@@ -221,7 +240,7 @@ describe("memory sections", () => {
         memory("cards/bard", "Bard", "b", [{ kind: "card_owned", id: "185" }]),
         memory("cards/bard/hearts", "Hearts", "h", []),
       ]),
-    ).toBe("## Memory index\ncards: Cards []\ncards/bard: Bard [card_owned:185]\ncards/bard/hearts: Hearts []");
+    ).toBe("## Memory index\nEvery note, at any depth, as `path: title [conditions]`. `no conditions` means the note is never shown unless loaded.\ncards: Cards [no conditions]\ncards/bard: Bard [card_owned:185]\ncards/bard/hearts: Hearts [no conditions]");
   });
 
   it("gives the always memories in full, or none", () => {
@@ -279,7 +298,7 @@ describe("memory sections", () => {
         { ok: true, op: "list", path: "rules", pattern: "zz*", entries: [] },
       ]),
     ).toBe(
-      "## Memory\n- listed cards matching *: 2 notes\n  cards/bard: Bard [card_owned:185]\n  cards/knife: Knife []\n- listed cards: 1 note\n  cards/bard: Bard []\n- listed (top level): 0 notes\n- listed rules matching zz*: 0 notes",
+      "## Memory\n- listed cards matching *: 2 notes\n  cards/bard: Bard [card_owned:185]\n  cards/knife: Knife [no conditions]\n- listed cards: 1 note\n  cards/bard: Bard [no conditions]\n- listed (top level): 0 notes\n- listed rules matching zz*: 0 notes",
     );
   });
 

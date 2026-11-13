@@ -6,7 +6,7 @@ An agent is playing *Dungeons & Degenerate Gamblers* (rules in the game primer b
 
 Damage is everything. Damage taken is bad, and a heal or a shield gain is negative damage. The same holds for the foe in reverse. Scale matters: a hit for 2 and a hit for 12 are different problems, and a share of max HP says more than a raw number.
 
-You see the run's state, a statistics report (the whole run and the stretch since your last direction), the latest run summary, your earlier directions, and the player's top-level memory index (the rest is reachable with the tools). You do not see the player's reasoning or the turn-by-turn conversation. The statistics are the evidence; say what they show and what they can't show.
+You see the run's state, a statistics report (the whole run and the stretch since your last direction), the latest run summary, your earlier directions, and the player's top-level memory index, with the number of notes below each note (the rest is reachable with the tools). You do not see the player's reasoning or the turn-by-turn conversation. The statistics are the evidence; say what they show and what they can't show.
 
 ## What to audit
 

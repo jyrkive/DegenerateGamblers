@@ -23,7 +23,7 @@ describe("memoryPromptText", () => {
       { path: "rules", text: "Always text.", conditions: [{ kind: "always", id: null }] },
     );
     expect(memoryPromptText(store)).toBe(
-      "## Memory index\nfloor: floor [floor_offered:tavern]\nrules: rules [always]\n\n## Always memories\n\n### rules: rules\n\nAlways text.",
+      "## Memory index\nTop-level notes only, as `path: title [conditions]`; sub-notes are under them. `no conditions` means the note is never shown unless loaded.\nfloor: floor [floor_offered:tavern]\nrules: rules [always]\n\n## Always memories\n\n### rules: rules\n\nAlways text.",
     );
     store.close();
   });
@@ -31,7 +31,7 @@ describe("memoryPromptText", () => {
   it("says there are no always memories when none is saved", () => {
     const store = storeWith({ path: "floor", text: "Floor text.", conditions: [{ kind: "floor_offered", id: "tavern" }] });
     expect(memoryPromptText(store)).toBe(
-      "## Memory index\nfloor: floor [floor_offered:tavern]\n\n## Always memories\n\n(none)",
+      "## Memory index\nTop-level notes only, as `path: title [conditions]`; sub-notes are under them. `no conditions` means the note is never shown unless loaded.\nfloor: floor [floor_offered:tavern]\n\n## Always memories\n\n(none)",
     );
     store.close();
   });
@@ -42,7 +42,7 @@ describe("memoryPromptText", () => {
       { path: "floor/tavern", text: "Nested text.", conditions: [{ kind: "always", id: null }] },
     );
     expect(memoryPromptText(store)).toBe(
-      "## Memory index\nfloor: floor [floor_offered:tavern]\n\n## Always memories\n\n### floor/tavern: floor/tavern\n\nNested text.",
+      "## Memory index\nTop-level notes only, as `path: title [conditions]`; sub-notes are under them. `no conditions` means the note is never shown unless loaded.\nfloor: floor [floor_offered:tavern]\n\n## Always memories\n\n### floor/tavern: floor/tavern\n\nNested text.",
     );
     store.close();
   });

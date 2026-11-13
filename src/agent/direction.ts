@@ -12,7 +12,7 @@ import type { JsonRecord, JsonValue, Observation, Phase } from "../protocol/inde
 import type { AgentConfig } from "./config.js";
 import type { ActRecord, TurnRecord, TurnUsage } from "./loop.js";
 import { modelObservation } from "./model-view.js";
-import { alwaysMemoriesSection, fullMemoryIndexSection, memoryIndexSection } from "./prompt.js";
+import { alwaysMemoriesSection, directorIndexSection, fullMemoryIndexSection } from "./prompt.js";
 import { sampleMemories, searchMemories, type SearchModel, type SearchReply } from "./memory-search.js";
 
 export const SEARCH_MEMORIES = "search_memories";
@@ -172,14 +172,14 @@ function partyOf(kind: SessionKind): string {
 
 // The director's user message: the request marker, the run state, the statistics, the latest summary and the earlier
 // directions (the sections the reviewer sees too), then the top-level memory index when memory is on. The index is the one
-// the player sees; the reviewer gets the full index and the always memories.
+// the player sees, with a count of the notes below each note; the reviewer gets the full index and the always memories.
 export function directionMessage(request: DirectionRequest, store: MemoryStore | null): string {
   const sections = [
     `${DIRECTION_REQUEST_HEADING}\n\nReview the player's run and answer by calling ${GIVE_DIRECTION}. The statistics are the evidence; the player's reasoning is not shown to you.`,
     ...directionSections(request).map((section) => section.text),
   ];
   if (store !== null) {
-    sections.push(memoryIndexSection(store.list()));
+    sections.push(directorIndexSection(store.list()));
   }
   return sections.join("\n\n");
 }

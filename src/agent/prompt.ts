@@ -53,22 +53,53 @@ export function setupSection(labels: readonly string[]): string | null {
 // The memory index the player sees: one line per top-level memory, sorted by path. The rest of the tree is reached with
 // a list op, so the index stays the same while the agent saves below the top level.
 export function memoryIndexSection(memories: readonly Memory[]): string {
-  return indexSection(memories.filter((memory) => !memory.path.includes("/")));
+  return indexSection(
+    memories.filter((memory) => !memory.path.includes("/")),
+    "Top-level notes only, as `path: title [conditions]`; sub-notes are under them.",
+  );
 }
 
-// The memory index with every memory, at any depth: what the director audits.
+// The top-level index as the director sees it: the player's index, plus the number of notes below each top-level note (at
+// any depth). The counts change when a save goes below the top level, which is why the player's index, a cached prompt
+// prefix, leaves them out.
+export function directorIndexSection(memories: readonly Memory[]): string {
+  const below = (path: string): number => memories.filter((memory) => memory.path.startsWith(`${path}/`)).length;
+  return indexSection(
+    memories.filter((memory) => !memory.path.includes("/")),
+    "Top-level notes only, as `path: title [conditions] (notes below)`; the count covers every sub-note, at any depth.",
+    (entry) => {
+      const count = below(entry.path);
+      return count === 0 ? indexLine(entry) : `${indexLine(entry)} (${String(count)} ${count === 1 ? "note" : "notes"} below)`;
+    },
+  );
+}
+
+// The memory index with every memory, at any depth: what the memory reviewer audits.
 export function fullMemoryIndexSection(memories: readonly Memory[]): string {
-  return indexSection(memories);
+  return indexSection(memories, "Every note, at any depth, as `path: title [conditions]`.");
 }
 
-function indexSection(memories: readonly MemoryEntry[]): string {
-  const lines = memories.length === 0 ? ["(no memories yet)"] : memories.map(indexLine);
-  return ["## Memory index", ...lines].join("\n");
+// What an index line says for a note with no conditions. A bare "[]" read as "the memory is empty".
+const NO_CONDITIONS = "no conditions";
+
+// The index: a heading, a legend line (so a bracket is never read as an empty note) and one line per note. An empty store
+// gets a plain sentence and no legend.
+function indexSection(
+  memories: readonly MemoryEntry[],
+  scope: string,
+  line: (entry: MemoryEntry) => string = indexLine,
+): string {
+  if (memories.length === 0) {
+    return ["## Memory index", "(no memories yet)"].join("\n");
+  }
+  const legend = `${scope} \`${NO_CONDITIONS}\` means the note is never shown unless loaded.`;
+  return ["## Memory index", legend, ...memories.map(line)].join("\n");
 }
 
 // One memory as the index and a list result show it: "path: title [conditions]".
 function indexLine(entry: MemoryEntry): string {
-  return `${entry.path}: ${entry.title} [${entry.conditions.map(conditionKey).join(", ")}]`;
+  const conditions = entry.conditions.length === 0 ? NO_CONDITIONS : entry.conditions.map(conditionKey).join(", ");
+  return `${entry.path}: ${entry.title} [${conditions}]`;
 }
 
 // The full text of the memories that are always shown, placed in the system prompt after the index.
