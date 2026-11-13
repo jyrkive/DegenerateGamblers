@@ -17,7 +17,15 @@ import type { ChoicePick } from "../logs/store.js";
 import { choiceHistorySection } from "../choices/prompt.js";
 import { parseToolAnswer, type ToolAnswerParse, type ViewRequest } from "./answer.js";
 import type { AgentConfig } from "./config.js";
-import { DirectionTrigger, runDirection, type DirectionDeps, type DirectionPrompts, type RequestMeta } from "./direction.js";
+import {
+  DirectionTrigger,
+  keepNewestMoves,
+  runDirection,
+  type DirectionDeps,
+  type DirectionPrompts,
+  type LoggedMove,
+  type RequestMeta,
+} from "./direction.js";
 import type { EndedOutcome, RunOutcome, TurnKind } from "./outcome.js";
 import {
   autoLoadedSection,
@@ -185,7 +193,7 @@ export interface AgentLoopDeps {
   // A random number in [0, 1), for startingDeck mode weighted. Defaults to Math.random.
   random?: () => number;
   // The texts of the direction agent's prompt files (architecture.md section 5.16): the director's system prompt, the memory
-  // reviewer's and the memory search's. Required when config.direction.enabled is set; null otherwise.
+  // auditor's and the memory search's. Required when config.direction.enabled is set; null otherwise.
   directionPrompts: DirectionPrompts | null;
 }
 
@@ -274,12 +282,16 @@ const AFTER_SUMMARY_VIEW: ModelViewOptions = { decks: true, piles: true, sleeve:
 
 // The direction agent's state for one run (architecture.md section 5.16). The trigger marks the prompt-token thresholds
 // crossed in the current history segment, the trackers build the round statistics and the card effect rates from the
-// observations and acts, and deps is what the director's conversation runs with.
+// observations and acts, and deps is what the director's and the memory auditor's conversations run with. gameLog holds the
+// accepted moves since the last direction given, for the memory auditor (trimmed from the front to the auditLogChars
+// limit as it grows), and gameLogDropped how many moves that trimming has dropped since.
 interface DirectionState {
   trigger: DirectionTrigger;
   stats: RoundStatsTracker;
   cards: CardStatsTracker;
   deps: DirectionDeps;
+  gameLog: LoggedMove[];
+  gameLogDropped: number;
 }
 
 // State of one run and the play loop. The history is one growing chat: the system message, then each move's user
@@ -299,8 +311,11 @@ class AgentRun {
   private readonly direction: DirectionState | null;
   // Set once a direction threshold is crossed. The direction is asked at the next move, unless a summary runs first.
   private directionDue = false;
-  // The directions given so far, oldest first. A summary reset repeats the latest one, since the history drops it.
+  // The directions given so far, oldest first, as the player got them (the director's text with the memory audit merged
+  // in). A summary reset repeats the latest one, since the history drops it.
   private readonly directions: string[] = [];
+  // The director's own texts, oldest first, without the audit items: what the director is shown as its earlier directions.
+  private readonly directorTexts: string[] = [];
   // The seq of the last round before the last direction given (0 for none): the statistics report counts from it.
   private directionSince = 0;
   // The text of the latest summary, which the director is shown. Null before the first summary.
@@ -373,7 +388,12 @@ class AgentRun {
         complete: (request, meta) => this.completeDirector(request, meta),
         record: (turn) => deps.artifacts.appendTurn(turn),
         now: () => Date.now(),
+        waiting: (seq) => {
+          this.emit({ type: "direction_waiting", seq });
+        },
       },
+      gameLog: [],
+      gameLogDropped: 0,
     };
   }
 
@@ -989,10 +1009,10 @@ class AgentRun {
     return { ok: true, value: { message: reset, loaded: recalled.paths } };
   }
 
-  // The direction due before this move, asked of the director: its section for the move's message, or null when none is
-  // due, the budget is spent, or the director gives none (the reason is noted). A review that fails keeps the draft, and the
-  // failure is noted. A direction given is recorded and shown to the viewer, and the statistics count from the rounds it
-  // has seen.
+  // The direction due before this move, asked of the director and the memory auditor, which run in parallel: its section
+  // for the move's message, or null when none is due, the budget is spent, or neither gives one (the reason is noted). A
+  // direction given with one party failed says so in a notice (one per note of the outcome). A direction given is recorded
+  // and shown to the viewer; the statistics and the game log count from here on.
   private async directionFor(observation: Observation): Promise<string | null> {
     const direction = this.direction;
     if (direction === null || !this.directionDue) {
@@ -1015,7 +1035,10 @@ class AgentRun {
           direction.cards.report(observation),
         ].join("\n\n"),
         summary: this.latestSummary,
-        earlier: [...this.directions],
+        earlier: [...this.directorTexts],
+        gameLog: [...direction.gameLog],
+        gameLogDropped: direction.gameLogDropped,
+        inView: [...this.memoryLoaded],
       },
       direction.deps,
     );
@@ -1023,11 +1046,17 @@ class AgentRun {
       this.notice(`no direction for decision #${String(observation.seq)}: ${outcome.reason}`, observation.seq);
       return null;
     }
-    if (outcome.note !== null) {
-      this.notice(`the draft direction for decision #${String(observation.seq)} stands: ${outcome.note}`, observation.seq);
+    for (const note of outcome.notes) {
+      this.notice(`direction for decision #${String(observation.seq)}: ${note}`, observation.seq);
     }
     this.directions.push(outcome.text);
+    if (outcome.directorText !== null) {
+      this.directorTexts.push(outcome.directorText);
+    }
     this.directionSince = direction.stats.rounds.at(-1)?.seq ?? 0;
+    // The next audit reads the moves from here on.
+    direction.gameLog = [];
+    direction.gameLogDropped = 0;
     this.emit({ type: "direction", seq: this.directions.length, text: outcome.text });
     this.deps.log(`direction ${String(this.directions.length)} (decision #${String(observation.seq)}): ${outcome.text}`);
     return directionSection(outcome.text);
@@ -1231,8 +1260,9 @@ class AgentRun {
     }
   }
 
-  // One director or memory search request: sent through the model with the viewer events of a move's request, and counted
-  // in the run's requests and cost. A failure is thrown to the caller, which records it as a turn.
+  // One request of the direction agent (the director's, the memory auditor's, or a memory search of either): sent through
+  // the model with the viewer events of a move's request, whatever its kind, and counted in the run's requests and cost.
+  // A failure is thrown to the caller, which records it as a turn.
   private async completeDirector(request: ChatRequest, meta: RequestMeta): Promise<ChatResult> {
     this.emit({ type: "request_started", seq: meta.seq, kind: meta.kind, attempt: meta.attempt });
     const onDelta = (delta: ChatDelta): void => {
@@ -1328,12 +1358,26 @@ class AgentRun {
       lines: result.split("\n"),
       entries: outcome.entries,
     });
+    this.logMove({ seq: reply.base.seq, phase: reply.base.phase, label, log: outcome.log });
     this.decisions += 1;
     this.consecutiveRejections = 0;
     this.deps.log(
       `#${String(reply.base.seq)} ${reply.base.phase} -> ${actionId} (decision ${String(this.decisions)}, cost ${formatUsd(this.costUsd)})`,
     );
     return { ok: true, value: outcome.observation };
+  }
+
+  // Keeps an accepted move for the memory auditor's game log. Refused moves and the harness's setup moves are not kept.
+  // The log is trimmed from the front to the auditLogChars limit as it grows, and the moves dropped are counted.
+  private logMove(move: LoggedMove): void {
+    const direction = this.direction;
+    if (direction === null) {
+      return;
+    }
+    direction.gameLog.push(move);
+    const kept = keepNewestMoves(direction.gameLog, this.deps.config.direction.auditLogChars);
+    direction.gameLogDropped += direction.gameLog.length - kept.length;
+    direction.gameLog = kept;
   }
 
   private async refusedMove(

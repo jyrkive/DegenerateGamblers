@@ -80,14 +80,14 @@ export interface NoticeCard extends CardBase {
 
 // The summary or direction being written, shown while its request streams. `source` says which. It has one fixed key and
 // is replaced by the summary or direction card when that arrives, or removed when the run finishes first, or, for a
-// direction, when the next request that is not the director's or the memory reviewer's starts.
+// direction, when the next request that is not the director's (or the memory auditor's, which runs beside it) starts.
 export type ProvisionalSource = "summary" | "direction";
 
 export interface ProvisionalCard extends CardBase {
   kind: "provisional";
   source: ProvisionalSource;
-  // True while the memory reviewer's request of a direction is the one shown, so the card says it is reviewing.
-  reviewing: boolean;
+  // True once the director has ended and the memory audit has not, so the card says it is waiting for the audit.
+  waiting: boolean;
   reasoning: string;
   text: string;
   streamKey: string | null;
@@ -186,6 +186,8 @@ export function applyEvent(state: FeedState, event: ViewerEvent): FeedState {
       return summarized(state, event);
     case "direction":
       return directed(state, event);
+    case "direction_waiting":
+      return waitingForAudit(state, event.t);
     case "notice":
       return noticed(state, event);
     case "memory":
@@ -319,23 +321,33 @@ function observed(
   };
 }
 
-// The requests that are neither a move nor a summary: the director's, the memory reviewer's and the memory search's. They
-// never touch a decision card, and their prompt size is not the player's context size.
-function isAuxiliaryKind(kind: TurnKind): boolean {
-  return isDirectionKind(kind) || kind === "memory_search";
+// The requests of the memory auditor, which runs beside the director: its conversation and its memory searches. The page
+// streams only the director, so they never touch the direction card (its search count included), the pending request, the
+// status or the director's reasoning; their replies still count in the totals.
+function isAuditorKind(kind: TurnKind): boolean {
+  return kind === "direction_review" || kind === "audit_search";
 }
 
-// The requests of a direction that show on the provisional direction card: the director's and the memory reviewer's.
+// The requests that are neither a move nor a summary: the director's, the memory auditor's and the memory searches'. They
+// never touch a decision card, and their prompt size is not the player's context size.
+function isAuxiliaryKind(kind: TurnKind): boolean {
+  return kind === "direction" || kind === "memory_search" || isAuditorKind(kind);
+}
+
+// The requests of a direction that show on the provisional direction card: the director's.
 function isDirectionKind(kind: TurnKind): boolean {
-  return kind === "direction" || kind === "direction_review";
+  return kind === "direction";
 }
 
 // A request starts. A direction's request restarts the provisional direction card empty, so no text of an earlier request
-// shows as this one's, and its search count starts again. The memory reviewer's request does the same and marks the card
-// as reviewing; it makes the card when there is none. A memory search counts on that card. Any other request except a
-// memory search comes after the direction's conversation, so a direction card still there never got its direction, and it
-// goes.
+// shows as this one's, and its search count starts again (and it is no longer waiting for the audit). A director's memory
+// search counts on that card. The memory auditor's requests change nothing: it runs beside the director, so they say
+// nothing about where the direction is. Any other request comes after the direction's conversation, so a direction card
+// still there never got its direction, and it goes.
 function requested(state: FeedState, event: Extract<ViewerEvent, { type: "request_started" }>): FeedState {
+  if (isAuditorKind(event.kind)) {
+    return { ...state, touched: [] };
+  }
   const next: FeedState = {
     ...state,
     status: event.kind === "summary" ? "summarizing" : "thinking",
@@ -343,7 +355,7 @@ function requested(state: FeedState, event: Extract<ViewerEvent, { type: "reques
     touched: [],
   };
   if (isDirectionKind(event.kind)) {
-    return restartedDirection(next, event.t, event.kind === "direction_review");
+    return restartedDirection(next);
   }
   if (event.kind === "memory_search") {
     return searchStarted(next, event.t);
@@ -351,17 +363,17 @@ function requested(state: FeedState, event: Extract<ViewerEvent, { type: "reques
   return withoutProvisional(next, "direction");
 }
 
-function restartedDirection(state: FeedState, t: number, reviewing: boolean): FeedState {
+function restartedDirection(state: FeedState): FeedState {
   const current = findProvisional(state, "direction");
-  if (current === null && !reviewing) {
+  if (current === null) {
     return state;
   }
   const card: ProvisionalCard = {
     kind: "provisional",
     key: PROVISIONAL_KEY,
     source: "direction",
-    t: current?.t ?? t,
-    reviewing,
+    t: current.t,
+    waiting: false,
     reasoning: "",
     text: "",
     streamKey: null,
@@ -370,9 +382,9 @@ function restartedDirection(state: FeedState, t: number, reviewing: boolean): Fe
   return withCard(state, card);
 }
 
-// A memory search of the director or the reviewer: one more on the direction card's progress line. The card is made empty
-// when it is not there yet, so the progress shows at once. The text of the request it runs under is done while it
-// searches, so the caret stops. The search's own text and reply are never shown.
+// A memory search of the director: one more on the direction card's progress line. The card is made empty when it is not
+// there yet, so the progress shows at once. The text of the request it runs under is done while it searches, so the caret
+// stops. The search's own text and reply are never shown.
 function searchStarted(state: FeedState, t: number): FeedState {
   const current = findProvisional(state, "direction");
   const card: ProvisionalCard =
@@ -382,7 +394,7 @@ function searchStarted(state: FeedState, t: number): FeedState {
           key: PROVISIONAL_KEY,
           source: "direction",
           t,
-          reviewing: false,
+          waiting: false,
           reasoning: "",
           text: "",
           streamKey: null,
@@ -390,6 +402,27 @@ function searchStarted(state: FeedState, t: number): FeedState {
         }
       : { ...current, streamKey: null, searches: current.searches + 1 };
   return withCard(state, card);
+}
+
+// The director ended before the memory audit did. The direction card says it waits for the audit, and its text is done, so
+// the caret stops. The card is made empty when there is none (the director gave nothing, or the view joined late).
+function waitingForAudit(state: FeedState, t: number): FeedState {
+  const current = findProvisional(state, "direction");
+  const card: ProvisionalCard =
+    current === null
+      ? {
+          kind: "provisional",
+          key: PROVISIONAL_KEY,
+          source: "direction",
+          t,
+          waiting: true,
+          reasoning: "",
+          text: "",
+          streamKey: null,
+          searches: 0,
+        }
+      : { ...current, waiting: true, streamKey: null };
+  return withCard({ ...state, touched: [] }, card);
 }
 
 function replied(state: FeedState, event: Extract<ViewerEvent, { type: "reply" }>): FeedState {
@@ -404,6 +437,10 @@ function replied(state: FeedState, event: Extract<ViewerEvent, { type: "reply" }
     cachedTokens: state.totals.cachedTokens + (usage?.cachedTokens ?? 0),
     lastPromptTokens: usage === null || auxiliary ? state.totals.lastPromptTokens : usage.promptTokens,
   };
+  if (isAuditorKind(event.kind)) {
+    // The auditor runs beside the director, so its reply costs time and tokens but changes nothing else.
+    return { ...state, totals, touched: [] };
+  }
   const next: FeedState = {
     ...state,
     totals,
@@ -440,10 +477,10 @@ function replied(state: FeedState, event: Extract<ViewerEvent, { type: "reply" }
   });
 }
 
-// The director's or the reviewer's reply. It makes the provisional direction card when none is there (a replay, or a view
-// that joined mid-direction), and otherwise updates it. The reply's text is the request's full text, so it replaces any text
-// streamed for the request, unless the reply has none. The reasoning is kept for the direction card that the reply may give;
-// the reviewer's reply replaces the director's reasoning, since its request is the last one.
+// The director's reply. It makes the provisional direction card when none is there (a replay, or a view that joined
+// mid-direction), and otherwise updates it. The reply's text is the request's full text, so it replaces any text streamed
+// for the request, unless the reply has none. The reasoning is kept for the direction card that the direction event gives;
+// the memory auditor's replies never reach here, so the card keeps the director's reasoning.
 function repliedDirection(state: FeedState, event: Extract<ViewerEvent, { type: "reply" }>): FeedState {
   const current = findProvisional(state, "direction");
   const reasoning = event.reasoning ?? current?.reasoning ?? null;
@@ -454,7 +491,7 @@ function repliedDirection(state: FeedState, event: Extract<ViewerEvent, { type: 
     key: PROVISIONAL_KEY,
     source: "direction",
     t: current?.t ?? event.t,
-    reviewing: event.kind === "direction_review",
+    waiting: current?.waiting ?? false,
     reasoning: reasoning ?? "",
     text,
     streamKey: null,
@@ -465,23 +502,17 @@ function repliedDirection(state: FeedState, event: Extract<ViewerEvent, { type: 
 
 // Streamed text. A move's reasoning goes to its decision card; a summary's and a direction's go to the provisional card.
 // Text of the same request is appended, and text of any other request replaces what was shown. A memory search's text is
-// not shown.
+// not shown, and neither is the memory auditor's.
 function streamed(state: FeedState, event: Extract<ViewerEvent, { type: "reply_delta" }>): FeedState {
   const attemptKey = `${String(event.attempt)}/${String(event.httpAttempt)}`;
   const next: FeedState = { ...state, touched: [] };
   if (event.kind === "summary") {
-    return streamedProvisional(next, event, "summary", attemptKey, false);
+    return streamedProvisional(next, event, "summary", attemptKey);
   }
   if (isDirectionKind(event.kind)) {
     // The direction's requests all carry the seq of the decision they direct, and their attempts count up within one
     // direction only, so the seq goes in the key too.
-    return streamedProvisional(
-      next,
-      event,
-      "direction",
-      `${String(event.seq)}/${attemptKey}`,
-      event.kind === "direction_review",
-    );
+    return streamedProvisional(next, event, "direction", `${String(event.seq)}/${attemptKey}`);
   }
   if (isAuxiliaryKind(event.kind)) {
     return next;
@@ -503,7 +534,6 @@ function streamedProvisional(
   event: Extract<ViewerEvent, { type: "reply_delta" }>,
   source: ProvisionalSource,
   streamKey: string,
-  reviewing: boolean,
 ): FeedState {
   const current = findProvisional(state, source);
   const continuing = current !== null && current.streamKey === streamKey;
@@ -516,7 +546,7 @@ function streamedProvisional(
     text: (continuing ? current.text : "") + event.content,
     streamKey,
     searches: current?.searches ?? 0,
-    reviewing,
+    waiting: current?.waiting ?? false,
   };
   return withCard(state, provisional);
 }

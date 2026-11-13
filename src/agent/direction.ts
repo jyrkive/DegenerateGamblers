@@ -1,39 +1,52 @@
-// The Direction agent (docs/architecture.md section 5.16): two conversations with the player's model that review the run and
-// give the player one direction. The director drafts it from the statistics; with memory on, the memory reviewer checks the
-// draft against the memories and its direction is final. This module builds the conversations, runs their tools and records
-// each request as a turn. It does not send requests itself: the loop passes in `complete`, which counts the usage and cost
-// and emits the viewer events. The loop also passes the memory store (null when memory is off), a record callback and a
-// clock, so the module can be tested with a fake model.
+// The Direction agent (docs/architecture.md section 5.16): up to two conversations with the player's model that run in
+// parallel and give the player one direction. The director writes it from the statistics. With memory on, the memory auditor
+// reads the game log, the run state and the notes the player is shown, and answers with a few notes to delete, shorten or
+// fix; it never sees the director's draft or the statistics. Code merges the two (direction-merge.ts): the audit items go at
+// the end of the director's longest list. This module builds the conversations, runs their tools and records each request as
+// a turn. It does not send requests itself: the loop passes in `complete`, which counts the usage and cost and emits the
+// viewer events. The loop also passes the memory store (null when memory is off), a record callback and a clock, so the
+// module can be tested with a fake model.
 import type { ChatMessage, ChatRequest, ChatResult, ToolCall, ToolSpec } from "../chat/types.js";
 import { isAlwaysMemory } from "../memory/conditions.js";
 import type { MemoryStore } from "../memory/store.js";
 import type { Memory } from "../memory/types.js";
 import type { JsonRecord, JsonValue, Observation, Phase } from "../protocol/index.js";
 import type { AgentConfig } from "./config.js";
+import { mergeDirection } from "./direction-merge.js";
 import type { ActRecord, TurnRecord, TurnUsage } from "./loop.js";
 import { modelObservation } from "./model-view.js";
-import { alwaysMemoriesSection, directorIndexSection, fullMemoryIndexSection } from "./prompt.js";
+import { directorIndexSection, fullMemoryIndexSection } from "./prompt.js";
 import { sampleMemories, searchMemories, type SearchModel, type SearchReply } from "./memory-search.js";
 
 export const SEARCH_MEMORIES = "search_memories";
 export const READ_MEMORIES = "read_memories";
 export const GIVE_DIRECTION = "give_direction";
+export const GIVE_MEMORY_AUDIT = "give_memory_audit";
 
 // The first line of the director's request. The viewer and the stub model tell it by its system prompt, not by this line.
 export const DIRECTION_REQUEST_HEADING = "## Direction request";
 
-// The first line of the memory reviewer's request.
-export const DIRECTION_REVIEW_REQUEST_HEADING = "## Direction review request";
+// The first line of the memory auditor's request.
+export const MEMORY_AUDIT_REQUEST_HEADING = "## Memory audit request";
 
 // The most characters of memory text one tool result carries (search_memories and read_memories).
 export const TOOL_RESULT_CHARS = 30000;
 
-// The text of the system prompt files of the director, of the memory reviewer and of the memory search (direction.promptFiles,
-// direction.reviewPromptFiles and direction.searchPromptFile, read by the caller).
+// The text of the system prompt files of the director, of the memory auditor and of the memory search (direction.promptFiles,
+// direction.auditPromptFiles and direction.searchPromptFile, read by the caller).
 export interface DirectionPrompts {
   system: string;
-  review: string;
+  audit: string;
   search: string;
+}
+
+// One accepted move of the player, as the memory auditor reads it: the decision, the label of the action taken, and the
+// game's log entries for it.
+export interface LoggedMove {
+  seq: number;
+  phase: Phase;
+  label: string;
+  log: string[];
 }
 
 // What the loop knows when it asks for a direction.
@@ -41,25 +54,36 @@ export interface DirectionRequest {
   // The decision the direction is given before, and its phase.
   seq: number;
   phase: Phase;
-  // The observation the decision was asked on. Only its run state is shown to the director.
+  // The observation the decision was asked on. Only its run state is shown to the director and the memory auditor.
   observation: Observation;
-  // The statistics report (RoundStatsTracker.report).
+  // The statistics report (RoundStatsTracker.report). Only the director sees it.
   report: string;
-  // The latest run summary text, or null when the run has none yet.
+  // The latest run summary text, or null when the run has none yet. Only the director sees it.
   summary: string | null;
-  // The directions given earlier in the run, oldest first.
+  // The director's own earlier texts, oldest first (not the merged ones the player got). Only the director sees them.
   earlier: readonly string[];
+  // The accepted moves since the last direction, oldest first. Only the memory auditor sees them.
+  gameLog: readonly LoggedMove[];
+  // How many moves the loop dropped from the front of gameLog for length. The memory auditor is told.
+  gameLogDropped: number;
+  // The paths of the notes the player loaded in this history segment (the loop's memoryLoaded). The memory auditor reads
+  // their text, as the player's view of the memories.
+  inView: readonly string[];
 }
 
-// A given direction, with the note the loop shows when the memory review failed and the draft stands (null otherwise), or
-// why there is none.
-export type DirectionOutcome = { kind: "given"; text: string; note: string | null } | { kind: "none"; reason: string };
+// A given direction (text is what the player gets: the director's text with the audit items merged in), with the
+// director's own text (null when the director failed) and the notes the loop shows when one stage failed (empty
+// otherwise); or why there is none.
+export type DirectionOutcome =
+  | { kind: "given"; text: string; directorText: string | null; notes: string[] }
+  | { kind: "none"; reason: string };
 
-// Which request a call of deps.complete is: a director request, a memory reviewer request or a memory search request, and
-// its number in the direction (all kinds share one count, so the viewer keys stay unique within a decision).
+// Which request a call of deps.complete is: a director request, a memory auditor request (stored as direction_review, so
+// old runs replay unchanged), a memory search request of the director or one of the memory auditor, and its number in the
+// direction (all kinds share one count, so the viewer keys stay unique within a decision).
 export interface RequestMeta {
   seq: number;
-  kind: "direction" | "direction_review" | "memory_search";
+  kind: "direction" | "direction_review" | "memory_search" | "audit_search";
   attempt: number;
 }
 
@@ -67,18 +91,23 @@ export interface DirectionDeps {
   // The run's config: the model, reasoning effort, sampling and routing are the player's; direction holds the rest. The
   // memory search's requests take direction.searchReasoningEffort instead of the player's reasoning effort.
   config: AgentConfig;
-  // The system prompts of the director, the memory reviewer and the memory search.
+  // The system prompts of the director, the memory auditor and the memory search.
   prompts: DirectionPrompts;
-  // The memory store, or null when memory is off. Without it the director has no memory tools and no memory sections.
+  // The memory store, or null when memory is off. Without it there is no memory auditor, and the director has no memory
+  // tools and no memory sections.
   store: MemoryStore | null;
-  // Sends one request. Resolves with the reply, or rejects when the request fails. The loop counts usage and cost.
+  // Sends one request. Resolves with the reply, or rejects when the request fails. The loop counts usage and cost. The
+  // director's and the memory auditor's requests are in flight at the same time.
   complete(request: ChatRequest, meta: RequestMeta): Promise<ChatResult>;
-  // Stores one turn: each director request and each memory search request, after its reply or its failure.
+  // Stores one turn: each director request, each memory auditor request and each memory search request, after its reply or
+  // its failure.
   record(turn: TurnRecord): Promise<void>;
   // The clock, in milliseconds. It times a failed request, which has no latency of its own.
   now(): number;
   // A random number in [0, 1) for the sample of a search over every memory. Defaults to Math.random.
   random?: () => number;
+  // Called with the request's seq when the director has ended (given or not) and the memory audit has not yet.
+  waiting?: (seq: number) => void;
 }
 
 // Splits a summary-due threshold sequence into the prompt-token limits of the history segment. Each threshold fires once
@@ -111,69 +140,164 @@ export class DirectionTrigger {
   }
 }
 
-// The kinds of conversation of a direction: the director's, and with memory on the memory reviewer's, which checks the
-// director's draft against the memories.
-type SessionKind = "direction" | "direction_review";
-
-// One conversation to run: its kind (the turn kind of its requests), its system prompt and its first user message.
-interface SessionSpec {
-  kind: SessionKind;
-  systemPrompt: string;
-  userMessage: string;
+// The final tool of a conversation: the one call that ends it with what it gives (T). The director gives a string (the
+// direction) and the memory auditor a list of strings (its items).
+interface FinalTool<T> {
+  spec: ToolSpec;
+  // What the call gives, or null when its arguments are not acceptable.
+  parse: (argumentsJson: string) => T | null;
+  // The tool result that refuses a call whose arguments do not parse, so the model can call again.
+  refused: string;
+  // What the conversation gives, as a noun in its reasons ("direction", "audit").
+  noun: string;
 }
 
-// The attempts counted so far in one direction. Both conversations share it, so the viewer keys stay unique.
+// One conversation to run: its turn kind (the memory auditor's is direction_review), the party it speaks for in reasons,
+// the turn kind of its memory searches, its system prompt, its first user message, its tools and its final tool.
+interface SessionSpec<T> {
+  kind: "direction" | "direction_review";
+  party: string;
+  searchKind: "memory_search" | "audit_search";
+  systemPrompt: string;
+  userMessage: string;
+  // Every tool of the conversation, the final tool included.
+  tools: readonly ToolSpec[];
+  final: FinalTool<T>;
+}
+
+// A conversation that ended without giving anything: the party's full reason ("the director failed: connection reset"), and
+// the same without the party in front ("connection reset"), which the notes of a partial outcome use.
+interface SessionFailure {
+  kind: "none";
+  reason: string;
+  detail: string;
+}
+
+// How one conversation ended: with what it gives, or without.
+type SessionResult<T> = { kind: "given"; value: T } | SessionFailure;
+
+// The attempts counted so far in one direction. Both conversations share it, so the viewer keys stay unique. A request
+// takes its number synchronously, so the count is safe while the two conversations are in flight together.
 interface AttemptCounter {
   count: number;
 }
 
-// Runs the direction for one request and returns it, or why there is none. The director drafts the direction. With memory
-// on, the memory reviewer then checks the draft against the memories, and its direction is final; when the review fails
-// the draft stands, with a note. A failure (a request that fails, or a conversation that ends without give_direction) is a
-// normal outcome, never a throw.
+// Runs the direction for one request and returns it, or why there is none. With memory on, the director and the memory
+// auditor run at the same time: the auditor starts first and the director's text is merged with the audit's items (the
+// outcome table is in combine). With memory off the director runs alone. A failure (a request that fails, or a conversation
+// that ends without its final tool call) is a normal outcome, never a throw.
 export async function runDirection(request: DirectionRequest, deps: DirectionDeps): Promise<DirectionOutcome> {
   const counter: AttemptCounter = { count: 0 };
-  const draft = await runSession("direction", request, deps, counter, () => directionMessage(request, deps.store));
   const store = deps.store;
-  if (draft.kind === "none" || store === null) {
-    return draft;
+  if (store === null) {
+    const alone = await runSession(DIRECTOR_PARTY, request, deps, counter, () => directorSpec(request, deps));
+    return alone.kind === "given"
+      ? { kind: "given", text: alone.value, directorText: alone.value, notes: [] }
+      : none(alone.reason);
   }
-  const draftText = draft.text;
-  const review = await runSession("direction_review", request, deps, counter, () =>
-    reviewMessage(request, draftText, store, deps.config.direction.reviewSectionMaxChars),
+  // Whether the audit has ended. It is an object field, not a local, because a closure sets it.
+  const audit = { settled: false };
+  // Neither session rejects (runSession catches everything), so the audit cannot become an unhandled rejection while the
+  // director is awaited.
+  const auditing = runSession(AUDITOR_PARTY, request, deps, counter, () => auditorSpec(request, deps, store)).then(
+    (result): SessionResult<string[]> => {
+      audit.settled = true;
+      return result;
+    },
   );
-  if (review.kind === "given") {
-    return review;
+  const director = await runSession(DIRECTOR_PARTY, request, deps, counter, () => directorSpec(request, deps));
+  if (!audit.settled) {
+    try {
+      deps.waiting?.(request.seq);
+    } catch {
+      // A failing callback must not lose the audit.
+    }
   }
-  return { kind: "given", text: draftText, note: review.reason };
+  return combine(director, await auditing);
 }
 
-// Runs one conversation. Its user message is built here, so a failure in building it is a failure of that conversation.
-async function runSession(
-  kind: SessionKind,
+// The outcome of the two conversations:
+//   director given, audit given:        the director's text with the audit items merged in, no notes
+//   director given, audit failed:       the director's text, with a note on the audit
+//   director failed, audit with items:  the items as bullets, with a note on the director
+//   director failed, audit empty or failed: none, with both reasons
+function combine(director: SessionResult<string>, audit: SessionResult<string[]>): DirectionOutcome {
+  if (director.kind === "given") {
+    if (audit.kind === "given") {
+      const text = mergeDirection(director.value, audit.value) ?? director.value;
+      return { kind: "given", text, directorText: director.value, notes: [] };
+    }
+    return {
+      kind: "given",
+      text: director.value,
+      directorText: director.value,
+      notes: [`the memory audit failed: ${audit.detail}`],
+    };
+  }
+  if (audit.kind === "given") {
+    const text = mergeDirection(null, audit.value);
+    if (text === null) {
+      return none(`${director.reason}; ${AUDITOR_PARTY} had nothing to add`);
+    }
+    return { kind: "given", text, directorText: null, notes: [`the director failed: ${director.detail}`] };
+  }
+  return none(`${director.reason}; ${audit.reason}`);
+}
+
+const DIRECTOR_PARTY = "the director";
+const AUDITOR_PARTY = "the memory auditor";
+
+// Runs one conversation. Its spec, and with it its user message, is built here, so a failure in building it is a failure of
+// that conversation.
+async function runSession<T>(
+  party: string,
   request: DirectionRequest,
   deps: DirectionDeps,
   counter: AttemptCounter,
-  userMessage: () => string,
-): Promise<DirectionOutcome> {
+  build: () => SessionSpec<T>,
+): Promise<SessionResult<T>> {
   try {
-    const systemPrompt = kind === "direction" ? deps.prompts.system : deps.prompts.review;
-    const spec: SessionSpec = { kind, systemPrompt, userMessage: userMessage() };
-    return await new Conversation(spec, request, deps, counter).converse();
+    return await new Conversation(build(), request, deps, counter).converse();
   } catch (error: unknown) {
-    return { kind: "none", reason: `${partyOf(kind)} failed: ${describe(error)}` };
+    return failure(party, describe(error), true);
   }
 }
 
-// The party a conversation speaks for, as its reasons name it.
-function partyOf(kind: SessionKind): string {
-  return kind === "direction" ? "the director" : "the memory reviewer";
+// A conversation that gave nothing. failed is true for a request that failed (the reason reads "<party> failed: <detail>"),
+// false for a conversation that ended without its final tool call ("<party> <detail>").
+function failure(party: string, detail: string, failed: boolean): SessionFailure {
+  return { kind: "none", reason: failed ? `${party} failed: ${detail}` : `${party} ${detail}`, detail };
+}
+
+// The director's conversation: the full memory tools with memory on, only the final tool without.
+function directorSpec(request: DirectionRequest, deps: DirectionDeps): SessionSpec<string> {
+  return {
+    kind: "direction",
+    party: DIRECTOR_PARTY,
+    searchKind: "memory_search",
+    systemPrompt: deps.prompts.system,
+    userMessage: directionMessage(request, deps.store),
+    tools: deps.store === null ? [GIVE_TOOL] : [SEARCH_TOOL, READ_TOOL, GIVE_TOOL],
+    final: { spec: GIVE_TOOL, parse: directionText, refused: GIVE_REFUSED, noun: "direction" },
+  };
+}
+
+// The memory auditor's conversation. Its turns are stored as direction_review and its searches as audit_search.
+function auditorSpec(request: DirectionRequest, deps: DirectionDeps, store: MemoryStore): SessionSpec<string[]> {
+  return {
+    kind: "direction_review",
+    party: AUDITOR_PARTY,
+    searchKind: "audit_search",
+    systemPrompt: deps.prompts.audit,
+    userMessage: auditMessage(request, store, deps.config.direction.auditLogChars),
+    tools: [SEARCH_TOOL, READ_TOOL, GIVE_AUDIT_TOOL],
+    final: { spec: GIVE_AUDIT_TOOL, parse: auditItems, refused: AUDIT_REFUSED, noun: "audit" },
+  };
 }
 
 // The director's user message: the request marker, the run state, the events left on the floor, the statistics, the latest
-// summary and the earlier directions (the sections the reviewer sees too), then the top-level memory index when memory is
-// on. The index is the one the player sees, with a count of the notes below each note; the reviewer gets the full index
-// and the always memories.
+// summary and the director's earlier texts, then the top-level memory index when memory is on. The index is the one the
+// player sees, with a count of the notes below each note.
 export function directionMessage(request: DirectionRequest, store: MemoryStore | null): string {
   const sections = [
     `${DIRECTION_REQUEST_HEADING}\n\nReview the player's run and answer by calling ${GIVE_DIRECTION}. The statistics are the evidence; the player's reasoning is not shown to you.`,
@@ -185,28 +309,83 @@ export function directionMessage(request: DirectionRequest, store: MemoryStore |
   return sections.join("\n\n");
 }
 
-// The memory reviewer's user message: its request and task, every section of the director's message whose text is at most
-// maxChars long (the longer ones are named, so the reviewer knows it has not seen them), the draft direction, the full
-// memory index and the always memories.
-export function reviewMessage(request: DirectionRequest, draft: string, store: MemoryStore, maxChars: number): string {
-  const sections = directionSections(request);
-  const shown = sections.filter((section) => section.text.length <= maxChars);
-  const left = sections.filter((section) => section.text.length > maxChars);
+// The memory auditor's user message: its request and task, the run state, the game log since the last direction (the
+// newest moves that fit in logChars rendered characters), the full text of the notes in the player's view (the always notes,
+// then the ones the player loaded, each read from the store now) and the full memory index. It has no statistics, no
+// summary, no earlier directions and no draft: the auditor judges the notes, not the direction.
+export function auditMessage(request: DirectionRequest, store: MemoryStore, logChars: number): string {
   const memories = store.list();
-  const parts = [
-    `${DIRECTION_REVIEW_REQUEST_HEADING}\n\nCheck the draft direction against the memory notes, then answer by calling ${GIVE_DIRECTION} with the final direction for the player.`,
-    ...shown.map((section) => section.text),
-  ];
-  if (left.length > 0) {
-    const names = left.map((section) => section.heading).join("; ");
-    parts.push(`Left out for length (over ${String(maxChars)} characters): ${names}.`);
-  }
-  parts.push(
-    ["## Draft direction", draft].join("\n\n"),
+  return [
+    `${MEMORY_AUDIT_REQUEST_HEADING}\n\nCheck the notes the player is shown against the run and the game log, then answer by calling ${GIVE_MEMORY_AUDIT} with at most 4 items: the notes to delete, shorten or fix, and why.`,
+    runStateSection(request.observation),
+    gameLogSection(request, logChars),
+    viewNotesSection(request.inView, memories, store),
     fullMemoryIndexSection(memories),
-    alwaysMemoriesSection(memories.filter((memory) => isAlwaysMemory(memory.conditions))),
-  );
-  return parts.join("\n\n");
+  ].join("\n\n");
+}
+
+// One logged move as text: "#<seq> <phase>: <label>", then one "- " line per log entry (the continuation lines of an entry
+// with newlines indented under it, as resultSection does), or "- (no messages)" when the move has no log.
+export function renderLoggedMove(move: LoggedMove): string {
+  const lines =
+    move.log.length === 0 ? ["- (no messages)"] : move.log.map((entry) => `- ${entry.split("\n").join("\n  ")}`);
+  return [`#${String(move.seq)} ${move.phase}: ${move.label}`, ...lines].join("\n");
+}
+
+// The separator between two moves of the game log section.
+const MOVE_GAP = "\n\n";
+
+// The newest moves whose rendered texts fit in maxChars when joined by a blank line, oldest first. The moves left out are
+// the oldest ones, and may be all of them when the newest one alone is too long.
+export function keepNewestMoves(moves: readonly LoggedMove[], maxChars: number): LoggedMove[] {
+  const kept: LoggedMove[] = [];
+  let size = 0;
+  for (let index = moves.length - 1; index >= 0; index -= 1) {
+    const move = moves[index];
+    if (move === undefined) {
+      continue;
+    }
+    const added = renderLoggedMove(move).length + (kept.length === 0 ? 0 : MOVE_GAP.length);
+    if (size + added > maxChars) {
+      break;
+    }
+    size += added;
+    kept.unshift(move);
+  }
+  return kept;
+}
+
+// The game log section of the audit message: the newest moves that fit in logChars, under a line that counts the moves
+// left out (the loop's dropped ones and the ones that did not fit).
+function gameLogSection(request: DirectionRequest, logChars: number): string {
+  const kept = keepNewestMoves(request.gameLog, logChars);
+  const left = request.gameLogDropped + request.gameLog.length - kept.length;
+  const parts = ["## Game log since the last direction"];
+  if (left > 0) {
+    parts.push(`(${String(left)} earlier ${left === 1 ? "move" : "moves"} left out for length)`);
+  } else if (kept.length === 0) {
+    parts.push("(no moves yet)");
+  }
+  return [...parts, ...kept.map(renderLoggedMove)].join(MOVE_GAP);
+}
+
+// The notes the player sees: the always notes first, then the ones it loaded (the paths of inView, each once), each in the
+// store now. A loaded path that no longer exists is left out.
+function viewNotesSection(inView: readonly string[], memories: readonly Memory[], store: MemoryStore): string {
+  const notes = memories.filter((memory) => isAlwaysMemory(memory.conditions));
+  const listed = new Set(notes.map((memory) => memory.path));
+  for (const path of inView) {
+    if (listed.has(path)) {
+      continue;
+    }
+    listed.add(path);
+    const memory = store.get(path);
+    if (memory !== null) {
+      notes.push(memory);
+    }
+  }
+  const heading = "## Notes in the player's view";
+  return notes.length === 0 ? `${heading}\n\n(none)` : [heading, ...notes.map(memoryBlock)].join("\n\n");
 }
 
 // One part of the director's message: its text, which starts with its heading line, and that heading line.
@@ -215,9 +394,8 @@ export interface DirectionSection {
   text: string;
 }
 
-// The parts of the director's message that the reviewer sees too: the run state, the events left on the floor, each part of
-// the statistics report (cut at its heading lines), the latest summary and the earlier directions. The text of each part is
-// the same in both.
+// The parts of the director's message: the run state, the events left on the floor, each part of the statistics report (cut
+// at its heading lines), the latest summary and the director's earlier texts.
 export function directionSections(request: DirectionRequest): DirectionSection[] {
   const floor = floorSection(request);
   const texts = [runStateSection(request.observation), ...(floor === null ? [] : [floor]), ...splitReport(request.report)];
@@ -318,9 +496,17 @@ function earlierSection(earlier: readonly string[]): string {
   return ["## Earlier directions", ...earlier.map((text, index) => `${String(index + 1)}. ${text}`)].join("\n\n");
 }
 
-const REMINDER = `Reply by calling ${GIVE_DIRECTION} with your direction. A reply without a tool call gives no direction.`;
-const FORCED_NOTE = `Your tool rounds are used up. Call ${GIVE_DIRECTION} now with your direction; no other tool is available.`;
+// What a conversation says to a reply with no tool call, and to the last request of its tool rounds, naming its final tool.
+function reminderText(final: FinalTool<unknown>): string {
+  return `Reply by calling ${final.spec.name} with your ${final.noun}. A reply without a tool call gives no ${final.noun}.`;
+}
+
+function forcedNote(final: FinalTool<unknown>): string {
+  return `Your tool rounds are used up. Call ${final.spec.name} now with your ${final.noun}; no other tool is available.`;
+}
+
 const GIVE_REFUSED = `${GIVE_DIRECTION} needs a direction: a non-empty string. Call it again with the direction.`;
+const AUDIT_REFUSED = `${GIVE_MEMORY_AUDIT} needs items: a list of strings, empty when every note is fine. Call it again with your audit.`;
 const NO_MEMORY_TOOLS = "The memory tools are off in this run.";
 const SEARCH_ARGUMENTS = `${SEARCH_MEMORIES} needs path (text; empty for a random sample of all memories) and criteria (text).`;
 const READ_ARGUMENTS = `${READ_MEMORIES} needs paths: a list of memory paths.`;
@@ -367,27 +553,42 @@ const GIVE_TOOL: ToolSpec = {
   },
 };
 
-// One conversation of the direction agent: its messages, the tool rounds, and the requests made so far. It ends with a
-// give_direction call or with a failure.
-class Conversation {
-  private readonly spec: SessionSpec;
+const GIVE_AUDIT_TOOL: ToolSpec = {
+  name: GIVE_MEMORY_AUDIT,
+  description: "Your audit: at most 4 items, most important first; an empty list when every note is fine. Call it once, when you are done.",
+  parameters: {
+    type: "object",
+    properties: {
+      items: {
+        type: "array",
+        items: { type: "string" },
+        description: "The notes to delete, shorten or fix, one item each, with the path and why.",
+      },
+    },
+    required: ["items"],
+    additionalProperties: false,
+  },
+};
+
+// One conversation of the direction agent: its messages, the tool rounds, and the requests made so far. It ends with a call
+// of its final tool (give_direction or give_memory_audit) or with a failure.
+class Conversation<T> {
+  private readonly spec: SessionSpec<T>;
   private readonly request: DirectionRequest;
   private readonly deps: DirectionDeps;
   private readonly counter: AttemptCounter;
   private readonly store: MemoryStore | null;
-  private readonly tools: readonly ToolSpec[];
   // The messages in order: the system prompt, the user message, then the replies and the tool results.
   private readonly messages: ChatMessage[];
   // The messages added since the last request. The next request's turn records them as what it appended.
   private fresh: ChatMessage[];
 
-  constructor(spec: SessionSpec, request: DirectionRequest, deps: DirectionDeps, counter: AttemptCounter) {
+  constructor(spec: SessionSpec<T>, request: DirectionRequest, deps: DirectionDeps, counter: AttemptCounter) {
     this.spec = spec;
     this.request = request;
     this.deps = deps;
     this.counter = counter;
     this.store = deps.store;
-    this.tools = deps.store === null ? [GIVE_TOOL] : [SEARCH_TOOL, READ_TOOL, GIVE_TOOL];
     this.messages = [
       { role: "system", content: spec.systemPrompt },
       { role: "user", content: spec.userMessage },
@@ -395,43 +596,44 @@ class Conversation {
     this.fresh = [...this.messages];
   }
 
-  // The tool rounds: each reply that does not give the direction is one round. After maxToolRounds rounds the conversation is
-  // asked once more with give_direction as its only tool. A reply with no tool call is reminded once, which also counts as a
-  // round; a reply with no tool call after that, or after the forced request, gives no direction.
-  async converse(): Promise<DirectionOutcome> {
+  // The tool rounds: each reply that does not call the final tool (with acceptable arguments) is one round. After
+  // maxToolRounds rounds the conversation is asked once more with the final tool as its only tool. A reply with no tool call
+  // is reminded once, which also counts as a round; a reply with no tool call after that, or after the forced request,
+  // gives nothing.
+  async converse(): Promise<SessionResult<T>> {
     const maxRounds = this.deps.config.direction.maxToolRounds;
-    const party = partyOf(this.spec.kind);
+    const { party, final } = this.spec;
     let rounds = 0;
     let reminded = false;
     let forced = false;
     for (;;) {
-      const reply = await this.askDirector(forced ? [GIVE_TOOL] : this.tools);
+      const reply = await this.ask(forced ? [final.spec] : this.spec.tools);
       this.add(assistantMessage(reply, this.deps.config.includeReasoningInHistory));
       const calls = reply.toolCalls;
       if (calls.length === 0) {
         if (forced || reminded) {
-          return none(`${party} did not call ${GIVE_DIRECTION}`);
+          return failure(party, `did not call ${final.spec.name}`, false);
         }
         reminded = true;
-        this.add({ role: "user", content: REMINDER });
+        this.add({ role: "user", content: reminderText(final) });
       } else {
-        const give = calls.find((call) => call.name === GIVE_DIRECTION);
-        const text = give === undefined ? null : directionText(give.arguments);
-        if (give !== undefined && text !== null) {
-          return { kind: "given", text, note: null };
+        const give = calls.find((call) => call.name === final.spec.name);
+        const value = give === undefined ? null : final.parse(give.arguments);
+        if (give !== undefined && value !== null) {
+          return { kind: "given", value };
         }
         for (const call of calls) {
-          const result = call === give ? GIVE_REFUSED : await this.runTool(call);
+          const result = call === give ? final.refused : await this.runTool(call);
           this.add(toolMessage(call, result));
         }
         if (forced) {
-          return none(`${party} gave no direction after its last tool round`);
+          return failure(party, `gave no ${final.noun} after its last tool round`, false);
         }
       }
       rounds += 1;
       if (rounds >= maxRounds) {
         forced = true;
-        this.add({ role: "user", content: FORCED_NOTE });
+        this.add({ role: "user", content: forcedNote(final) });
       }
     }
   }
@@ -442,13 +644,14 @@ class Conversation {
   }
 
   // One request of this conversation over the whole conversation so far.
-  private async askDirector(tools: readonly ToolSpec[]): Promise<ChatResult> {
+  private async ask(tools: readonly ToolSpec[]): Promise<ChatResult> {
     const appended = this.fresh;
     this.fresh = [];
     return this.send(this.spec.kind, [...this.messages], appended, tools);
   }
 
   // One request: sent through deps.complete and recorded as a turn, whether it gets a reply or fails. A failure is thrown on.
+  // The attempt number is taken before the first await, so the two conversations never share one.
   private async send(
     kind: RequestMeta["kind"],
     messages: ChatMessage[],
@@ -461,7 +664,7 @@ class Conversation {
     const request: ChatRequest = {
       model: config.model,
       messages,
-      reasoningEffort: kind === "memory_search" ? config.direction.searchReasoningEffort : config.reasoningEffort,
+      reasoningEffort: kind === this.spec.searchKind ? config.direction.searchReasoningEffort : config.reasoningEffort,
       maxOutputTokens: config.direction.maxOutputTokens,
       temperature: config.temperature,
       providerRouting: config.providerRouting,
@@ -499,7 +702,7 @@ class Conversation {
       case READ_MEMORIES:
         return this.read(args);
       default:
-        return `Unknown tool: ${call.name}. Call ${GIVE_DIRECTION} with your direction.`;
+        return `Unknown tool: ${call.name}. Call ${this.spec.final.spec.name} with your ${this.spec.final.noun}.`;
     }
   }
 
@@ -565,12 +768,13 @@ class Conversation {
     return memoriesResult(found, missing);
   }
 
-  // The model the memory search sends its requests through: no tools, the search's own messages, the same config.
+  // The model the memory search sends its requests through: no tools, the search's own messages, the same config. Its
+  // requests are of this conversation's search kind.
   private searchModel(): SearchModel {
     return {
       complete: async (messages: readonly ChatMessage[]): Promise<SearchReply> => {
         const sent = [...messages];
-        const result = await this.send("memory_search", sent, sent, []);
+        const result = await this.send(this.spec.searchKind, sent, sent, []);
         return { text: result.content ?? "", usage: result.usage };
       },
     };
@@ -734,6 +938,15 @@ function directionText(text: string): string | null {
     return null;
   }
   return direction.trim();
+}
+
+// The items in a give_memory_audit call: each trimmed, the empty ones dropped. Null when items is not a list of strings.
+function auditItems(text: string): string[] | null {
+  const items = argumentsRecord(parseArguments(text))?.items;
+  if (!Array.isArray(items) || !items.every((item): item is string => typeof item === "string")) {
+    return null;
+  }
+  return items.map((item) => item.trim()).filter((item) => item !== "");
 }
 
 function isJsonRecord(value: JsonValue | undefined): value is JsonRecord {

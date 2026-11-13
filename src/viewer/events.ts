@@ -111,6 +111,12 @@ export interface DirectionEvent {
   text: string;
 }
 
+// The memory audit is still running after the director ended. `seq` is the decision seq the direction is given before.
+export interface DirectionWaitingEvent {
+  type: "direction_waiting";
+  seq: number;
+}
+
 // A loop log line that matters to someone watching: schema switches, re-asks, summaries, stall waits.
 export interface NoticeEvent {
   type: "notice";
@@ -161,6 +167,7 @@ export type ViewerEventBody =
   | ActResultEvent
   | SummaryEvent
   | DirectionEvent
+  | DirectionWaitingEvent
   | NoticeEvent
   | MemoryEvent
   | SetupEvent

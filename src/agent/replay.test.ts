@@ -674,13 +674,47 @@ describe("parseRunConfigRecord", () => {
     expect(parsed.config.direction).toEqual(ENABLED_DIRECTION_CONFIG);
   });
 
-  it("fills the memory reviewer's settings into a direction block from before the reviewer", () => {
+  it("fills the memory auditor's settings into a direction block from before the auditor", () => {
     const olderDirection: Record<string, unknown> = { ...ENABLED_DIRECTION_CONFIG };
-    delete olderDirection.reviewPromptFiles;
-    delete olderDirection.reviewSectionMaxChars;
+    delete olderDirection.auditPromptFiles;
+    delete olderDirection.auditLogChars;
     const parsed = parseRunConfigRecord({ config: { ...testConfig(), direction: olderDirection }, promptFiles: hashes });
     expect(parsed.config.direction).toEqual(ENABLED_DIRECTION_CONFIG);
-    expect(parsed.config.direction.reviewSectionMaxChars).toBe(4000);
+    expect(parsed.config.direction.auditPromptFiles).toEqual([]);
+    expect(parsed.config.direction.auditLogChars).toBe(40000);
+  });
+
+  it("moves a stored reviewPromptFiles to auditPromptFiles and drops reviewSectionMaxChars, filling auditLogChars", () => {
+    const reviewerDirection: Record<string, unknown> = { ...ENABLED_DIRECTION_CONFIG };
+    delete reviewerDirection.auditPromptFiles;
+    delete reviewerDirection.auditLogChars;
+    reviewerDirection.reviewPromptFiles = ["prompts/direction-review.md", "prompts/game-primer.md"];
+    reviewerDirection.reviewSectionMaxChars = 4000;
+    const parsed = parseRunConfigRecord({ config: { ...testConfig(), direction: reviewerDirection }, promptFiles: hashes });
+    expect(parsed.config.direction).toEqual({
+      ...ENABLED_DIRECTION_CONFIG,
+      auditPromptFiles: ["prompts/direction-review.md", "prompts/game-primer.md"],
+      auditLogChars: 40000,
+    });
+    expect(parsed.config.direction).not.toHaveProperty("reviewPromptFiles");
+    expect(parsed.config.direction).not.toHaveProperty("reviewSectionMaxChars");
+  });
+
+  it("keeps a direction block that already has the auditor's settings as it is", () => {
+    const direction = { ...ENABLED_DIRECTION_CONFIG, auditPromptFiles: ["prompts/memory-audit.md"], auditLogChars: 1234 };
+    const parsed = parseRunConfigRecord({ config: { ...testConfig(), direction }, promptFiles: hashes });
+    expect(parsed.config.direction).toEqual(direction);
+  });
+
+  it("prefers the auditPromptFiles of a block that has both it and an old reviewPromptFiles", () => {
+    const direction = {
+      ...ENABLED_DIRECTION_CONFIG,
+      auditPromptFiles: ["prompts/memory-audit.md"],
+      reviewPromptFiles: ["prompts/direction-review.md"],
+    };
+    const parsed = parseRunConfigRecord({ config: { ...testConfig(), direction }, promptFiles: hashes });
+    expect(parsed.config.direction.auditPromptFiles).toEqual(["prompts/memory-audit.md"]);
+    expect(parsed.config.direction).not.toHaveProperty("reviewPromptFiles");
   });
 
   it("refuses a direction block that is invalid with the schema's message", () => {
@@ -690,12 +724,19 @@ describe("parseRunConfigRecord", () => {
 });
 
 describe("replay: direction and memory search turns", () => {
-  it("parses them as turns of their own kinds", () => {
+  it("parses them as turns of their own kinds, the memory auditor's included", () => {
     const lines = [
       JSON.stringify(record({ kind: "direction", seq: 2, content: "a direction" })),
       JSON.stringify(record({ kind: "memory_search", seq: 2, content: "[]" })),
+      JSON.stringify(record({ kind: "direction_review", seq: 2, content: "an audit" })),
+      JSON.stringify(record({ kind: "audit_search", seq: 2, content: "[]" })),
     ];
-    expect(parseTurnRecords(lines).map((turn) => turn.kind)).toEqual(["direction", "memory_search"]);
+    expect(parseTurnRecords(lines).map((turn) => turn.kind)).toEqual([
+      "direction",
+      "memory_search",
+      "direction_review",
+      "audit_search",
+    ]);
   });
 
   it("are not replay targets, and do not move the summary or the first move after it", () => {
@@ -705,11 +746,13 @@ describe("replay: direction and memory search turns", () => {
       resetRecord(1, ["a"]),
       record({ kind: "direction", seq: 2, appended: [userMessage("DIRECTOR STATE")], content: "a direction" }),
       record({ kind: "memory_search", seq: 2, appended: [userMessage("SEARCH")], content: "[]" }),
+      record({ kind: "direction_review", seq: 2, appended: [userMessage("AUDIT")], content: "an audit" }),
+      record({ kind: "audit_search", seq: 2, appended: [userMessage("AUDIT SEARCH")], content: "[]" }),
       moveRecord(2, ["a"], { historyLength: 5 }),
     ];
     const window = selectReplayTarget(records, 2);
     expect(window.target.kind).toBe("move");
-    expect(window.targetIndex).toBe(5);
+    expect(window.targetIndex).toBe(7);
     expect(window.summaryIndex).toBe(1);
     expect(window.firstPostSummaryMoveIndex).toBe(2);
     expect(() => selectReplayTarget([record({ kind: "direction", seq: 3 })], 3)).toThrow(/no move record with seq 3/);

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { ChatMessage, ChatModel, ChatRequest, ChatResult, ToolCall } from "../chat/types.js";
 import type { ActResult, HitOdds, Observation, RunState } from "../protocol/index.js";
 import type { AgentConfig } from "./config.js";
-import { GIVE_DIRECTION } from "./direction.js";
+import { GIVE_DIRECTION, GIVE_MEMORY_AUDIT, SEARCH_MEMORIES } from "./direction.js";
 import { SUMMARY_TOOL_NOTE, SUMMARY_TOOL_RETRY_NOTE } from "./prompt.js";
 import { chooseActionTool, viewCardsTool } from "./tool.js";
 import {
@@ -43,7 +43,7 @@ import {
 const SYSTEM = "SYSTEM PROMPT";
 const SUMMARY_PROMPT = "SUMMARIZE NOW";
 const SUMMARY_MEMORY_PROMPT = "WRITE MEMORY FIRST";
-const DIRECTION_PROMPTS = { system: "DIRECTOR SYSTEM", review: "REVIEW SYSTEM", search: "SEARCH SYSTEM" };
+const DIRECTION_PROMPTS = { system: "DIRECTOR SYSTEM", audit: "AUDIT SYSTEM", search: "SEARCH SYSTEM" };
 
 interface Script {
   waits: (Observation | Error)[];
@@ -105,6 +105,68 @@ async function run(script: Script, model?: ChatModel): Promise<Outcome> {
     },
   });
   return { summary, bridge, model: scripted, recorder, logs, viewer };
+}
+
+// The conversations of a run with the direction agent and memory on, told apart by their system prompt.
+type Route = "move" | "director" | "audit" | "search";
+
+function perRoute<T>(make: (route: Route) => T): Record<Route, T> {
+  return { move: make("move"), director: make("director"), audit: make("audit"), search: make("search") };
+}
+
+function routeOf(request: ChatRequest): Route {
+  const system = request.messages[0]?.content;
+  if (system === DIRECTION_PROMPTS.system) {
+    return "director";
+  }
+  if (system === DIRECTION_PROMPTS.audit) {
+    return "audit";
+  }
+  return system === DIRECTION_PROMPTS.search ? "search" : "move";
+}
+
+// A model for the direction with memory on, where the director and the memory auditor run in parallel and their requests
+// interleave: each request is answered from the queue of its own conversation. A route's replies can be delayed by a real
+// timer, so everything not delayed settles first; that decides which of the two conversations ends first.
+class RoutedModel implements ChatModel {
+  readonly id = "routed";
+  // Every request by route (copied, so later mutation of the conversation does not show), and the order they were sent in.
+  readonly requests = perRoute<ChatRequest[]>(() => []);
+  readonly sent: Route[] = [];
+  // The most requests that were waiting for their reply at the same time.
+  maxInFlight = 0;
+  private inFlight = 0;
+  private readonly queues: Record<Route, (ChatResult | Error)[]>;
+  private readonly delays: Record<Route, number>;
+
+  constructor(replies: Record<Route, (ChatResult | Error)[]>, delays: Partial<Record<Route, number>> = {}) {
+    this.queues = perRoute((route) => [...replies[route]]);
+    this.delays = perRoute((route) => delays[route] ?? 0);
+  }
+
+  async complete(request: ChatRequest): Promise<ChatResult> {
+    const route = routeOf(request);
+    this.requests[route].push({ ...request, messages: request.messages.map((message) => ({ ...message })) });
+    this.sent.push(route);
+    const next = this.queues[route].shift();
+    this.inFlight += 1;
+    this.maxInFlight = Math.max(this.maxInFlight, this.inFlight);
+    try {
+      const delay = this.delays[route];
+      if (delay > 0) {
+        await new Promise<void>((resolve) => setTimeout(resolve, delay));
+      }
+      if (next === undefined) {
+        throw new Error(`the ${route} conversation has no reply left`);
+      }
+      if (next instanceof Error) {
+        throw next;
+      }
+      return next;
+    } finally {
+      this.inFlight -= 1;
+    }
+  }
 }
 
 function at<T>(items: readonly T[], index: number): T {
@@ -671,6 +733,8 @@ describe("runAgentRun: direction", () => {
     expect(String(messagesAt(out.model, 1).at(-1)?.content)).toContain("### Card effect rates (whole run, includes blackjack effects)");
     expect(String(messagesAt(out.model, 2).at(-1)?.content)).toContain("## Direction\nPlay safer.");
     expect(directionEvents(out)).toEqual([{ type: "direction", seq: 1, text: "Play safer." }]);
+    // With memory off there is no memory audit to wait for.
+    expect(out.viewer.events.some((event) => event.type === "direction_waiting")).toBe(false);
   });
 
   it("asks again at each threshold the prompt tokens reach, and each direction joins the move after it", async () => {
@@ -818,54 +882,343 @@ describe("runAgentRun: direction", () => {
     expect(JSON.stringify([out.model.requests, out.recorder.turns, out.viewer.events])).not.toContain("bustCount");
   });
 
-  it("with memory on, the memory reviewer's direction is the one the next move shows", async () => {
-    const out = await run({
-      config: enabled,
-      memory: { store: MemoryStore.open(":memory:", { maxTextChars: 2000 }), runId: "run-test" },
-      waits: [makeObservation(1, ["a", "b"])],
-      replies: [
-        toolReply("a", { promptTokens: 320 }),
-        callReply(GIVE_DIRECTION, { direction: "Draft." }),
-        callReply(GIVE_DIRECTION, { direction: "Final." }),
-        toolReply("a"),
-      ],
-      acts: [actOk(makeObservation(2, ["a", "b"])), actOk(terminal(3, "run_won"))],
+  describe("with memory on, the director and the memory auditor run in parallel", () => {
+    interface Directed {
+      waits: (Observation | Error)[];
+      acts: (ActResult | Error)[];
+      // The player's replies (its moves and its summaries), the director's, the memory auditor's, and the memory searches'.
+      moves: ChatResult[];
+      director: (ChatResult | Error)[];
+      audit: (ChatResult | Error)[];
+      search?: ChatResult[];
+      store?: MemoryStore;
+      config?: Partial<AgentConfig>;
+      delays?: Partial<Record<Route, number>>;
+    }
+
+    async function directed(script: Directed): Promise<Outcome & { routed: RoutedModel }> {
+      const routed = new RoutedModel(
+        { move: script.moves, director: script.director, audit: script.audit, search: script.search ?? [] },
+        script.delays ?? {},
+      );
+      const out = await run(
+        {
+          config: { ...enabled, ...script.config },
+          memory: { store: script.store ?? MemoryStore.open(":memory:", { maxTextChars: 2000 }), runId: "run-test" },
+          waits: script.waits,
+          acts: script.acts,
+          replies: [],
+        },
+        routed,
+      );
+      return { ...out, routed };
+    }
+
+    // A first move that crosses the first threshold, then a second: the direction is asked before the second, at decision #2.
+    function oneDirection(): Pick<Directed, "waits" | "acts" | "moves"> {
+      return {
+        waits: [makeObservation(1, ["a", "b"])],
+        moves: [toolReply("a", { promptTokens: 320 }), toolReply("a")],
+        acts: [actOk(makeObservation(2, ["a", "b"])), actOk(terminal(3, "run_won"))],
+      };
+    }
+
+    function directorSays(text: string): ChatResult {
+      return callReply(GIVE_DIRECTION, { direction: text });
+    }
+
+    function auditSays(items: string[]): ChatResult {
+      return callReply(GIVE_MEMORY_AUDIT, { items });
+    }
+
+    function eventTypes(out: Outcome): string[] {
+      return out.viewer.events.map((event) => event.type);
+    }
+
+    function lastMessage(request: ChatRequest): string {
+      return String(request.messages.at(-1)?.content);
+    }
+
+    // The user message that opens the memory auditor's conversation of the nth direction.
+    function auditOf(out: { routed: RoutedModel }, index: number): string {
+      return at(at(out.routed.requests.audit, index).messages, 1).content;
+    }
+
+    // The user message that opens the director's conversation of the nth direction.
+    function directorOf(out: { routed: RoutedModel }, index: number): string {
+      return at(at(out.routed.requests.director, index).messages, 1).content;
+    }
+
+    function floorStore(): MemoryStore {
+      const store = MemoryStore.open(":memory:", { maxTextChars: 2000 });
+      store.apply(
+        { op: "save", path: "floor", title: "Floor", text: "Text of floor", conditions: [{ kind: "floor_offered", id: "tavern" }] },
+        { runId: null, model: null },
+      );
+      return store;
+    }
+
+    function tavern(seq: number): Observation {
+      return makeObservation(seq, ["a"], {
+        decision: {
+          phase: "encounter",
+          prompt: "Choose an action",
+          actions: [{ id: "a", label: "label a" }],
+          offers: [{ kind: "floor", id: "tavern", name: "Tavern" }],
+        },
+      });
+    }
+
+    it("gives the director's text with the audit's items at its end, and stores the auditor's turns as direction_review", async () => {
+      const out = await directed({
+        ...oneDirection(),
+        director: [directorSays("Play safer.")],
+        audit: [auditSays(["Delete note x."])],
+      });
+      expect(out.summary.outcome).toBe("won");
+      const kinds = out.recorder.turns.map((turn) => turn.kind);
+      expect(kinds).toHaveLength(4);
+      expect(kinds[0]).toBe("move");
+      expect(kinds.slice(1, 3)).toEqual(expect.arrayContaining(["direction", "direction_review"]));
+      expect(kinds[3]).toBe("move");
+      expect(at(out.routed.requests.audit, 0).messages[0]?.content).toBe("AUDIT SYSTEM");
+      const merged = "Play safer.\n\n- Delete note x.";
+      expect(lastMessage(at(out.routed.requests.move, 1))).toContain(`## Direction\n${merged}`);
+      expect(directionEvents(out)).toEqual([{ type: "direction", seq: 1, text: merged }]);
+      expect(out.viewer.events.some((event) => event.type === "notice")).toBe(false);
     });
-    expect(out.summary.outcome).toBe("won");
-    expect(out.recorder.turns.map((turn) => turn.kind)).toEqual(["move", "direction", "direction_review", "move"]);
-    expect(requestAt(out.model, 2).messages[0]?.content).toBe("REVIEW SYSTEM");
-    expect(String(messagesAt(out.model, 3).at(-1)?.content)).toContain("## Direction\nFinal.");
-    expect(String(messagesAt(out.model, 3).at(-1)?.content)).not.toContain("Draft.");
-    expect(directionEvents(out)).toEqual([{ type: "direction", seq: 1, text: "Final." }]);
-    expect(out.viewer.events.some((event) => event.type === "notice")).toBe(false);
+
+    it("runs the two conversations at the same time: the auditor's request goes out before the director's reply is in", async () => {
+      const out = await directed({
+        ...oneDirection(),
+        director: [directorSays("Play safer.")],
+        audit: [auditSays([])],
+        delays: { director: 5, audit: 5 },
+      });
+      expect(out.routed.sent).toEqual(["move", "audit", "director", "move"]);
+      expect(out.routed.maxInFlight).toBe(2);
+    });
+
+    it("tells the viewer the direction waits for the memory audit when the director ends first", async () => {
+      const out = await directed({
+        ...oneDirection(),
+        director: [directorSays("Play safer.")],
+        audit: [auditSays(["Delete note x."])],
+        delays: { audit: 5 },
+      });
+      const types = eventTypes(out);
+      expect(out.viewer.events.filter((event) => event.type === "direction_waiting")).toEqual([
+        { type: "direction_waiting", seq: 2 },
+      ]);
+      expect(types.indexOf("direction_waiting")).toBeLessThan(types.indexOf("direction"));
+      expect(directionEvents(out).map((event) => event.text)).toEqual(["Play safer.\n\n- Delete note x."]);
+    });
+
+    it("says nothing about waiting when the memory audit ends first", async () => {
+      const out = await directed({
+        ...oneDirection(),
+        director: [directorSays("Play safer.")],
+        audit: [auditSays([])],
+        delays: { director: 5 },
+      });
+      expect(eventTypes(out)).not.toContain("direction_waiting");
+      expect(directionEvents(out).map((event) => event.text)).toEqual(["Play safer."]);
+    });
+
+    it("gives the auditor the game log of the accepted moves since the last direction, and clears it after each direction", async () => {
+      const out = await directed({
+        waits: [makeObservation(1, ["a", "b"]), makeObservation(3, ["a", "b"])],
+        moves: [
+          toolReply("a"),
+          toolReply("b"),
+          toolReply("a", { promptTokens: 320 }),
+          toolReply("a", { promptTokens: 520 }),
+          toolReply("a"),
+        ],
+        acts: [
+          actOk(makeObservation(2, ["a", "b"]), [{ kind: "dialogue", text: "first" }]),
+          bridgeError("action_rejected", "refused", { errorText: "nope" }),
+          actOk(makeObservation(4, ["a", "b"]), [{ kind: "dialogue", text: "third" }]),
+          actOk(makeObservation(5, ["a", "b"]), [{ kind: "dialogue", text: "fourth" }]),
+          actOk(terminal(6, "run_won")),
+        ],
+        director: [directorSays("One."), directorSays("Two.")],
+        audit: [auditSays([]), auditSays([])],
+      });
+      expect(out.summary.outcome).toBe("won");
+      expect(out.routed.requests.audit).toHaveLength(2);
+      // The first audit reads the accepted moves #1 and #3; the refused #2 is left out.
+      const first = auditOf(out, 0);
+      expect(first).toContain("## Game log since the last direction");
+      expect(first).toContain("#1 encounter: label a\n- first");
+      expect(first).toContain("#3 encounter: label a\n- third");
+      expect(first).not.toContain("label b");
+      expect(first).not.toContain("fourth");
+      // The log was cleared when the first direction was given: the second audit reads move #4 only.
+      const second = auditOf(out, 1);
+      expect(second).toContain("#4 encounter: label a\n- fourth");
+      expect(second).not.toContain("first");
+      expect(second).not.toContain("third");
+      expect(second).not.toContain("earlier move");
+    });
+
+    it("trims the game log to auditLogChars from the front and counts the moves dropped", async () => {
+      const out = await directed({
+        waits: [makeObservation(1, ["a"])],
+        moves: [toolReply("a"), toolReply("a"), toolReply("a"), toolReply("a", { promptTokens: 320 }), toolReply("a")],
+        acts: [
+          actOk(makeObservation(2, ["a"]), [{ kind: "dialogue", text: "m1" }]),
+          actOk(makeObservation(3, ["a"]), [{ kind: "dialogue", text: "m2" }]),
+          actOk(makeObservation(4, ["a"]), [{ kind: "dialogue", text: "m3" }]),
+          actOk(makeObservation(5, ["a"]), [{ kind: "dialogue", text: "m4" }]),
+          actOk(terminal(6, "run_won")),
+        ],
+        director: [directorSays("One.")],
+        audit: [auditSays([])],
+        // A move renders as 26 characters; two joined by a blank line are 54, three are 82.
+        config: { direction: { ...ENABLED_DIRECTION_CONFIG, auditLogChars: 60 } },
+      });
+      expect(out.summary.outcome).toBe("won");
+      const message = auditOf(out, 0);
+      expect(message).toContain("(2 earlier moves left out for length)");
+      expect(message).toContain("#3 encounter: label a\n- m3\n\n#4 encounter: label a\n- m4");
+      expect(message).not.toContain("- m1");
+      expect(message).not.toContain("- m2");
+    });
+
+    it("tells the auditor the notes the player loaded, with their text now", async () => {
+      const out = await directed({
+        waits: [tavern(1)],
+        moves: [toolReply("a", { promptTokens: 320 }), toolReply("a")],
+        acts: [actOk(tavern(2)), actOk(terminal(3, "run_won"))],
+        director: [directorSays("One.")],
+        audit: [auditSays([])],
+        store: floorStore(),
+      });
+      expect(out.summary.outcome).toBe("won");
+      expect(out.recorder.turns[0]?.memoryLoaded).toEqual(["floor"]);
+      expect(auditOf(out, 0)).toContain("## Notes in the player's view\n\n### floor: Floor\n\nText of floor");
+    });
+
+    it("shows the director its own earlier texts, not the merged ones, and repeats the merged one in a summary reset", async () => {
+      const out = await directed({
+        waits: [makeObservation(1, ["a", "b"])],
+        moves: [
+          toolReply("a", { promptTokens: 320 }),
+          toolReply("a", { promptTokens: 900 }),
+          reply("A SUMMARY"),
+          toolReply("a", { promptTokens: 320 }),
+          toolReply("b"),
+        ],
+        acts: [
+          actOk(makeObservation(2, ["a", "b"])),
+          actOk(makeObservation(3, ["a", "b"])),
+          actOk(makeObservation(4, ["a", "b"])),
+          actOk(terminal(5, "run_won")),
+        ],
+        director: [directorSays("Play safer."), directorSays("Hold more.")],
+        audit: [auditSays(["Delete note x."]), auditSays([])],
+      });
+      expect(out.summary.outcome).toBe("won");
+      expect(out.summary.summaries).toBe(1);
+      const merged = "Play safer.\n\n- Delete note x.";
+      expect(directionEvents(out).map((event) => event.text)).toEqual([merged, "Hold more."]);
+      // The player's own message after the reset repeats what it was given: the merged text.
+      expect(String(at(out.routed.requests.move, 3).messages[1]?.content)).toContain(`## Direction\n${merged}`);
+      // The director sees its own text of the first direction, without the audit items.
+      expect(directorOf(out, 0)).toContain("## Earlier directions\n\n(none yet)");
+      expect(directorOf(out, 1)).toContain("## Earlier directions\n\n1. Play safer.");
+      expect(directorOf(out, 1)).not.toContain("Delete note x.");
+    });
+
+    it("notes a failed memory audit and keeps the director's direction", async () => {
+      const out = await directed({
+        ...oneDirection(),
+        director: [directorSays("Draft.")],
+        audit: [new Error("connection reset")],
+      });
+      expect(out.summary.outcome).toBe("won");
+      expect(out.recorder.turns.filter((turn) => turn.kind === "direction_review").map((turn) => turn.modelError)).toEqual([
+        "connection reset",
+      ]);
+      expect(lastMessage(at(out.routed.requests.move, 1))).toContain("## Direction\nDraft.");
+      expect(directionEvents(out)).toEqual([{ type: "direction", seq: 1, text: "Draft." }]);
+      expect(out.viewer.events).toContainEqual(
+        expect.objectContaining({
+          type: "notice",
+          seq: 2,
+          text: "direction for decision #2: the memory audit failed: connection reset",
+        }),
+      );
+    });
+
+    it("notes a failed director and gives the audit's items alone", async () => {
+      const out = await directed({
+        ...oneDirection(),
+        director: [new Error("boom")],
+        audit: [auditSays(["Delete note x."])],
+      });
+      expect(out.summary.outcome).toBe("won");
+      expect(lastMessage(at(out.routed.requests.move, 1))).toContain("## Direction\n- Delete note x.");
+      expect(directionEvents(out)).toEqual([{ type: "direction", seq: 1, text: "- Delete note x." }]);
+      expect(out.viewer.events).toContainEqual(
+        expect.objectContaining({ type: "notice", seq: 2, text: "direction for decision #2: the director failed: boom" }),
+      );
+    });
+
+    it("gives no direction when the director failed and the audit failed or has nothing to add", async () => {
+      const bothFailed = await directed({
+        ...oneDirection(),
+        director: [new Error("boom")],
+        audit: [new Error("connection reset")],
+      });
+      expect(bothFailed.summary.outcome).toBe("won");
+      expect(directionEvents(bothFailed)).toEqual([]);
+      expect(lastMessage(at(bothFailed.routed.requests.move, 1))).not.toContain("## Direction");
+      expect(bothFailed.viewer.events).toContainEqual(
+        expect.objectContaining({
+          type: "notice",
+          seq: 2,
+          text: "no direction for decision #2: the director failed: boom; the memory auditor failed: connection reset",
+        }),
+      );
+
+      const emptyAudit = await directed({ ...oneDirection(), director: [new Error("boom")], audit: [auditSays([])] });
+      expect(directionEvents(emptyAudit)).toEqual([]);
+      expect(emptyAudit.viewer.events).toContainEqual(
+        expect.objectContaining({
+          type: "notice",
+          seq: 2,
+          text: "no direction for decision #2: the director failed: boom; the memory auditor had nothing to add",
+        }),
+      );
+    });
+
+    it("sends the auditor's memory searches as audit_search and the director's as memory_search, through the viewer too", async () => {
+      const search = callReply(SEARCH_MEMORIES, { path: "", criteria: "the tavern" });
+      const out = await directed({
+        ...oneDirection(),
+        store: floorStore(),
+        director: [search, directorSays("Play safer.")],
+        audit: [search, auditSays([])],
+        search: [reply('["floor"]'), reply('["floor"]')],
+      });
+      expect(out.summary.outcome).toBe("won");
+      const turns = out.recorder.turns.map((turn) => turn.kind);
+      expect(turns.filter((kind) => kind === "audit_search")).toHaveLength(1);
+      expect(turns.filter((kind) => kind === "memory_search")).toHaveLength(1);
+      expect(turns.filter((kind) => kind === "direction_review")).toHaveLength(2);
+      expect(turns.filter((kind) => kind === "direction")).toHaveLength(2);
+      const started = out.viewer.events.flatMap((event) => (event.type === "request_started" ? [event.kind] : []));
+      const replied = out.viewer.events.flatMap((event) => (event.type === "reply" ? [event.kind] : []));
+      for (const kinds of [started, replied]) {
+        expect(kinds.filter((kind) => kind === "audit_search")).toHaveLength(1);
+        expect(kinds.filter((kind) => kind === "memory_search")).toHaveLength(1);
+      }
+      expect(directionEvents(out)).toEqual([{ type: "direction", seq: 1, text: "Play safer." }]);
+    });
   });
 
-  it("with memory on, a failed memory review keeps the draft and says so in a notice", async () => {
-    const out = await run({
-      config: enabled,
-      memory: { store: MemoryStore.open(":memory:", { maxTextChars: 2000 }), runId: "run-test" },
-      waits: [makeObservation(1, ["a", "b"])],
-      replies: [
-        toolReply("a", { promptTokens: 320 }),
-        callReply(GIVE_DIRECTION, { direction: "Draft." }),
-        new Error("connection reset"),
-        toolReply("a"),
-      ],
-      acts: [actOk(makeObservation(2, ["a", "b"])), actOk(terminal(3, "run_won"))],
-    });
-    expect(out.summary.outcome).toBe("won");
-    expect(out.recorder.turns.map((turn) => turn.kind)).toEqual(["move", "direction", "direction_review", "move"]);
-    expect(out.recorder.turns[2]?.modelError).toBe("connection reset");
-    expect(String(messagesAt(out.model, 3).at(-1)?.content)).toContain("## Direction\nDraft.");
-    expect(directionEvents(out)).toEqual([{ type: "direction", seq: 1, text: "Draft." }]);
-    expect(out.viewer.events).toContainEqual(
-      expect.objectContaining({
-        type: "notice",
-        seq: 2,
-        text: "the draft direction for decision #2 stands: the memory reviewer failed: connection reset",
-      }),
-    );
-  });
 
   it("asks no director and writes no round records when direction is off", async () => {
     const out = await run({

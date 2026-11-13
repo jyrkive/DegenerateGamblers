@@ -74,7 +74,7 @@ export function directorIndexSection(memories: readonly Memory[]): string {
   );
 }
 
-// The memory index with every memory, at any depth: what the memory reviewer audits.
+// The memory index with every memory, at any depth: what the memory auditor audits.
 export function fullMemoryIndexSection(memories: readonly Memory[]): string {
   return indexSection(memories, "Every note, at any depth, as `path: title [conditions]`.");
 }

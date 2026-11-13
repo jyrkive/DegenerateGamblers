@@ -4,18 +4,23 @@ import { MemoryStore } from "../memory/store.js";
 import type { TurnRecord } from "./loop.js";
 import {
   DIRECTION_REQUEST_HEADING,
-  DIRECTION_REVIEW_REQUEST_HEADING,
   DirectionTrigger,
   GIVE_DIRECTION,
+  GIVE_MEMORY_AUDIT,
+  MEMORY_AUDIT_REQUEST_HEADING,
   READ_MEMORIES,
   SEARCH_MEMORIES,
+  auditMessage,
   directionMessage,
   directionSections,
   floorSection,
-  reviewMessage,
+  keepNewestMoves,
+  renderLoggedMove,
   runDirection,
   type DirectionDeps,
+  type DirectionOutcome,
   type DirectionRequest,
+  type LoggedMove,
   type RequestMeta,
 } from "./direction.js";
 import type { DirectionConfig } from "./config.js";
@@ -34,35 +39,104 @@ function lastMessage(request: ChatRequest): ChatMessage {
   return at(request.messages, request.messages.length - 1);
 }
 
+type Kind = RequestMeta["kind"];
+
+// A reply that resolves only after its gate opens.
+interface Held {
+  gate: Promise<void>;
+  result: ChatResult | Error;
+}
+
+type Scripted = ChatResult | Error | Held;
+
+// The scripted replies of each kind of request, in order: the director's, the memory auditor's (stored as direction_review),
+// and the memory searches of the director and of the memory auditor. An Error reply makes that request fail.
+interface Replies {
+  director?: Scripted[];
+  auditor?: Scripted[];
+  directorSearch?: Scripted[];
+  auditorSearch?: Scripted[];
+}
+
+interface Gate {
+  promise: Promise<void>;
+  open: () => void;
+}
+
+function newGate(): Gate {
+  let open: () => void = () => undefined;
+  const promise = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  return { promise, open };
+}
+
+function held(gate: Gate, result: ChatResult | Error): Held {
+  return { gate: gate.promise, result };
+}
+
+// Lets every pending promise chain run, so a test can look at a direction that is still in flight.
+function flush(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+function settle(result: ChatResult | Error): Promise<ChatResult> {
+  return result instanceof Error ? Promise.reject(result) : Promise.resolve(result);
+}
+
+// A give_direction call, and a give_memory_audit call.
+function give(direction: string): ChatResult {
+  return callReply(GIVE_DIRECTION, { direction });
+}
+
+function audit(...items: string[]): ChatResult {
+  return callReply(GIVE_MEMORY_AUDIT, { items });
+}
+
 interface Harness {
   deps: DirectionDeps;
   requests: ChatRequest[];
   metas: RequestMeta[];
   turns: TurnRecord[];
+  // The seq of every call of deps.waiting.
+  waits: number[];
+  requestsOf(kind: Kind): ChatRequest[];
+  turnsOf(kind: Kind): TurnRecord[];
 }
 
-// A director with scripted replies. Each request (the director's, the memory reviewer's and the memory search's) takes the
-// next reply in order; an Error reply makes that request fail.
+// A direction with a fake model. The director, the memory auditor and the two memory searches run at the same time, so the
+// model answers by the kind of the request: each kind has its own queue of replies, taken in order. With a store and no
+// auditor replies, the memory auditor gives an empty audit.
 function harness(
-  replies: (ChatResult | Error)[],
+  replies: Replies,
   options: { store?: MemoryStore | null; direction?: Partial<DirectionConfig>; random?: () => number } = {},
 ): Harness {
-  const queue = [...replies];
+  const store = options.store ?? null;
+  const queues = new Map<Kind, Scripted[]>([
+    ["direction", [...(replies.director ?? [])]],
+    ["direction_review", [...(replies.auditor ?? (store === null ? [] : [audit()]))]],
+    ["memory_search", [...(replies.directorSearch ?? [])]],
+    ["audit_search", [...(replies.auditorSearch ?? [])]],
+  ]);
   const requests: ChatRequest[] = [];
   const metas: RequestMeta[] = [];
   const turns: TurnRecord[] = [];
+  const waits: number[] = [];
   const deps: DirectionDeps = {
     config: testConfig({ direction: { ...ENABLED_DIRECTION_CONFIG, ...options.direction } }),
-    prompts: { system: "DIRECTOR SYSTEM", review: "REVIEW SYSTEM", search: "SEARCH SYSTEM" },
-    store: options.store ?? null,
+    prompts: { system: "DIRECTOR SYSTEM", audit: "AUDIT SYSTEM", search: "SEARCH SYSTEM" },
+    store,
     complete: (request, meta) => {
       requests.push({ ...request, messages: request.messages.map((message) => ({ ...message })) });
       metas.push(meta);
-      const next = queue.shift();
+      const next = queues.get(meta.kind)?.shift();
       if (next === undefined) {
-        return Promise.reject(new Error("no reply left"));
+        return Promise.reject(new Error(`no ${meta.kind} reply left`));
       }
-      return next instanceof Error ? Promise.reject(next) : Promise.resolve(next);
+      if (next instanceof Error || !("gate" in next)) {
+        return settle(next);
+      }
+      return next.gate.then(() => settle(next.result));
     },
     record: (turn) => {
       turns.push(turn);
@@ -70,8 +144,19 @@ function harness(
     },
     now: () => 0,
     random: options.random ?? Math.random,
+    waiting: (seq) => {
+      waits.push(seq);
+    },
   };
-  return { deps, requests, metas, turns };
+  return {
+    deps,
+    requests,
+    metas,
+    turns,
+    waits,
+    requestsOf: (kind) => requests.filter((item, index) => at(metas, index).kind === kind),
+    turnsOf: (kind) => turns.filter((turn) => turn.kind === kind),
+  };
 }
 
 // The first line of a search over every memory's result, for a store of `total` memories all sampled.
@@ -99,6 +184,9 @@ function directionRequest(overrides: Partial<DirectionRequest> = {}): DirectionR
     report: "## Round statistics\n(statistics)",
     summary: null,
     earlier: [],
+    gameLog: [],
+    gameLogDropped: 0,
+    inView: [],
     ...overrides,
   };
 }
@@ -111,6 +199,10 @@ function memoryStore(): MemoryStore {
     { runId: null, model: null },
   );
   return store;
+}
+
+function move(seq: number, label: string, log: string[] = []): LoggedMove {
+  return { seq, phase: "encounter", label, log };
 }
 
 describe("DirectionTrigger", () => {
@@ -142,11 +234,11 @@ describe("DirectionTrigger", () => {
   });
 });
 
-describe("runDirection", () => {
-  it("gives the trimmed direction of a give_direction call, with memory off offering only that tool and no review", async () => {
-    const h = harness([callReply(GIVE_DIRECTION, { direction: "  Play safer.  " })]);
+describe("runDirection with memory off", () => {
+  it("gives the trimmed direction of a give_direction call, offering only that tool and running no audit", async () => {
+    const h = harness({ director: [give("  Play safer.  ")] });
     const outcome = await runDirection(directionRequest(), h.deps);
-    expect(outcome).toEqual({ kind: "given", text: "Play safer.", note: null });
+    expect(outcome).toEqual({ kind: "given", text: "Play safer.", directorText: "Play safer.", notes: [] });
 
     const [first] = h.requests;
     expect(first?.tools.map((tool) => tool.name)).toEqual([GIVE_DIRECTION]);
@@ -163,38 +255,8 @@ describe("runDirection", () => {
     expect(h.turns[0]?.toolCalls).toEqual([{ name: GIVE_DIRECTION, arguments: '{"direction":"  Play safer.  "}' }]);
   });
 
-  it("searches and reads memories, then the memory reviewer gives the final direction", async () => {
-    const store = memoryStore();
-    const h = harness(
-      [
-        callReply(SEARCH_MEMORIES, { path: "", criteria: "bluffing" }),
-        reply('["notes/bluff"]'),
-        callReply(READ_MEMORIES, { paths: ["notes/bluff"] }),
-        callReply(GIVE_DIRECTION, { direction: "Stop bluffing." }),
-        callReply(GIVE_DIRECTION, { direction: "Stop bluffing at low HP." }),
-      ],
-      { store },
-    );
-    const outcome = await runDirection(directionRequest(), h.deps);
-    store.close();
-    expect(outcome).toEqual({ kind: "given", text: "Stop bluffing at low HP.", note: null });
-
-    expect(h.metas.map((meta) => meta.kind)).toEqual(["direction", "memory_search", "direction", "direction", "direction_review"]);
-    expect(h.turns.map((turn) => turn.kind)).toEqual(["direction", "memory_search", "direction", "direction", "direction_review"]);
-    expect(h.requests[0]?.tools.map((tool) => tool.name)).toEqual([SEARCH_MEMORIES, READ_MEMORIES, GIVE_DIRECTION]);
-    expect(h.requests[4]?.tools.map((tool) => tool.name)).toEqual([SEARCH_MEMORIES, READ_MEMORIES, GIVE_DIRECTION]);
-
-    const search = h.requests[1];
-    expect(search?.tools).toEqual([]);
-    expect(at(search?.messages ?? [], 0)).toEqual({ role: "system", content: "SEARCH SYSTEM" });
-
-    // The director's third request ends with the search's matches, its fourth with the read memory.
-    expect(lastMessage(at(h.requests, 2)).content).toContain("notes/bluff");
-    expect(lastMessage(at(h.requests, 3)).content).toContain("### notes/bluff: Bluffing");
-  });
-
   it("reminds a reply with no tool call once, then gives up", async () => {
-    const h = harness([reply("Just text."), reply("More text.")]);
+    const h = harness({ director: [reply("Just text."), reply("More text.")] });
     const outcome = await runDirection(directionRequest(), h.deps);
     expect(outcome).toEqual({ kind: "none", reason: `the director did not call ${GIVE_DIRECTION}` });
     expect(h.requests).toHaveLength(2);
@@ -202,29 +264,41 @@ describe("runDirection", () => {
   });
 
   it("takes a give that follows a reminder", async () => {
-    const h = harness([reply("Thinking."), callReply(GIVE_DIRECTION, { direction: "Go." })]);
-    expect(await runDirection(directionRequest(), h.deps)).toEqual({ kind: "given", text: "Go.", note: null });
+    const h = harness({ director: [reply("Thinking."), give("Go.")] });
+    expect(await runDirection(directionRequest(), h.deps)).toEqual({ kind: "given", text: "Go.", directorText: "Go.", notes: [] });
   });
 
   it("refuses a give with an empty direction and asks again", async () => {
-    const h = harness([callReply(GIVE_DIRECTION, { direction: "  " }), callReply(GIVE_DIRECTION, { direction: "Go." })]);
-    expect(await runDirection(directionRequest(), h.deps)).toEqual({ kind: "given", text: "Go.", note: null });
+    const h = harness({ director: [give("  "), give("Go.")] });
+    expect(await runDirection(directionRequest(), h.deps)).toEqual({ kind: "given", text: "Go.", directorText: "Go.", notes: [] });
     expect(lastMessage(at(h.requests, 1)).content).toContain("needs a direction");
   });
 
   it("asks once more with give_direction alone after the tool rounds are used up", async () => {
     const h = harness(
-      [callReply("unknown_tool", {}), callReply("unknown_tool", {}), callReply(GIVE_DIRECTION, { direction: "Forced." })],
+      { director: [callReply("unknown_tool", {}), callReply("unknown_tool", {}), give("Forced.")] },
       { direction: { maxToolRounds: 2 } },
     );
-    expect(await runDirection(directionRequest(), h.deps)).toEqual({ kind: "given", text: "Forced.", note: null });
+    expect(await runDirection(directionRequest(), h.deps)).toEqual({
+      kind: "given",
+      text: "Forced.",
+      directorText: "Forced.",
+      notes: [],
+    });
     const forced = at(h.requests, 2);
     expect(forced.tools.map((tool) => tool.name)).toEqual([GIVE_DIRECTION]);
     expect(lastMessage(forced).content).toContain("tool rounds are used up");
+    expect(lastMessage(forced).content).toContain(GIVE_DIRECTION);
+  });
+
+  it("answers an unknown tool by naming the tool to call", async () => {
+    const h = harness({ director: [callReply("unknown_tool", {}), give("Go.")] });
+    await runDirection(directionRequest(), h.deps);
+    expect(lastMessage(at(h.requests, 1)).content).toBe("Unknown tool: unknown_tool. Call give_direction with your direction.");
   });
 
   it("gives none when the forced request gives no direction", async () => {
-    const h = harness([callReply("unknown_tool", {}), callReply("unknown_tool", {}), reply("Text only.")], {
+    const h = harness({ director: [callReply("unknown_tool", {}), callReply("unknown_tool", {}), reply("Text only.")] }, {
       direction: { maxToolRounds: 2 },
     });
     expect(await runDirection(directionRequest(), h.deps)).toEqual({
@@ -234,9 +308,10 @@ describe("runDirection", () => {
   });
 
   it("gives none when the forced request calls a tool but gives no direction", async () => {
-    const h = harness([callReply("unknown_tool", {}), callReply("unknown_tool", {}), callReply("unknown_tool", {})], {
-      direction: { maxToolRounds: 2 },
-    });
+    const h = harness(
+      { director: [callReply("unknown_tool", {}), callReply("unknown_tool", {}), callReply("unknown_tool", {})] },
+      { direction: { maxToolRounds: 2 } },
+    );
     expect(await runDirection(directionRequest(), h.deps)).toEqual({
       kind: "none",
       reason: "the director gave no direction after its last tool round",
@@ -244,7 +319,7 @@ describe("runDirection", () => {
   });
 
   it("gives none when a request fails, and records the failed request", async () => {
-    const h = harness([new Error("connection reset")]);
+    const h = harness({ director: [new Error("connection reset")] });
     expect(await runDirection(directionRequest(), h.deps)).toEqual({
       kind: "none",
       reason: "the director failed: connection reset",
@@ -254,38 +329,173 @@ describe("runDirection", () => {
     expect(h.turns[0]?.content).toBeNull();
   });
 
-  it("returns a failed search as a tool result, and the director goes on", async () => {
+  it("never calls waiting", async () => {
+    const h = harness({ director: [give("Go.")] });
+    await runDirection(directionRequest(), h.deps);
+    expect(h.waits).toEqual([]);
+  });
+});
+
+describe("runDirection with memory on", () => {
+  it("lets the director search and read memories while the memory auditor audits, and merges the items into the direction", async () => {
     const store = memoryStore();
     const h = harness(
-      [
-        callReply(SEARCH_MEMORIES, { path: "", criteria: "x" }),
-        new Error("search down"),
-        callReply(GIVE_DIRECTION, { direction: "Go." }),
-        callReply(GIVE_DIRECTION, { direction: "Go, reviewed." }),
-      ],
+      {
+        director: [
+          callReply(SEARCH_MEMORIES, { path: "", criteria: "bluffing" }),
+          callReply(READ_MEMORIES, { paths: ["notes/bluff"] }),
+          give("Stop bluffing."),
+        ],
+        directorSearch: [reply('["notes/bluff"]')],
+        auditor: [audit("Delete notes/bluff: it is wrong.")],
+      },
       { store },
     );
     const outcome = await runDirection(directionRequest(), h.deps);
     store.close();
-    expect(outcome).toEqual({ kind: "given", text: "Go, reviewed.", note: null });
-    expect(lastMessage(at(h.requests, 2)).content).toBe(`${sampleLine(1, 1)}\n\nThe search failed: search down`);
-    expect(h.turns.map((turn) => turn.kind)).toEqual(["direction", "memory_search", "direction", "direction_review"]);
+    expect(outcome).toEqual({
+      kind: "given",
+      text: "Stop bluffing.\n\n- Delete notes/bluff: it is wrong.",
+      directorText: "Stop bluffing.",
+      notes: [],
+    });
+
+    expect(h.turnsOf("direction")).toHaveLength(3);
+    expect(h.turnsOf("memory_search")).toHaveLength(1);
+    expect(h.turnsOf("direction_review")).toHaveLength(1);
+    expect(h.turnsOf("audit_search")).toHaveLength(0);
+    const director = h.requestsOf("direction");
+    expect(at(director, 0).tools.map((tool) => tool.name)).toEqual([SEARCH_MEMORIES, READ_MEMORIES, GIVE_DIRECTION]);
+    expect(at(h.requestsOf("direction_review"), 0).tools.map((tool) => tool.name)).toEqual([
+      SEARCH_MEMORIES,
+      READ_MEMORIES,
+      GIVE_MEMORY_AUDIT,
+    ]);
+
+    const search = at(h.requestsOf("memory_search"), 0);
+    expect(search.tools).toEqual([]);
+    expect(at(search.messages, 0)).toEqual({ role: "system", content: "SEARCH SYSTEM" });
+
+    // The director's second request ends with the search's matches, its third with the read memory.
+    expect(lastMessage(at(director, 1)).content).toContain("notes/bluff");
+    expect(lastMessage(at(director, 2)).content).toContain("### notes/bluff: Bluffing");
+  });
+
+  it("sends the memory auditor's searches as audit_search and records them so, apart from the director's", async () => {
+    const store = memoryStore();
+    const h = harness(
+      {
+        director: [give("Go.")],
+        auditor: [callReply(SEARCH_MEMORIES, { path: "notes", criteria: "bluffing" }), audit("Shorten notes/bluff.")],
+        auditorSearch: [reply('["notes/bluff"]')],
+      },
+      { store },
+    );
+    const outcome = await runDirection(directionRequest(), h.deps);
+    store.close();
+    expect(outcome).toEqual({ kind: "given", text: "Go.\n\n- Shorten notes/bluff.", directorText: "Go.", notes: [] });
+
+    expect(h.metas.filter((meta) => meta.kind === "audit_search")).toHaveLength(1);
+    expect(h.metas.filter((meta) => meta.kind === "memory_search")).toHaveLength(0);
+    expect(h.turns.map((turn) => turn.kind).sort()).toEqual(["audit_search", "direction", "direction_review", "direction_review"]);
+    const search = at(h.requestsOf("audit_search"), 0);
+    expect(search.tools).toEqual([]);
+    expect(at(search.messages, 0)).toEqual({ role: "system", content: "SEARCH SYSTEM" });
+    // The auditor's second request ends with the search's matches.
+    expect(lastMessage(at(h.requestsOf("direction_review"), 1)).content).toContain("### notes/bluff: Bluffing");
+  });
+
+  it("records the memory auditor's turns as direction_review, with its own system prompt and its request", async () => {
+    const store = memoryStore();
+    const h = harness({ director: [give("Go.")], auditor: [audit("Delete notes/bluff.")] }, { store });
+    await runDirection(directionRequest(), h.deps);
+    store.close();
+
+    const request = at(h.requestsOf("direction_review"), 0);
+    expect(at(request.messages, 0).content).toBe("AUDIT SYSTEM");
+    expect(at(request.messages, 1).content.startsWith(MEMORY_AUDIT_REQUEST_HEADING)).toBe(true);
+    const turn = at(h.turnsOf("direction_review"), 0);
+    expect(turn.historyLength).toBe(2);
+    expect(turn.appended).toHaveLength(2);
+    expect(turn.toolCalls).toEqual([{ name: GIVE_MEMORY_AUDIT, arguments: '{"items":["Delete notes/bluff."]}' }]);
+  });
+
+  it("sends the memory auditor's first request first, and the director's request while the auditor's reply is still pending", async () => {
+    const store = memoryStore();
+    const hold = newGate();
+    const h = harness({ director: [give("Go.")], auditor: [held(hold, audit("Delete notes/bluff."))] }, { store });
+    const running = runDirection(directionRequest(), h.deps);
+    await flush();
+    expect(h.metas).toEqual([
+      { seq: 7, kind: "direction_review", attempt: 1 },
+      { seq: 7, kind: "direction", attempt: 2 },
+    ]);
+    expect(h.turnsOf("direction")).toHaveLength(1);
+    expect(h.turnsOf("direction_review")).toHaveLength(0);
+    hold.open();
+    await running;
+    store.close();
+    expect(h.turnsOf("direction_review")).toHaveLength(1);
+  });
+
+  it("sends the memory auditor's request before the director's reply resolves", async () => {
+    const store = memoryStore();
+    const hold = newGate();
+    const h = harness({ director: [held(hold, give("Go."))], auditor: [audit("Delete notes/bluff.")] }, { store });
+    const running = runDirection(directionRequest(), h.deps);
+    await flush();
+    expect(h.metas.map((meta) => meta.kind)).toEqual(["direction_review", "direction"]);
+    expect(h.turnsOf("direction")).toHaveLength(0);
+    expect(h.turnsOf("direction_review")).toHaveLength(1);
+    hold.open();
+    expect(await running).toEqual({ kind: "given", text: "Go.\n\n- Delete notes/bluff.", directorText: "Go.", notes: [] });
+    store.close();
+  });
+
+  it("numbers the attempts of both conversations and their searches in one count, with no number twice", async () => {
+    const store = memoryStore();
+    const h = harness(
+      {
+        director: [callReply(SEARCH_MEMORIES, { path: "", criteria: "x" }), give("Go.")],
+        directorSearch: [reply("[]")],
+        auditor: [callReply(SEARCH_MEMORIES, { path: "", criteria: "y" }), audit()],
+        auditorSearch: [reply("[]")],
+      },
+      { store },
+    );
+    await runDirection(directionRequest(), h.deps);
+    store.close();
+    expect(h.metas).toHaveLength(6);
+    expect(h.metas.map((meta) => meta.attempt)).toEqual([1, 2, 3, 4, 5, 6]);
+    expect(new Set(h.metas.map((meta) => meta.kind))).toEqual(new Set(["direction", "direction_review", "memory_search", "audit_search"]));
+    expect(h.turns.map((turn) => turn.attempt).sort((a, b) => a - b)).toEqual([1, 2, 3, 4, 5, 6]);
+  });
+
+  it("returns a failed search as a tool result, and the director goes on", async () => {
+    const store = memoryStore();
+    const h = harness(
+      {
+        director: [callReply(SEARCH_MEMORIES, { path: "", criteria: "x" }), give("Go.")],
+        directorSearch: [new Error("search down")],
+      },
+      { store },
+    );
+    const outcome = await runDirection(directionRequest(), h.deps);
+    store.close();
+    expect(outcome).toEqual({ kind: "given", text: "Go.", directorText: "Go.", notes: [] });
+    expect(lastMessage(at(h.requestsOf("direction"), 1)).content).toBe(`${sampleLine(1, 1)}\n\nThe search failed: search down`);
+    expect(h.turnsOf("memory_search").map((turn) => turn.modelError)).toEqual(["search down"]);
   });
 
   it("tells the director when a search matches nothing", async () => {
     const store = memoryStore();
     const h = harness(
-      [
-        callReply(SEARCH_MEMORIES, { path: "", criteria: "x" }),
-        reply("[]"),
-        callReply(GIVE_DIRECTION, { direction: "Go." }),
-        callReply(GIVE_DIRECTION, { direction: "Go." }),
-      ],
+      { director: [callReply(SEARCH_MEMORIES, { path: "", criteria: "x" }), give("Go.")], directorSearch: [reply("[]")] },
       { store },
     );
     await runDirection(directionRequest(), h.deps);
     store.close();
-    expect(lastMessage(at(h.requests, 2)).content).toBe(`${sampleLine(1, 1)}\n\nNo memory under any path matches "x".`);
+    expect(lastMessage(at(h.requestsOf("direction"), 1)).content).toBe(`${sampleLine(1, 1)}\n\nNo memory under any path matches "x".`);
   });
 
   it("searches a random sample of the memories when the path is empty, and says so first", async () => {
@@ -296,22 +506,20 @@ describe("runDirection", () => {
     // path order: notes/m1 and notes/m2.
     const pair = renderMemory(at(withText, 0)).length + 2 + renderMemory(at(withText, 1)).length;
     const h = harness(
-      [
-        callReply(SEARCH_MEMORIES, { path: "", criteria: "x" }),
-        reply('["notes/m2"]'),
-        callReply(GIVE_DIRECTION, { direction: "Go." }),
-        callReply(GIVE_DIRECTION, { direction: "Go." }),
-      ],
+      {
+        director: [callReply(SEARCH_MEMORIES, { path: "", criteria: "x" }), give("Go.")],
+        directorSearch: [reply('["notes/m2"]')],
+      },
       { store, direction: { searchSampleChars: pair }, random: () => 0 },
     );
     await runDirection(directionRequest(), h.deps);
     store.close();
 
-    const userMessage = at(at(h.requests, 1).messages, 1).content;
+    const userMessage = at(at(h.requestsOf("memory_search"), 0).messages, 1).content;
     expect(userMessage).toContain("### notes/m1: Memory 1");
     expect(userMessage).toContain("### notes/m2: Memory 2");
     expect(userMessage).not.toContain("notes/m3");
-    expect(lastMessage(at(h.requests, 2)).content).toBe(
+    expect(lastMessage(at(h.requestsOf("direction"), 1)).content).toBe(
       `${sampleLine(2, 5)}\n\nMatches (1):\n\n### notes/m2: Memory 2\n\nText 2.`,
     );
   });
@@ -319,133 +527,334 @@ describe("runDirection", () => {
   it("searches every memory under a path, with no sample line, whatever the sample size", async () => {
     const store = storeOf(5);
     const h = harness(
-      [
-        callReply(SEARCH_MEMORIES, { path: "notes", criteria: "x" }),
-        reply("[]"),
-        callReply(GIVE_DIRECTION, { direction: "Go." }),
-        callReply(GIVE_DIRECTION, { direction: "Go." }),
-      ],
+      {
+        director: [callReply(SEARCH_MEMORIES, { path: "notes", criteria: "x" }), give("Go.")],
+        directorSearch: [reply("[]")],
+      },
       { store, direction: { searchSampleChars: 1 } },
     );
     await runDirection(directionRequest(), h.deps);
     store.close();
 
-    const userMessage = at(at(h.requests, 1).messages, 1).content;
+    const userMessage = at(at(h.requestsOf("memory_search"), 0).messages, 1).content;
     for (let index = 1; index <= 5; index += 1) {
       expect(userMessage).toContain(`### notes/m${String(index)}: Memory ${String(index)}`);
     }
-    expect(lastMessage(at(h.requests, 2)).content).toBe('No memory under "notes" matches "x".');
+    expect(lastMessage(at(h.requestsOf("direction"), 1)).content).toBe('No memory under "notes" matches "x".');
   });
 
   it("says the sample covers every memory when they all fit", async () => {
     const store = storeOf(2);
     const h = harness(
-      [
-        callReply(SEARCH_MEMORIES, { path: "", criteria: "x" }),
-        reply("[]"),
-        callReply(GIVE_DIRECTION, { direction: "Go." }),
-        callReply(GIVE_DIRECTION, { direction: "Go." }),
-      ],
+      { director: [callReply(SEARCH_MEMORIES, { path: "", criteria: "x" }), give("Go.")], directorSearch: [reply("[]")] },
       { store },
     );
     await runDirection(directionRequest(), h.deps);
     store.close();
-    expect(lastMessage(at(h.requests, 2)).content).toBe(`${sampleLine(2, 2)}\n\nNo memory under any path matches "x".`);
+    expect(lastMessage(at(h.requestsOf("direction"), 1)).content).toBe(`${sampleLine(2, 2)}\n\nNo memory under any path matches "x".`);
   });
 
-  it("sends the memory search's requests with the search reasoning effort, and the conversations' with the player's", async () => {
+  it("sends both kinds of memory search with the search reasoning effort, and the conversations' with the player's", async () => {
     const store = memoryStore();
     const h = harness(
-      [
-        callReply(SEARCH_MEMORIES, { path: "", criteria: "x" }),
-        reply("[]"),
-        callReply(GIVE_DIRECTION, { direction: "Go." }),
-        callReply(GIVE_DIRECTION, { direction: "Go." }),
-      ],
+      {
+        director: [callReply(SEARCH_MEMORIES, { path: "", criteria: "x" }), give("Go.")],
+        directorSearch: [reply("[]")],
+        auditor: [callReply(SEARCH_MEMORIES, { path: "", criteria: "y" }), audit()],
+        auditorSearch: [reply("[]")],
+      },
       { store, direction: { searchReasoningEffort: "minimal" } },
     );
     await runDirection(directionRequest(), h.deps);
     store.close();
 
-    expect(h.metas.map((meta) => meta.kind)).toEqual(["direction", "memory_search", "direction", "direction_review"]);
-    expect(h.requests.map((request) => request.reasoningEffort)).toEqual(["high", "minimal", "high", "high"]);
-    expect(h.requests[1]?.maxOutputTokens).toBe(ENABLED_DIRECTION_CONFIG.maxOutputTokens);
+    const effortOf = (kind: Kind): (string | null)[] => h.requestsOf(kind).map((request) => request.reasoningEffort);
+    expect(effortOf("direction")).toEqual(["high", "high"]);
+    expect(effortOf("direction_review")).toEqual(["high", "high"]);
+    expect(effortOf("memory_search")).toEqual(["minimal"]);
+    expect(effortOf("audit_search")).toEqual(["minimal"]);
+    expect(at(h.requestsOf("audit_search"), 0).maxOutputTokens).toBe(ENABLED_DIRECTION_CONFIG.maxOutputTokens);
   });
 
-  it("makes the memory reviewer's draft the final direction, with its own system prompt and request", async () => {
-    const store = memoryStore();
-    const h = harness([callReply(GIVE_DIRECTION, { direction: "Draft direction." }), callReply(GIVE_DIRECTION, { direction: "Final." })], {
-      store,
-    });
-    const outcome = await runDirection(directionRequest(), h.deps);
-    store.close();
-    expect(outcome).toEqual({ kind: "given", text: "Final.", note: null });
-
-    expect(h.metas).toEqual([
-      { seq: 7, kind: "direction", attempt: 1 },
-      { seq: 7, kind: "direction_review", attempt: 2 },
-    ]);
-    expect(h.turns.map((turn) => turn.kind)).toEqual(["direction", "direction_review"]);
-    const review = at(h.requests, 1);
-    expect(at(review.messages, 0).content).toBe("REVIEW SYSTEM");
-    const userMessage = at(review.messages, 1).content;
-    expect(userMessage.startsWith(DIRECTION_REVIEW_REQUEST_HEADING)).toBe(true);
-    expect(userMessage).toContain("## Draft direction\n\nDraft direction.");
-    expect(h.turns[1]?.historyLength).toBe(2);
-  });
-
-  it("keeps the draft, with a note, when the memory reviewer's request fails", async () => {
-    const store = memoryStore();
-    const h = harness([callReply(GIVE_DIRECTION, { direction: "Draft." }), new Error("connection reset")], { store });
-    const outcome = await runDirection(directionRequest(), h.deps);
-    store.close();
-    expect(outcome).toEqual({ kind: "given", text: "Draft.", note: "the memory reviewer failed: connection reset" });
-    expect(h.turns[1]?.modelError).toBe("connection reset");
-  });
-
-  it("keeps the draft, with a note, when the memory reviewer gives no direction", async () => {
-    const store = memoryStore();
-    const h = harness([callReply(GIVE_DIRECTION, { direction: "Draft." }), reply("Just text."), reply("More text.")], {
-      store,
-    });
-    const outcome = await runDirection(directionRequest(), h.deps);
-    store.close();
-    expect(outcome).toEqual({
-      kind: "given",
-      text: "Draft.",
-      note: "the memory reviewer did not call give_direction",
-    });
-  });
-
-  it("does not run the memory reviewer when the director gives no draft", async () => {
-    const store = memoryStore();
-    const h = harness([reply("Just text."), reply("More text.")], { store });
-    const outcome = await runDirection(directionRequest(), h.deps);
-    store.close();
-    expect(outcome).toEqual({ kind: "none", reason: `the director did not call ${GIVE_DIRECTION}` });
-    expect(h.metas.map((meta) => meta.kind)).toEqual(["direction", "direction"]);
-  });
-
-  it("numbers the attempts of both conversations in one count", async () => {
+  it("asks the memory auditor once more with give_memory_audit alone after its tool rounds are used up", async () => {
     const store = memoryStore();
     const h = harness(
-      [
-        callReply(GIVE_DIRECTION, { direction: "Draft." }),
-        callReply(SEARCH_MEMORIES, { path: "", criteria: "x" }),
-        reply("[]"),
-        callReply(GIVE_DIRECTION, { direction: "Final." }),
-      ],
+      {
+        director: [give("Go.")],
+        auditor: [callReply("unknown_tool", {}), callReply("unknown_tool", {}), audit("Delete notes/bluff.")],
+      },
+      { store, direction: { maxToolRounds: 2 } },
+    );
+    const outcome = await runDirection(directionRequest(), h.deps);
+    store.close();
+    expect(outcome).toEqual({ kind: "given", text: "Go.\n\n- Delete notes/bluff.", directorText: "Go.", notes: [] });
+    const requests = h.requestsOf("direction_review");
+    expect(at(requests, 1).messages.some((message) => message.content === "Unknown tool: unknown_tool. Call give_memory_audit with your audit.")).toBe(true);
+    const forced = at(requests, 2);
+    expect(forced.tools.map((tool) => tool.name)).toEqual([GIVE_MEMORY_AUDIT]);
+    expect(lastMessage(forced).content).toContain("tool rounds are used up");
+    expect(lastMessage(forced).content).toContain(GIVE_MEMORY_AUDIT);
+  });
+
+  it("reminds a memory auditor reply with no tool call once, naming give_memory_audit", async () => {
+    const store = memoryStore();
+    const h = harness({ director: [give("Go.")], auditor: [reply("Thinking."), audit("Delete notes/bluff.")] }, { store });
+    const outcome = await runDirection(directionRequest(), h.deps);
+    store.close();
+    expect(outcome).toEqual({ kind: "given", text: "Go.\n\n- Delete notes/bluff.", directorText: "Go.", notes: [] });
+    expect(lastMessage(at(h.requestsOf("direction_review"), 1)).content).toContain(GIVE_MEMORY_AUDIT);
+  });
+});
+
+describe("give_memory_audit", () => {
+  it("refuses a call whose items are not a list of strings, and asks again", async () => {
+    const store = memoryStore();
+    const h = harness(
+      {
+        director: [give("Go.")],
+        auditor: [
+          callReply(GIVE_MEMORY_AUDIT, { items: "delete notes/bluff" }),
+          callReply(GIVE_MEMORY_AUDIT, { items: ["fine", 3] }),
+          callReply(GIVE_MEMORY_AUDIT, {}),
+          audit("Delete notes/bluff."),
+        ],
+      },
       { store },
     );
     const outcome = await runDirection(directionRequest(), h.deps);
     store.close();
-    expect(outcome).toEqual({ kind: "given", text: "Final.", note: null });
-    expect(h.metas).toEqual([
-      { seq: 7, kind: "direction", attempt: 1 },
-      { seq: 7, kind: "direction_review", attempt: 2 },
-      { seq: 7, kind: "memory_search", attempt: 3 },
-      { seq: 7, kind: "direction_review", attempt: 4 },
-    ]);
+    expect(outcome).toEqual({ kind: "given", text: "Go.\n\n- Delete notes/bluff.", directorText: "Go.", notes: [] });
+    const requests = h.requestsOf("direction_review");
+    expect(requests).toHaveLength(4);
+    for (const index of [1, 2, 3]) {
+      expect(lastMessage(at(requests, index)).content).toContain("needs items");
+    }
+  });
+
+  it("trims each item and drops the empty ones, and accepts more than four", async () => {
+    const store = memoryStore();
+    const items = ["  a  ", "", "   ", "b", "c", "d", "e"];
+    const h = harness({ director: [give("Go.")], auditor: [audit(...items)] }, { store });
+    const outcome = await runDirection(directionRequest(), h.deps);
+    store.close();
+    expect(outcome).toEqual({ kind: "given", text: "Go.\n\n- a\n- b\n- c\n- d\n- e", directorText: "Go.", notes: [] });
+  });
+
+  it("accepts an empty list: every note is fine", async () => {
+    const store = memoryStore();
+    const h = harness({ director: [give("Go.")], auditor: [audit()] }, { store });
+    expect(await runDirection(directionRequest(), h.deps)).toEqual({ kind: "given", text: "Go.", directorText: "Go.", notes: [] });
+    store.close();
+    expect(h.requestsOf("direction_review")).toHaveLength(1);
+  });
+});
+
+describe("runDirection outcomes", () => {
+  it("merges the audit items at the end of the director's longest list", async () => {
+    const store = memoryStore();
+    const director = "Do this:\n- check hp\n- save chips\n\nThen rest.";
+    const h = harness({ director: [give(director)], auditor: [audit("Delete notes/bluff.")] }, { store });
+    const outcome = await runDirection(directionRequest(), h.deps);
+    store.close();
+    expect(outcome).toEqual({
+      kind: "given",
+      text: "Do this:\n- check hp\n- save chips\n- Delete notes/bluff.\n\nThen rest.",
+      directorText: director,
+      notes: [],
+    });
+  });
+
+  it("gives the director's text as it is when the audit has no items", async () => {
+    const store = memoryStore();
+    const h = harness({ director: [give("Go.")], auditor: [audit()] }, { store });
+    expect(await runDirection(directionRequest(), h.deps)).toEqual({ kind: "given", text: "Go.", directorText: "Go.", notes: [] });
+    store.close();
+  });
+
+  it("gives the director's text with a note when the memory auditor's request fails", async () => {
+    const store = memoryStore();
+    const h = harness({ director: [give("Go.")], auditor: [new Error("connection reset")] }, { store });
+    const outcome = await runDirection(directionRequest(), h.deps);
+    store.close();
+    expect(outcome).toEqual({
+      kind: "given",
+      text: "Go.",
+      directorText: "Go.",
+      notes: ["the memory audit failed: connection reset"],
+    });
+    expect(h.turnsOf("direction_review").map((turn) => turn.modelError)).toEqual(["connection reset"]);
+  });
+
+  it("gives the director's text with a note when the memory auditor gives no audit", async () => {
+    const store = memoryStore();
+    const h = harness({ director: [give("Go.")], auditor: [reply("Just text."), reply("More text.")] }, { store });
+    const outcome = await runDirection(directionRequest(), h.deps);
+    store.close();
+    expect(outcome).toEqual({
+      kind: "given",
+      text: "Go.",
+      directorText: "Go.",
+      notes: ["the memory audit failed: did not call give_memory_audit"],
+    });
+  });
+
+  it("gives the audit items as bullets, with a note, when the director fails", async () => {
+    const store = memoryStore();
+    const h = harness(
+      { director: [new Error("connection reset")], auditor: [audit("Delete notes/bluff.", "Shorten notes/x.")] },
+      { store },
+    );
+    const outcome = await runDirection(directionRequest(), h.deps);
+    store.close();
+    expect(outcome).toEqual({
+      kind: "given",
+      text: "- Delete notes/bluff.\n- Shorten notes/x.",
+      directorText: null,
+      notes: ["the director failed: connection reset"],
+    });
+  });
+
+  it("gives the audit items as bullets when the director gives no direction, naming why in the note", async () => {
+    const store = memoryStore();
+    const h = harness(
+      { director: [reply("Just text."), reply("More text.")], auditor: [audit("Delete notes/bluff.")] },
+      { store },
+    );
+    const outcome = await runDirection(directionRequest(), h.deps);
+    store.close();
+    expect(outcome).toEqual({
+      kind: "given",
+      text: "- Delete notes/bluff.",
+      directorText: null,
+      notes: ["the director failed: did not call give_direction"],
+    });
+  });
+
+  it("gives none when the director fails and the audit is empty", async () => {
+    const store = memoryStore();
+    const h = harness({ director: [new Error("connection reset")], auditor: [audit()] }, { store });
+    const outcome = await runDirection(directionRequest(), h.deps);
+    store.close();
+    expect(outcome).toEqual({
+      kind: "none",
+      reason: "the director failed: connection reset; the memory auditor had nothing to add",
+    });
+  });
+
+  it("gives none, with both reasons, when both fail", async () => {
+    const store = memoryStore();
+    const h = harness({ director: [new Error("director down")], auditor: [new Error("auditor down")] }, { store });
+    const outcome = await runDirection(directionRequest(), h.deps);
+    store.close();
+    expect(outcome).toEqual({
+      kind: "none",
+      reason: "the director failed: director down; the memory auditor failed: auditor down",
+    });
+  });
+
+  it("gives none, with both reasons, when neither calls its final tool", async () => {
+    const store = memoryStore();
+    const h = harness(
+      { director: [reply("a"), reply("b")], auditor: [reply("c"), reply("d")] },
+      { store },
+    );
+    const outcome = await runDirection(directionRequest(), h.deps);
+    store.close();
+    expect(outcome).toEqual({
+      kind: "none",
+      reason: "the director did not call give_direction; the memory auditor did not call give_memory_audit",
+    });
+  });
+
+  it("never throws: a store that fails makes both conversations fail", async () => {
+    const store = memoryStore();
+    store.close();
+    const h = harness({ director: [give("Go.")] }, { store });
+    const outcome = await runDirection(directionRequest(), h.deps);
+    expect(outcome.kind).toBe("none");
+    if (outcome.kind === "none") {
+      expect(outcome.reason).toMatch(/^the director failed: .+; the memory auditor failed: .+$/);
+    }
+    expect(h.requests).toHaveLength(0);
+  });
+});
+
+describe("runDirection waiting", () => {
+  // Runs a direction and reports whether it has returned yet, without awaiting it.
+  function start(request: DirectionRequest, deps: DirectionDeps): { running: Promise<DirectionOutcome>; done: () => boolean } {
+    let finished = false;
+    const running = runDirection(request, deps);
+    void running.then(() => {
+      finished = true;
+    });
+    return { running, done: () => finished };
+  }
+
+  it("calls waiting once, with the request's seq, when the director ends before the memory audit", async () => {
+    const store = memoryStore();
+    const hold = newGate();
+    const h = harness({ director: [give("Go.")], auditor: [held(hold, audit("Delete notes/bluff."))] }, { store });
+    const { running, done } = start(directionRequest({ seq: 12 }), h.deps);
+    await flush();
+    expect(h.waits).toEqual([12]);
+    expect(done()).toBe(false);
+    hold.open();
+    expect(await running).toEqual({ kind: "given", text: "Go.\n\n- Delete notes/bluff.", directorText: "Go.", notes: [] });
+    expect(h.waits).toEqual([12]);
+    store.close();
+  });
+
+  it("calls waiting when the director fails before the memory audit ends", async () => {
+    const store = memoryStore();
+    const hold = newGate();
+    const h = harness({ director: [new Error("down")], auditor: [held(hold, audit("Delete notes/bluff."))] }, { store });
+    const { running, done } = start(directionRequest(), h.deps);
+    await flush();
+    expect(h.waits).toEqual([7]);
+    expect(done()).toBe(false);
+    hold.open();
+    expect(await running).toMatchObject({ kind: "given", text: "- Delete notes/bluff.", directorText: null });
+    store.close();
+  });
+
+  it("does not call waiting when the memory audit ends before the director", async () => {
+    const store = memoryStore();
+    const hold = newGate();
+    const h = harness({ director: [held(hold, give("Go."))], auditor: [audit("Delete notes/bluff.")] }, { store });
+    const { running, done } = start(directionRequest(), h.deps);
+    await flush();
+    expect(h.turnsOf("direction_review")).toHaveLength(1);
+    expect(done()).toBe(false);
+    hold.open();
+    await running;
+    expect(h.waits).toEqual([]);
+    store.close();
+  });
+
+  it("does not call waiting when the memory audit fails before the director ends", async () => {
+    const store = memoryStore();
+    const hold = newGate();
+    const h = harness({ director: [held(hold, give("Go."))], auditor: [new Error("down")] }, { store });
+    const { running } = start(directionRequest(), h.deps);
+    await flush();
+    hold.open();
+    expect(await running).toMatchObject({ kind: "given", notes: ["the memory audit failed: down"] });
+    expect(h.waits).toEqual([]);
+    store.close();
+  });
+
+  it("keeps the audit when waiting throws", async () => {
+    const store = memoryStore();
+    const hold = newGate();
+    const h = harness({ director: [give("Go.")], auditor: [held(hold, audit("Delete notes/bluff."))] }, { store });
+    h.deps.waiting = (): void => {
+      throw new Error("viewer down");
+    };
+    const { running } = start(directionRequest(), h.deps);
+    await flush();
+    hold.open();
+    expect(await running).toEqual({ kind: "given", text: "Go.\n\n- Delete notes/bluff.", directorText: "Go.", notes: [] });
+    store.close();
   });
 });
 
@@ -475,6 +884,13 @@ describe("directionMessage", () => {
     expect(text).not.toContain("## Latest run summary");
   });
 
+  it("does not show the game log or the notes in the player's view", () => {
+    const text = directionMessage(directionRequest({ gameLog: [move(1, "Play card A", ["A played"])], inView: ["notes/bluff"] }), null);
+    expect(text).not.toContain("Game log");
+    expect(text).not.toContain("Play card A");
+    expect(text).not.toContain("in the player's view");
+  });
+
   it("shows the top-level memory index, and neither the nested memories nor the always memories, when memory is on", () => {
     const store = MemoryStore.open(":memory:", { maxTextChars: 2000 });
     store.apply(
@@ -501,44 +917,192 @@ describe("directionMessage", () => {
   });
 });
 
-describe("reviewMessage", () => {
-  it("shows the request, the director's sections, the draft, the full memory index and the always memories", () => {
-    const store = MemoryStore.open(":memory:", { maxTextChars: 2000 });
-    store.apply(
-      { op: "save", path: "rules", title: "Rules", text: "ALWAYS TEXT", conditions: [{ kind: "always", id: null }] },
-      { runId: null, model: null },
+describe("renderLoggedMove", () => {
+  it("shows the decision, the phase and the label, then one line per log entry", () => {
+    expect(renderLoggedMove({ seq: 3, phase: "encounter", label: "Play card A", log: ["You played A", "Foe takes 4"] })).toBe(
+      "#3 encounter: Play card A\n- You played A\n- Foe takes 4",
     );
-    store.apply(
-      { op: "save", path: "notes/bluff/detail", title: "Detail", text: "NESTED TEXT", conditions: [] },
-      { runId: null, model: null },
-    );
-    const text = reviewMessage(
-      directionRequest({ summary: "The run so far.", earlier: ["Stop bluffing."] }),
-      "Draft text.",
-      store,
-      4000,
-    );
-    store.close();
-    expect(text.startsWith(DIRECTION_REVIEW_REQUEST_HEADING)).toBe(true);
-    expect(text).toContain("## Run state");
-    expect(text).toContain("## Round statistics\n(statistics)");
-    expect(text).toContain("## Latest run summary\n\nThe run so far.");
-    expect(text).toContain("## Earlier directions\n\n1. Stop bluffing.");
-    expect(text).toContain("## Draft direction\n\nDraft text.");
-    expect(text).toContain("notes/bluff/detail: Detail");
-    expect(text).toContain("## Always memories\n\n### rules: Rules\n\nALWAYS TEXT");
-    expect(text).not.toContain("NESTED TEXT");
-    expect(text.indexOf("## Draft direction")).toBeLessThan(text.indexOf("## Memory index"));
-    expect(text).not.toContain("Left out for length");
   });
 
-  it("names the sections it leaves out for length, and leaves their text out", () => {
+  it("indents the continuation lines of an entry with newlines under its bullet", () => {
+    expect(renderLoggedMove({ seq: 4, phase: "event", label: "Leave", log: ["Foe takes 4\nand burns\nbadly"] })).toBe(
+      "#4 event: Leave\n- Foe takes 4\n  and burns\n  badly",
+    );
+  });
+
+  it("says there are no messages when the move has no log", () => {
+    expect(renderLoggedMove(move(5, "Wait"))).toBe("#5 encounter: Wait\n- (no messages)");
+  });
+});
+
+describe("keepNewestMoves", () => {
+  const first = move(1, "One", ["a"]);
+  const second = move(2, "Two", ["b"]);
+  const third = move(3, "Three", ["c"]);
+  const length = (item: LoggedMove): number => renderLoggedMove(item).length;
+
+  it("keeps every move when they fit, counting the blank line between two", () => {
+    const exact = length(first) + 2 + length(second) + 2 + length(third);
+    expect(keepNewestMoves([first, second, third], exact)).toEqual([first, second, third]);
+    expect(keepNewestMoves([first, second, third], exact - 1)).toEqual([second, third]);
+  });
+
+  it("drops the oldest moves first, and returns the rest oldest first", () => {
+    expect(keepNewestMoves([first, second, third], length(second) + 2 + length(third))).toEqual([second, third]);
+    expect(keepNewestMoves([first, second, third], length(third))).toEqual([third]);
+  });
+
+  it("returns none when even the newest move is too long, and for no moves", () => {
+    expect(keepNewestMoves([first, second, third], length(third) - 1)).toEqual([]);
+    expect(keepNewestMoves([], 1000)).toEqual([]);
+  });
+
+  it("stops at the first move that does not fit, even if an older one is shorter", () => {
+    const long = move(2, "A very long label indeed", ["with a long entry too"]);
+    const short = move(1, "S");
+    expect(keepNewestMoves([short, long, third], length(third) + 2 + length(short))).toEqual([third]);
+  });
+});
+
+describe("auditMessage", () => {
+  // A store with an always note, a nested note (whose parents, notes/bluff and notes, have no text) and a note that is not in
+  // the player's view.
+  function auditStore(): MemoryStore {
     const store = MemoryStore.open(":memory:", { maxTextChars: 2000 });
-    const text = reviewMessage(directionRequest(), "Draft text.", store, 40);
+    const author = { runId: null, model: null };
+    store.apply({ op: "save", path: "rules", title: "Rules", text: "ALWAYS TEXT", conditions: [{ kind: "always", id: null }] }, author);
+    store.apply({ op: "save", path: "notes/bluff/detail", title: "Detail", text: "NESTED TEXT", conditions: [] }, author);
+    store.apply({ op: "save", path: "notes/other", title: "Other", text: "OTHER TEXT", conditions: [] }, author);
+    return store;
+  }
+
+  it("shows the request and its task, the run state, the game log, the notes in the player's view and the full memory index, in that order", () => {
+    const store = auditStore();
+    const text = auditMessage(
+      directionRequest({ gameLog: [move(6, "Play card A", ["A played"])], inView: ["notes/bluff/detail"] }),
+      store,
+      40000,
+    );
     store.close();
-    expect(text).toContain("Left out for length (over 40 characters): ## Run state.");
-    expect(text).toContain("## Round statistics\n(statistics)");
-    expect(text).not.toContain("```json");
+    expect(text.startsWith(MEMORY_AUDIT_REQUEST_HEADING)).toBe(true);
+    expect(text).toContain(
+      "Check the notes the player is shown against the run and the game log, then answer by calling give_memory_audit with at most 4 items: the notes to delete, shorten or fix, and why.",
+    );
+    expect(text).toContain('"floor":"floor 2"');
+    expect(text).toContain("## Game log since the last direction\n\n#6 encounter: Play card A\n- A played");
+    expect(text).toContain("notes/bluff/detail: Detail");
+    const order = [
+      MEMORY_AUDIT_REQUEST_HEADING,
+      "## Run state",
+      "## Game log since the last direction",
+      "## Notes in the player's view",
+      "## Memory index",
+    ].map((heading) => text.indexOf(heading));
+    expect(order.every((index) => index >= 0)).toBe(true);
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+  });
+
+  it("shows no statistics, summary, earlier directions, draft or floor events", () => {
+    const store = auditStore();
+    const text = auditMessage(
+      directionRequest({ summary: "The run so far.", earlier: ["Stop bluffing."], report: "## Round statistics\n(statistics)" }),
+      store,
+      40000,
+    );
+    store.close();
+    for (const absent of [
+      "Round statistics",
+      "(statistics)",
+      "Latest run summary",
+      "The run so far.",
+      "Earlier directions",
+      "Stop bluffing.",
+      "Draft direction",
+      "Events left on this floor",
+    ]) {
+      expect(text).not.toContain(absent);
+    }
+  });
+
+  it("lists the always notes first, then the notes the player loaded, each once, with their full text", () => {
+    const store = auditStore();
+    const text = auditMessage(directionRequest({ inView: ["notes/bluff/detail", "rules", "notes/bluff/detail"] }), store, 40000);
+    store.close();
+    expect(text).toContain(
+      "## Notes in the player's view\n\n### rules: Rules\n\nALWAYS TEXT\n\n### notes/bluff/detail: Detail\n\nNESTED TEXT\n\n## Memory index",
+    );
+    expect(text).not.toContain("OTHER TEXT");
+  });
+
+  it("skips a loaded note that no longer exists, and shows a note with no text as such", () => {
+    const store = auditStore();
+    const text = auditMessage(directionRequest({ inView: ["notes/gone", "notes/bluff"] }), store, 40000);
+    store.close();
+    expect(text).toContain("### notes/bluff: Bluff\n\n(no text)");
+    expect(text).not.toContain("notes/gone");
+  });
+
+  it("reads each loaded note from the store when the message is built", () => {
+    const store = auditStore();
+    const request = directionRequest({ inView: ["notes/bluff/detail"] });
+    store.apply({ op: "edit", path: "notes/bluff/detail", old: "NESTED TEXT", new: "EDITED TEXT" }, { runId: null, model: null });
+    const text = auditMessage(request, store, 40000);
+    store.close();
+    expect(text).toContain("EDITED TEXT");
+    expect(text).not.toContain("NESTED TEXT");
+  });
+
+  it("says none when the player sees no notes", () => {
+    const store = MemoryStore.open(":memory:", { maxTextChars: 2000 });
+    const text = auditMessage(directionRequest({ inView: ["notes/gone"] }), store, 40000);
+    store.close();
+    expect(text).toContain("## Notes in the player's view\n\n(none)");
+  });
+
+  it("shows the newest moves that fit in the log cap, under a line that counts every move left out", () => {
+    const store = memoryStore();
+    const moves = [move(1, "One", ["a"]), move(2, "Two", ["b"]), move(3, "Three", ["c"])];
+    const cap = renderLoggedMove(at(moves, 1)).length + 2 + renderLoggedMove(at(moves, 2)).length;
+    const text = auditMessage(directionRequest({ gameLog: moves, gameLogDropped: 2 }), store, cap);
+    store.close();
+    expect(text).toContain(
+      "## Game log since the last direction\n\n(3 earlier moves left out for length)\n\n#2 encounter: Two\n- b\n\n#3 encounter: Three\n- c\n\n## Notes",
+    );
+    expect(text).not.toContain("#1 encounter");
+  });
+
+  it("counts only the moves the cap dropped when the loop dropped none, and says move for one", () => {
+    const store = memoryStore();
+    const moves = [move(1, "One", ["a"]), move(2, "Two", ["b"])];
+    const text = auditMessage(directionRequest({ gameLog: moves }), store, renderLoggedMove(at(moves, 1)).length);
+    store.close();
+    expect(text).toContain("(1 earlier move left out for length)");
+    expect(text).toContain("#2 encounter: Two");
+    expect(text).not.toContain("#1 encounter");
+  });
+
+  it("shows no left-out line when every move fits", () => {
+    const store = memoryStore();
+    const text = auditMessage(directionRequest({ gameLog: [move(1, "One", ["a"])] }), store, 40000);
+    store.close();
+    expect(text).not.toContain("left out for length");
+    expect(text).not.toContain("(no moves yet)");
+  });
+
+  it("says there are no moves yet when none was given and none dropped", () => {
+    const store = memoryStore();
+    const text = auditMessage(directionRequest(), store, 40000);
+    store.close();
+    expect(text).toContain("## Game log since the last direction\n\n(no moves yet)");
+  });
+
+  it("only names the moves left out when the newest move alone does not fit", () => {
+    const store = memoryStore();
+    const text = auditMessage(directionRequest({ gameLog: [move(1, "One", ["a"])], gameLogDropped: 3 }), store, 5);
+    store.close();
+    expect(text).toContain("(4 earlier moves left out for length)");
+    expect(text).not.toContain("#1 encounter");
+    expect(text).not.toContain("(no moves yet)");
   });
 });
 
@@ -705,7 +1269,7 @@ describe("floorSection", () => {
     expect(floorSection(floorRequest([], 0))).toBeNull();
   });
 
-  it("has one heading line, and is the section the director and the reviewer see, after the run state", () => {
+  it("has one heading line, and is the section the director sees, after the run state", () => {
     const request = floorRequest([floorRoom("Stay a Night", "event"), null], 0, "event", [floorRoom("Have a Drink", "event")]);
     const section = floorSection(request) ?? "";
     expect(section.split("\n").filter((line) => line.startsWith("#"))).toEqual(["## Events left on this floor (Lounge)"]);
@@ -721,16 +1285,17 @@ describe("floorSection", () => {
     expect(text).toContain("- now: Stay a Night");
   });
 
-  it("is in the reviewer's message, and the director's conversation gets it", async () => {
+  it("is in the director's message, and not in the memory auditor's", async () => {
     const store = MemoryStore.open(":memory:", { maxTextChars: 2000 });
     const request = floorRequest([floorRoom("Stay a Night", "event"), null], 0, "event", [floorRoom("Have a Drink", "event")]);
-    const review = reviewMessage(request, "Draft text.", store, 4000);
+    const audited = auditMessage(request, store, 40000);
     store.close();
-    expect(review).toContain("## Events left on this floor (Lounge)\n\nCertain, in order:\n- now: Stay a Night");
-    expect(review).not.toContain("Left out for length");
+    expect(audited).not.toContain("Events left on this floor");
 
-    const h = harness([callReply(GIVE_DIRECTION, { direction: "Play safer." })]);
+    const h = harness({ director: [give("Play safer.")] });
     await runDirection(request, h.deps);
-    expect(at(h.requests[0]?.messages ?? [], 1).content).toContain("## Events left on this floor (Lounge)");
+    expect(at(h.requests[0]?.messages ?? [], 1).content).toContain(
+      "## Events left on this floor (Lounge)\n\nCertain, in order:\n- now: Stay a Night",
+    );
   });
 });

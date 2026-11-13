@@ -218,11 +218,12 @@ const REMOVED_CONFIG_KEYS: readonly string[] = ["answerFormat", "structuredOutpu
 // replayed; a record written by another version of the harness is refused with the schema's own message. A run that
 // used the JSON answer format is refused by name, and the obsolete keys of other older runs are dropped first. A
 // config from before the direction agent has no direction block and replays with the agent disabled; a direction block from
-// before the memory reviewer has no reviewer settings and gets the disabled block's; one from before stopAfterFloors
+// before the memory auditor has no auditor settings and gets the disabled block's, and one from the memory reviewer's time
+// keeps its prompt file list under the new name auditPromptFiles; one from before stopAfterFloors
 // replays with no floor limit.
 export function parseRunConfigRecord(value: unknown): StoredRunConfig {
   const parsed = runConfigRecordSchema.safeParse(
-    withFloorLimit(withReviewSettings(withDisabledDirection(withoutRemovedConfigKeys(value)))),
+    withFloorLimit(withAuditSettings(withDisabledDirection(withoutRemovedConfigKeys(value)))),
   );
   if (!parsed.success) {
     const issues = parsed.error.issues.map((issue) => `${issue.path.join(".") || "(root)"}: ${issue.message}`).join("; ");
@@ -267,9 +268,15 @@ function withDisabledDirection(value: unknown): unknown {
   return { ...value, config: { ...config, direction: DISABLED_DIRECTION_CONFIG } };
 }
 
-// The record with each memory reviewer setting filled in from the disabled block where its direction block lacks it (a block
-// from before the reviewer). A setting the block has is kept as it is.
-function withReviewSettings(value: unknown): unknown {
+// The keys of a direction block that the memory auditor replaced: reviewSectionMaxChars is gone, and reviewPromptFiles
+// became auditPromptFiles.
+const REMOVED_DIRECTION_KEYS: readonly string[] = ["reviewPromptFiles", "reviewSectionMaxChars"];
+
+// The record with each memory auditor setting filled in from the disabled block where its direction block lacks it (a block
+// from before the auditor). A block from the memory reviewer's time keeps its reviewPromptFiles value under the new name
+// auditPromptFiles (a stored config is only data for a replay, so the value is not translated) and loses
+// reviewSectionMaxChars. A setting the block already has under its new name is kept as it is.
+function withAuditSettings(value: unknown): unknown {
   if (typeof value !== "object" || value === null || !("config" in value)) {
     return value;
   }
@@ -281,11 +288,16 @@ function withReviewSettings(value: unknown): unknown {
   if (typeof direction !== "object" || direction === null) {
     return value;
   }
+  const stored = Object.fromEntries(Object.entries(direction).filter(([key]) => !REMOVED_DIRECTION_KEYS.includes(key)));
+  const renamed =
+    "reviewPromptFiles" in direction && !("auditPromptFiles" in direction)
+      ? { auditPromptFiles: direction.reviewPromptFiles }
+      : {};
   const settings = {
-    reviewPromptFiles: DISABLED_DIRECTION_CONFIG.reviewPromptFiles,
-    reviewSectionMaxChars: DISABLED_DIRECTION_CONFIG.reviewSectionMaxChars,
+    auditPromptFiles: DISABLED_DIRECTION_CONFIG.auditPromptFiles,
+    auditLogChars: DISABLED_DIRECTION_CONFIG.auditLogChars,
   };
-  return { ...value, config: { ...config, direction: { ...settings, ...direction } } };
+  return { ...value, config: { ...config, direction: { ...settings, ...renamed, ...stored } } };
 }
 
 // The record with stopAfterFloors set to null when its config has none (a stored config from before the floor count).

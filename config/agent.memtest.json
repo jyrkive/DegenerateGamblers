@@ -63,11 +63,11 @@
       "prompts/direction.md",
       "prompts/game-primer.md"
     ],
-    "reviewPromptFiles": [
-      "prompts/direction-review.md",
+    "auditPromptFiles": [
+      "prompts/memory-audit.md",
       "prompts/game-primer.md"
     ],
-    "reviewSectionMaxChars": 4000,
+    "auditLogChars": 40000,
     "searchPromptFile": "prompts/memory-search.md",
     "thresholds": [
       0.375,

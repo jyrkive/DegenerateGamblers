@@ -232,7 +232,7 @@ describe("memory sections", () => {
     expect(index).toContain("(notes below)");
   });
 
-  it("gives the full index with every memory at any depth, for the memory reviewer", () => {
+  it("gives the full index with every memory at any depth, for the memory auditor", () => {
     expect(fullMemoryIndexSection([])).toBe("## Memory index\n(no memories yet)");
     expect(
       fullMemoryIndexSection([

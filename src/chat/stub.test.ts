@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DIRECTOR_MARKER, MEMORY_SEARCH_MARKER, REVIEW_MARKER, STUB_DIRECTION, StubModel } from "./stub.js";
+import { AUDIT_MARKER, DIRECTOR_MARKER, MEMORY_SEARCH_MARKER, STUB_DIRECTION, StubModel } from "./stub.js";
 import type { ChatDelta, ChatMessage, ChatRequest, ChatResult } from "./types.js";
 
 // A move request: the observation in the messages, and the choose_action tool offered.
@@ -172,7 +172,7 @@ describe("StubModel", () => {
 });
 
 describe("StubModel direction and memory search requests", () => {
-  // A director request: the direction reviewer's system prompt, then the run state as a user message.
+  // A director request: the director's system prompt, then the run state as a user message.
   function directorRequest(stream = false): ChatRequest {
     return {
       ...moveRequest(["a"], [
@@ -208,19 +208,32 @@ describe("StubModel direction and memory search requests", () => {
     expect(random.toolCalls).toEqual(first.toolCalls);
   });
 
-  it("answers a memory reviewer request with a give_direction call carrying the fixed direction", async () => {
+  it("answers a memory auditor request with a give_memory_audit call carrying an empty list", async () => {
     const request = {
       ...directorRequest(),
       messages: [
-        { role: "system" as const, content: `${REVIEW_MARKER}\n\nAn agent is playing the game.` },
-        { role: "user" as const, content: "## Direction review request\n\nCheck the draft." },
+        { role: "system" as const, content: `${AUDIT_MARKER}\n\nAn agent is playing the game.` },
+        { role: "user" as const, content: "## Memory audit request\n\nCheck the notes." },
       ],
     };
     const result = await new StubModel("first", 1).complete(request);
+    expect(result.content).toBeNull();
     expect(result.finishReason).toBe("tool_calls");
     expect(result.toolCalls).toEqual([
-      { id: "stub-call-1", name: "give_direction", arguments: JSON.stringify({ direction: STUB_DIRECTION }) },
+      { id: "stub-call-1", name: "give_memory_audit", arguments: JSON.stringify({ items: [] }) },
     ]);
+  });
+
+  it("streams the reasoning of a memory auditor request as deltas", async () => {
+    const request: ChatRequest = {
+      ...directorRequest(true),
+      messages: [{ role: "system", content: `${AUDIT_MARKER}\n\nAn agent is playing the game.` }],
+    };
+    const deltas: ChatDelta[] = [];
+    await new StubModel("first", 1).complete(request, undefined, (delta) => {
+      deltas.push(delta);
+    });
+    expect(deltas.map((delta) => delta.reasoning)).toEqual(["stub reasoning: ", "giving an audit"]);
   });
 
   it("streams the reasoning of a director request as deltas, like a move", async () => {

@@ -11,13 +11,15 @@ const NEVER_RANDOM = new Set(["main_menu", "try_again"]);
 
 const STUB_TOOL_CALL_ID = "stub-call-1";
 
-// The first line of prompts/direction.md, of prompts/direction-review.md and of prompts/memory-search.md: the system message
-// of a director request, a memory reviewer request or a memory search request starts with it.
+// The first line of prompts/direction.md, of prompts/memory-audit.md and of prompts/memory-search.md: the system message
+// of a director request, a memory auditor request or a memory search request starts with it.
 export const DIRECTOR_MARKER = "# You are the direction reviewer";
-export const REVIEW_MARKER = "# You are the memory reviewer";
+export const AUDIT_MARKER = "# You are the memory auditor";
 export const MEMORY_SEARCH_MARKER = "You filter notes";
-// The director's final tool (architecture.md section 5.16) and the fixed direction the stub gives.
+// The director's final tool (architecture.md section 5.16) and the fixed direction the stub gives, and the memory
+// auditor's final tool, which the stub answers with an empty audit.
 const GIVE_DIRECTION = "give_direction";
+const GIVE_MEMORY_AUDIT = "give_memory_audit";
 export const STUB_DIRECTION = "Stub direction: keep the current plan.";
 
 // The observation block of a move message: the fenced JSON that follows "## Observation".
@@ -71,7 +73,11 @@ export class StubModel implements ChatModel {
 
   private answer(req: ChatRequest): StubAnswer {
     const system = systemText(req);
-    if (system.startsWith(DIRECTOR_MARKER) || system.startsWith(REVIEW_MARKER)) {
+    if (system.startsWith(AUDIT_MARKER)) {
+      const call: ToolCall = { id: STUB_TOOL_CALL_ID, name: GIVE_MEMORY_AUDIT, arguments: JSON.stringify({ items: [] }) };
+      return { content: null, toolCalls: [call], finishReason: "tool_calls", thought: "giving an audit" };
+    }
+    if (system.startsWith(DIRECTOR_MARKER)) {
       const args = JSON.stringify({ direction: STUB_DIRECTION });
       const call: ToolCall = { id: STUB_TOOL_CALL_ID, name: GIVE_DIRECTION, arguments: args };
       return { content: null, toolCalls: [call], finishReason: "tool_calls", thought: "giving a direction" };

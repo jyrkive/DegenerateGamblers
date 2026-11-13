@@ -159,7 +159,7 @@ function provisionalHeading(card: ProvisionalCard): string {
   if (card.source === "summary") {
     return "Summarizing…";
   }
-  return card.reviewing ? "Reviewing memories…" : "Directing…";
+  return card.waiting ? "Waiting for memory audit…" : "Directing…";
 }
 
 // The summary or direction being written. Its reasoning shows dimmed until its text starts; the caret follows the text

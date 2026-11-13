@@ -27,19 +27,19 @@ export type MemoryConfig = z.infer<typeof memoryConfigSchema>;
 
 // The direction agent (architecture.md section 5.16). It uses the backend and model of the player. thresholds are
 // fractions of summarizeAtTokens at which a direction is due, each in (0,1], strictly ascending. promptFiles is the director's
-// system prompt and reviewPromptFiles the memory reviewer's, which checks the director's draft when memory is on;
-// reviewSectionMaxChars is the longest section of the director's message the reviewer is shown in full. searchPromptFile is
+// system prompt and auditPromptFiles the memory auditor's, which runs beside the director when memory is on and audits the
+// notes the player is shown; auditLogChars is the most rendered characters of the game log it is shown. searchPromptFile is
 // the system prompt of the memory search subagent. maxToolRounds bounds each conversation's tool rounds before it must give
-// its direction, searchChunkChars is the size of one search request's memory chunk, and digestRounds the number of recent
+// its answer, searchChunkChars is the size of one search request's memory chunk, and digestRounds the number of recent
 // rounds the statistics report lists. A search over every memory (empty path) reads a random sample of at most
 // searchSampleChars rendered characters of them, and searchReasoningEffort is the reasoning effort of the search's
-// requests (the player's reasoningEffort is used by the director's and the reviewer's).
+// requests (the player's reasoningEffort is used by the director's and the memory auditor's).
 export const directionConfigSchema = z
   .object({
     enabled: z.boolean(),
     promptFiles: z.array(z.string().min(1)).min(1),
-    reviewPromptFiles: z.array(z.string().min(1)),
-    reviewSectionMaxChars: z.number().int().positive(),
+    auditPromptFiles: z.array(z.string().min(1)),
+    auditLogChars: z.number().int().positive(),
     searchPromptFile: z.string().min(1),
     thresholds: z.array(z.number().gt(0).max(1)),
     maxOutputTokens: z.number().int().positive(),
@@ -66,13 +66,13 @@ export const directionConfigSchema = z
 export type DirectionConfig = z.infer<typeof directionConfigSchema>;
 
 // The direction block replay fills in for a stored config that predates the direction agent: disabled, with the values
-// config/agent.json ships, so the record still validates. The memory reviewer's prompt files are empty: a block without the
-// reviewer has no review to read.
+// config/agent.json ships, so the record still validates. The memory auditor's prompt files are empty: a block without the
+// auditor has no audit to read.
 export const DISABLED_DIRECTION_CONFIG: DirectionConfig = {
   enabled: false,
   promptFiles: ["prompts/direction.md", "prompts/game-primer.md"],
-  reviewPromptFiles: [],
-  reviewSectionMaxChars: 4000,
+  auditPromptFiles: [],
+  auditLogChars: 40000,
   searchPromptFile: "prompts/memory-search.md",
   thresholds: [0.375, 0.625, 0.875],
   maxOutputTokens: 16384,

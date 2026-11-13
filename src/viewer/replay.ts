@@ -10,6 +10,7 @@ const EVENT_TYPES: ReadonlySet<string> = new Set([
   "act_result",
   "summary",
   "direction",
+  "direction_waiting",
   "notice",
   "memory",
   "setup",
