@@ -35,6 +35,10 @@ function benefit(instance: number, cardId: string): CardStatEvent {
   return { type: "benefit", instance, cardId, kind: "chips" };
 }
 
+function create(instance: number, cardId: string, created: number): CardStatEvent {
+  return { type: "create", instance, cardId, created };
+}
+
 function blackjackCard(instance: number, cardId: string, suit: string, value: number, vaultTriggered = false): BlackjackCard {
   return { instance, cardId, suit, value, ...(vaultTriggered ? { vaultTriggered: true } : {}) };
 }
@@ -114,6 +118,105 @@ describe("CardStatsTracker blackjack", () => {
     const unplayed = new CardStatsTracker();
     await unplayed.recordAct(act(obs, [blackjack(blackjackCard(9, "323", "diamonds", 5, true))]));
     expect(unplayed.counts.get("323")).toBeUndefined();
+  });
+});
+
+describe("CardStatsTracker creators", () => {
+  it("does not count the creation itself as a benefit of the creator", async () => {
+    const tracker = new CardStatsTracker();
+    await tracker.recordAct(act(encounterObs(), [play(1, "222"), create(1, "222", 2)]));
+    expect(tracker.counts.get("222")).toEqual({ plays: 1, benefits: 0 });
+  });
+
+  it("credits a created card's benefit to the card's own play and to the play that created it", async () => {
+    const tracker = new CardStatsTracker();
+    await tracker.recordAct(act(encounterObs(), [play(1, "222"), create(1, "222", 2), play(2, "002", "created"), benefit(2, "002")]));
+    expect(tracker.counts.get("002")).toEqual({ plays: 1, benefits: 1 });
+    expect(tracker.counts.get("222")).toEqual({ plays: 1, benefits: 1 });
+  });
+
+  it("credits a blackjack payout of a created card up to its creator", async () => {
+    const tracker = new CardStatsTracker();
+    const obs = encounterObs();
+    await tracker.recordAct(act(obs, [play(1, "222"), create(1, "222", 2), play(2, "002", "created")]));
+    await tracker.recordAct(act(obs, [blackjack(blackjackCard(2, "002", "all_suits_at_once", 5))]));
+    expect(tracker.counts.get("002")).toEqual({ plays: 1, benefits: 4 });
+    expect(tracker.counts.get("222")).toEqual({ plays: 1, benefits: 4 });
+  });
+
+  it("credits a benefit up the whole chain of creators", async () => {
+    const tracker = new CardStatsTracker();
+    await tracker.recordAct(
+      act(encounterObs(), [
+        play(1, "002"),
+        create(1, "002", 2),
+        play(2, "003", "created"),
+        create(2, "003", 3),
+        play(3, "004", "created"),
+        benefit(3, "004"),
+      ]),
+    );
+    expect(tracker.counts.get("004")).toEqual({ plays: 1, benefits: 1 });
+    expect(tracker.counts.get("003")).toEqual({ plays: 1, benefits: 1 });
+    expect(tracker.counts.get("002")).toEqual({ plays: 1, benefits: 1 });
+  });
+
+  it("drops a benefit of a created card whose latest play was not counted, with no credit up the chain", async () => {
+    const tracker = new CardStatsTracker();
+    const obs = encounterObs();
+    await tracker.recordAct(act(obs, [play(1, "002"), create(1, "002", 2), play(2, "152", "draw pile", true), benefit(2, "152")]));
+    await tracker.recordAct(act(obs, [create(1, "002", 3), benefit(3, "003")]));
+    expect(tracker.counts.get("152")).toBeUndefined();
+    expect(tracker.counts.get("003")).toBeUndefined();
+    expect(tracker.counts.get("002")).toEqual({ plays: 1, benefits: 0 });
+  });
+
+  it("links nothing when the creator has no counted play", async () => {
+    const tracker = new CardStatsTracker();
+    const obs = encounterObs();
+    await tracker.recordAct(act(obs, [create(9, "002", 2), play(2, "003", "created"), benefit(2, "003")]));
+    expect(tracker.counts.get("003")).toEqual({ plays: 1, benefits: 1 });
+    expect(tracker.counts.get("002")).toBeUndefined();
+
+    await tracker.recordAct(act(obs, [play(4, "152", "draw pile", true), create(4, "152", 5), play(5, "004", "created"), benefit(5, "004")]));
+    expect(tracker.counts.get("004")).toEqual({ plays: 1, benefits: 1 });
+    expect(tracker.counts.get("152")).toBeUndefined();
+  });
+
+  it("stops at a cycle of creators, crediting each play once", async () => {
+    const tracker = new CardStatsTracker();
+    await tracker.recordAct(
+      act(encounterObs(), [play(1, "002"), play(2, "003"), create(2, "003", 1), create(1, "002", 2), benefit(1, "002")]),
+    );
+    expect(tracker.counts.get("002")).toEqual({ plays: 1, benefits: 1 });
+    expect(tracker.counts.get("003")).toEqual({ plays: 1, benefits: 1 });
+  });
+
+  it("persists the creator's play with the benefits its created cards earned", async () => {
+    const saved: CardPlayRecord[] = [];
+    const tracker = new CardStatsTracker({
+      persist: (record) => {
+        saved.push(record);
+        return Promise.resolve();
+      },
+    });
+    const obs = encounterObs();
+    await tracker.recordAct(act(obs, [play(1, "002"), create(1, "002", 2), play(2, "003", "created"), benefit(2, "003")]));
+    await tracker.recordAct(act(obs, [], NO_ENCOUNTER));
+    expect(saved).toEqual([
+      { kind: "card_play", cardId: "002", benefits: 1 },
+      { kind: "card_play", cardId: "003", benefits: 1 },
+    ]);
+  });
+
+  it("forgets the links when the encounter ends, so a reused instance does not credit the old creator", async () => {
+    const tracker = new CardStatsTracker();
+    const obs = encounterObs();
+    await tracker.recordAct(act(obs, [play(1, "002"), create(1, "002", 2)]));
+    await tracker.recordAct(act(obs, [], NO_ENCOUNTER));
+    await tracker.recordAct(act(obs, [play(2, "003", "created"), benefit(2, "003")]));
+    expect(tracker.counts.get("003")).toEqual({ plays: 1, benefits: 1 });
+    expect(tracker.counts.get("002")).toEqual({ plays: 1, benefits: 0 });
   });
 });
 

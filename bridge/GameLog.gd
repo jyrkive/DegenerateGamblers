@@ -155,8 +155,10 @@ var _frame := 0
 var _values: Dictionary = {}
 # The card events of the act so far (ActResult.cardStats, docs/architecture.md section 3.1). finish_act takes them.
 var _card_stats: Array[Dictionary] = []
-# The benefits waiting for their cause. They are credited once the frame's values are read (_attribute_pending), to the
-# card whose effect is the cause. exclude is the instance a card moved, which cannot be its own benefit (0 for none).
+# The benefits and creations waiting for their cause. They are credited once the frame's values are read (_attribute_pending),
+# to the card whose effect is the cause. exclude is the instance a card moved or appeared as, which cannot be its own benefit
+# or its own creator (0 for none). A "create" entry names the instance that appeared in created: it is a link, not a benefit.
+# Only this frame's entries are here: _track_values reads them (_appeared_this_frame) before _attribute_pending clears them.
 var _pending: Array[Dictionary] = []
 # True in the frame the game is in the after-round phase.
 var _after_round := false
@@ -428,9 +430,11 @@ func _diff_values(controller: Node, current: Dictionary, entries: Array[Dictiona
 # joined: a card in the play pile that was not there in the last frame was just played, and its play effect runs
 # right after it lands. This is a fallback for the case where the running effect cannot be read, because the game
 # enacts the play effect in the same frame the card lands, before the bridge can see the effect's connection.
+# A card that was created into the play pile this frame is no card just played: its creator's effect made it, and the
+# creator stays the cause (see _appeared_this_frame), so it is skipped here.
 func _note_new_play_piles(current: Dictionary) -> void:
 	for id in current:
-		if _values.has(id):
+		if _values.has(id) or _appeared_this_frame(int(id)):
 			continue
 		var now: Dictionary = current[id]
 		if str(now["pile"]) != PILE_PLAY:
@@ -439,6 +443,15 @@ func _note_new_play_piles(current: Dictionary) -> void:
 		# The card that has just landed is the cause of its own play effect. It is known more exactly than the
 		# running effect the game has, so it is not overwritten by it.
 		_cause["just_played"] = true
+
+
+# Whether a card appeared this frame, so that its creation is pending (_note_card_entry). _pending holds exactly this frame's
+# entries: track reads the cards before the values, and _attribute_pending clears the list after them.
+func _appeared_this_frame(id: int) -> bool:
+	for pending in _pending:
+		if str(pending["kind"]) == "create" and int(pending["created"]) == id:
+			return true
+	return false
 
 
 # The cards of a side whose value is read, by instance id, with the value and how the card is shown. The play,
@@ -793,8 +806,8 @@ func _is_card_node(obj: Object) -> bool:
 	return not obj.has_signal("lucky_charm_clicked") and "card_id" in obj
 
 
-# Whether a cause can be credited with a benefit: a card of the player's, and not a card that has just landed in the
-# after-round phase, whose play is not what paid out there.
+# Whether a cause can be credited with a benefit or a creation: a card of the player's, and not a card that has just landed
+# in the after-round phase, whose play is not what paid out there.
 func _is_benefit_cause(cause: Dictionary) -> bool:
 	if cause.is_empty() or not bool(cause.get("is_card", false)) or not bool(cause.get("is_player", false)):
 		return false
@@ -803,8 +816,8 @@ func _is_benefit_cause(cause: Dictionary) -> bool:
 	return not (_after_round and bool(cause.get("just_played", false)))
 
 
-# Credits this frame's pending benefits to the cause, when the cause can take them. A flexible card's own adjustment is
-# no unbust, and a card that was moved is not its own benefit.
+# Credits this frame's pending benefits and creations to the cause, when the cause can take them. A flexible card's own
+# adjustment is no unbust, and a card that was moved is not its own benefit. A card that appeared is not its own creator.
 func _attribute_pending() -> void:
 	var cause := _cause_of({})
 	if _is_benefit_cause(cause):
@@ -818,7 +831,10 @@ func _attribute_pending() -> void:
 			var exclude := int(pending["exclude"])
 			if exclude != 0 and exclude == int(cause["id"]):
 				continue
-			_credit_cause(kind, int(cause["id"]))
+			if kind == "create":
+				_credit_create(int(cause["id"]), int(pending["created"]))
+			else:
+				_credit_cause(kind, int(cause["id"]))
 	_pending.clear()
 
 
@@ -827,6 +843,14 @@ func _credit_cause(kind: String, id: int) -> void:
 	if not is_instance_valid(card):
 		return
 	_card_stats.append(_benefit_of(card, kind))
+
+
+# A create event: the card that made a new card, and the new card's instance. The creator is the cause's card.
+func _credit_create(id: int, created: int) -> void:
+	var card: Object = instance_from_id(id)
+	if not is_instance_valid(card):
+		return
+	_card_stats.append({"type": "create", "instance": id, "cardId": str(card.get("card_id")), "created": created})
 
 
 # A benefit event for a card: its instance, its card id and the kind of benefit.
@@ -875,19 +899,20 @@ func _track_vault_tokens(controller: Node) -> void:
 			_vault_tokens[int(card.get_instance_id())] = int(card.get("token_count"))
 
 
-# A card's move into a pile, as a play event or a pending benefit. Only the player's cards count. A card that moved into the
-# sleeve is not its own to_sleeve benefit, so it is excluded.
+# A card's move into a pile, as a play event, a pending creation or a pending to_sleeve benefit. Only the player's cards count.
+# A card that appears in any pile may have been made by a card of the player's, so its creation waits for its cause, and it is
+# not its own creator (exclude). A card that appeared in the play pile is still a play, but it is not the card just played
+# (_note_new_play_piles skips it), so its creator is the cause. A card that moved into the sleeve is not its own to_sleeve
+# benefit, so it is excluded too.
 func _note_card_entry(id: int, now: Dictionary, from_pile: String, appeared: bool) -> void:
 	if not bool(now["is_player"]):
 		return
 	var pile := str(now["pile"])
+	if appeared:
+		_pending.append({"kind": "create", "exclude": id, "created": id})
 	if pile == PILE_PLAY:
 		var card_id := str(now["id"])
 		_card_stats.append({"type": "play", "instance": id, "cardId": card_id, "from": from_pile, "handy": HANDY_IDS.has(card_id)})
-	elif appeared and pile == PILE_HAND:
-		_pend_if(true, "sleeve_add")
-	elif appeared and pile == PILE_DRAW:
-		_pend_if(true, "draw_add")
 	elif not appeared and pile == PILE_HAND:
 		_pending.append({"kind": "to_sleeve", "exclude": id})
 

@@ -418,12 +418,17 @@ describe("protocol schemas", () => {
         { instance: 14, cardId: "310", suit: "special", value: 0 },
       ],
     };
-    const cardStats = [play, benefit, blackjack];
+    const create = { type: "create", instance: 15, cardId: "310", created: 16 };
+    const cardStats = [play, benefit, create, blackjack];
     expect(actResultSchema.safeParse({ observation, log: [] }).success).toBe(true);
     expect(actResultSchema.safeParse({ observation, log: [], cardStats }).success).toBe(true);
     const parsed = actResultSchema.safeParse({ observation, log: [], cardStats });
     expect(parsed.success && parsed.data.cardStats).toEqual(cardStats);
     expect(cardStatEventSchema.safeParse({ ...benefit, kind: "lucky" }).success).toBe(false);
+    expect(cardStatEventSchema.safeParse({ ...benefit, kind: "sleeve_add" }).success).toBe(false);
+    expect(cardStatEventSchema.safeParse({ ...benefit, kind: "draw_add" }).success).toBe(false);
+    expect(cardStatEventSchema.safeParse({ ...create, created: "16" }).success).toBe(false);
+    expect(cardStatEventSchema.safeParse({ type: "create", instance: 15, cardId: "310" }).success).toBe(false);
     expect(cardStatEventSchema.safeParse({ ...play, from: "sleeve" }).success).toBe(false);
     expect(cardStatEventSchema.safeParse({ ...play, handy: undefined }).success).toBe(false);
     expect(cardStatEventSchema.safeParse({ type: "blackjack", cards: [{ ...blackjack.cards[1], vaultTriggered: "yes" }] }).success).toBe(false);

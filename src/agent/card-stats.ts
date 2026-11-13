@@ -3,7 +3,9 @@
 //
 // CardStatsTracker reads the card events of each act (ActResult.cardStats, section 3.1). A play is a player card entering
 // the play pile, and a handy card counts only when it was played from the sleeve. A benefit is credited to the latest play
-// of its card instance; a benefit from an instance whose latest play was not counted is dropped. Each counted play is
+// of its card instance, and also to the play that created that card and the plays that created its creators, up the chain
+// (a create event links a new card to its creator's latest play). A benefit from an instance whose latest play was not
+// counted is dropped, with no credit up the chain. Each counted play is
 // persisted once its encounter has ended (kind "card_play"), and parseCardPlayRecords rebuilds the totals from those lines.
 // cardStatsReport turns the totals and the deck into the director's table; it is a pure function of its inputs.
 import { z } from "zod";
@@ -70,6 +72,7 @@ type CardPlayEvent = Extract<CardStatEvent, { type: "play" }>;
 type BlackjackCard = Extract<CardStatEvent, { type: "blackjack" }>["cards"][number];
 
 interface OpenPlay {
+  instance: number;
   cardId: string;
   benefits: number;
 }
@@ -86,6 +89,8 @@ interface LatestPlay {
 export class CardStatsTracker {
   private readonly totals = new Map<string, CardTotals>();
   private readonly latest = new Map<number, LatestPlay>();
+  // The play that created each card instance, by the created instance: the creator's latest play when the create was seen.
+  private readonly origin = new Map<number, OpenPlay>();
   private readonly persist: ((record: CardPlayRecord) => Promise<void>) | null;
   // The counted plays of the encounter in progress, and of ended encounters that are not persisted yet.
   private open: OpenPlay[] = [];
@@ -139,6 +144,9 @@ export class CardStatsTracker {
       case "benefit":
         this.credit(event.instance, 1);
         return;
+      case "create":
+        this.link(event.instance, event.created);
+        return;
       case "blackjack":
         for (const card of event.cards) {
           this.creditBlackjack(card);
@@ -153,10 +161,21 @@ export class CardStatsTracker {
       this.latest.set(event.instance, { play: null });
       return;
     }
-    const play: OpenPlay = { cardId: event.cardId, benefits: 0 };
+    const play: OpenPlay = { instance: event.instance, cardId: event.cardId, benefits: 0 };
     this.open.push(play);
     this.totalOf(event.cardId).plays += 1;
     this.latest.set(event.instance, { play });
+  }
+
+  // A card made another card. The new card's benefits are credited to the creator's latest play as well. A creator with no
+  // counted play links nothing, and a new card with no link loses any link an earlier instance of its id had.
+  private link(creator: number, created: number): void {
+    const play = this.latest.get(creator)?.play ?? null;
+    if (play === null) {
+      this.origin.delete(created);
+      return;
+    }
+    this.origin.set(created, play);
   }
 
   // A blackjack pays each card of the play pile: an enabler 1, and a card of value above 0 its suit's benefits (1 for the
@@ -170,13 +189,25 @@ export class CardStatsTracker {
     }
   }
 
+  // Credits a benefit to the latest play of its instance, then to the plays up its chain of creators. The chain stops at a
+  // play with no origin, and at an instance already visited, which guards against a cycle.
   private credit(instance: number, amount: number): void {
     const play = this.latest.get(instance)?.play ?? null;
     if (play === null || amount <= 0) {
       return;
     }
-    play.benefits += amount;
-    this.totalOf(play.cardId).benefits += amount;
+    const chain: OpenPlay[] = [play];
+    const visited = new Set<number>([instance]);
+    let creator = this.origin.get(instance);
+    while (creator !== undefined && !visited.has(creator.instance)) {
+      visited.add(creator.instance);
+      chain.push(creator);
+      creator = this.origin.get(creator.instance);
+    }
+    for (const target of chain) {
+      target.benefits += amount;
+      this.totalOf(target.cardId).benefits += amount;
+    }
   }
 
   private totalOf(cardId: string): CardTotals {
@@ -193,6 +224,7 @@ export class CardStatsTracker {
     this.ended.push(...this.open);
     this.open = [];
     this.latest.clear();
+    this.origin.clear();
   }
 
   private async flush(): Promise<void> {

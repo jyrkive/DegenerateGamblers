@@ -81,7 +81,8 @@ export type HitOdds = z.infer<typeof hitOddsSchema>;
 
 // The card events of an act (docs/architecture.md section 3.1). A play is a card of the player's entering a play pile. A
 // benefit is an effect of the player's card (or a foe card it burned) that paid out; a blackjack is the play pile of a round
-// the player won by blackjack, with the Treasure Vault flagged when its trigger ran.
+// the player won by blackjack, with the Treasure Vault flagged when its trigger ran. A create links a new card of the player's
+// to the player's card that made it: making a card is no benefit by itself, but the new card's benefits also count for its creator.
 export const cardBenefitKinds = [
   "damage",
   "heal",
@@ -89,8 +90,6 @@ export const cardBenefitKinds = [
   "chips",
   "advantage",
   "max_score",
-  "sleeve_add",
-  "draw_add",
   "to_sleeve",
   "unbust",
   "burn_foe_card",
@@ -114,6 +113,13 @@ export const cardBenefitEventSchema = z.object({
   kind: z.enum(cardBenefitKinds),
 });
 
+export const cardCreateEventSchema = z.object({
+  type: z.literal("create"),
+  instance: z.number().int(),
+  cardId: z.string(),
+  created: z.number().int(),
+});
+
 export const blackjackCardSchema = z.object({
   instance: z.number().int(),
   cardId: z.string(),
@@ -130,6 +136,7 @@ export const cardBlackjackEventSchema = z.object({
 export const cardStatEventSchema = z.discriminatedUnion("type", [
   cardPlayEventSchema,
   cardBenefitEventSchema,
+  cardCreateEventSchema,
   cardBlackjackEventSchema,
 ]);
 export type CardStatEvent = z.infer<typeof cardStatEventSchema>;
