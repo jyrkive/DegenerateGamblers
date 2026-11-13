@@ -40,6 +40,11 @@ export function modelObservation(observation: Observation, options: ModelViewOpt
   const view = copyCompacted(observation) as Loose;
   const runView = recordOf(view.run);
   const encounterView = recordOf(view.encounter);
+  // The floor's rooms and events are for the director only (direction.ts reads the raw observation), never the player.
+  if (runView !== null) {
+    delete runView.floorRooms;
+    delete runView.floorEvents;
+  }
   if (runView !== null && !options.decks) {
     delete runView.deck;
   }

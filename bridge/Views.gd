@@ -305,6 +305,22 @@ func room_view(room_id: String) -> Dictionary:
 	}
 
 
+# A room slot of the current floor (MacroController.floor_rooms_array), named as the room screen names it: an event or a
+# shop by its room-choice label, any other room by its own name, and an unknown room by its id.
+func floor_room_view(room_id: String) -> Dictionary:
+	var room: Dictionary = RoomList.ROOM_DICTIONARY.get(room_id, {})
+	var label := room_id
+	if room.has("event_room_choice_name"):
+		label = tr(str(room["event_room_choice_name"]))
+	elif room.has("name"):
+		label = tr(str(room["name"]))
+	return {
+		"id": room_id,
+		"name": label,
+		"type": str(room.get("type", "")),
+	}
+
+
 func room_id_of(room: Variant) -> String:
 	if typeof(room) != TYPE_DICTIONARY:
 		return ""

@@ -138,6 +138,13 @@ export const runStateSchema = z.object({
   relics: z.array(relicViewSchema),
   luckyCharms: z.array(luckyCharmViewSchema),
   room: roomViewSchema.nullable(),
+  // One entry per slot of the current floor, in order: null = a slot not picked yet, and encounterCount indexes it. The bridge
+  // always sends it (empty before the floor is populated); it is absent in observations stored before this field existed.
+  floorRooms: z.array(roomViewSchema.nullable()).optional(),
+  // The events (every room that is not a fight: events, shops, fortune tellers, rewards) that an undecided slot of the rest of
+  // the floor can still hold, from the game's own selection rule; floorRooms is still the slots. The bridge always sends it
+  // (empty when no slot is undecided); it is absent in observations stored before this field existed.
+  floorEvents: z.array(roomViewSchema).optional(),
 });
 export type RunState = z.infer<typeof runStateSchema>;
 

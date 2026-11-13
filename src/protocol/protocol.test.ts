@@ -314,6 +314,48 @@ describe("protocol schemas", () => {
     expect(runStateSchema.safeParse({ ...run, relics: [{ id: "002", name: "Chipotle Pepper", text: "" }] }).success).toBe(false);
   });
 
+  it("accepts floor rooms with a null slot, and keeps them; a run state without them still parses", () => {
+    const run = {
+      seed: "1",
+      floor: "Lounge",
+      encounterCount: 1,
+      hp: 10,
+      maxHp: 10,
+      chips: 0,
+      deck: [card],
+      relics: [],
+      luckyCharms: [],
+      room: null,
+    };
+    const rooms = [{ id: "event_stay", name: "Stay a Night", type: "event" }, null];
+    const parsed = runStateSchema.safeParse({ ...run, floorRooms: rooms });
+    expect(parsed.success && parsed.data.floorRooms).toEqual(rooms);
+    expect(runStateSchema.safeParse({ ...run, floorRooms: [] }).success).toBe(true);
+    expect(runStateSchema.safeParse(run).success).toBe(true);
+    expect(runStateSchema.safeParse({ ...run, floorRooms: [{ id: "event_stay" }] }).success).toBe(false);
+  });
+
+  it("accepts floor events and keeps them; a run state without them still parses, and a null event does not", () => {
+    const run = {
+      seed: "1",
+      floor: "Lounge",
+      encounterCount: 1,
+      hp: 10,
+      maxHp: 10,
+      chips: 0,
+      deck: [card],
+      relics: [],
+      luckyCharms: [],
+      room: null,
+    };
+    const events = [{ id: "event_drink", name: "Have a Drink", type: "event" }];
+    const parsed = runStateSchema.safeParse({ ...run, floorEvents: events });
+    expect(parsed.success && parsed.data.floorEvents).toEqual(events);
+    expect(runStateSchema.safeParse({ ...run, floorEvents: [] }).success).toBe(true);
+    expect(runStateSchema.safeParse(run).success).toBe(true);
+    expect(runStateSchema.safeParse({ ...run, floorEvents: [null] }).success).toBe(false);
+  });
+
   it("accepts an optional state line on a lucky charm, and rejects a state that is not a string", () => {
     const run = {
       seed: "1",

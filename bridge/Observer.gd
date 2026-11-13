@@ -23,6 +23,9 @@ const CHOICE_CONTROLLER_FILE := "ChoiceController.gd"
 const CARD_CLICKED_SIGNAL := "card_clicked"
 const CLICKABLE_RELIC_IDS := ["001", "002"]
 
+# The room types that are fights: a fight is not an event, so the floor's events leave them out.
+const FLOOR_FIGHT_TYPES: Array = ["opponent", "boss"]
+
 var _views: Variant
 var _hidden_cards_logged := false
 
@@ -127,6 +130,8 @@ func build_run_state(scene: Node, game_controller: Node) -> Variant:
 		"relics": relics,
 		"luckyCharms": charms,
 		"room": _room_view(_prop(scene, "current_room", null)),
+		"floorRooms": _floor_rooms(scene),
+		"floorEvents": _floor_events(scene),
 	}
 
 
@@ -457,6 +462,60 @@ func _room_view(current_room: Variant) -> Variant:
 	if room_id.is_empty():
 		return null
 	return _views.room_view(room_id)
+
+
+# The rooms of the current floor, one entry per slot of MacroController.floor_rooms_array in order: a room view for a slot
+# that names a room, null for a slot not picked yet. Empty when the floor is not populated yet.
+func _floor_rooms(scene: Node) -> Array:
+	var slots: Variant = _prop(scene, "floor_rooms_array", [])
+	var rooms: Array = []
+	if typeof(slots) != TYPE_ARRAY:
+		return rooms
+	for slot in slots:
+		var room_id: String = ""
+		if typeof(slot) == TYPE_STRING or typeof(slot) == TYPE_STRING_NAME:
+			room_id = str(slot)
+		if room_id.is_empty():
+			rooms.append(null)
+		else:
+			rooms.append(_views.floor_room_view(room_id))
+	return rooms
+
+
+# The events (every room that is not a fight) that an undecided slot from encounter_count on can still hold, by the game's
+# own selection rule (RoomSelectionRuleEnforcer.get_next_room_possibilities), asked for each undecided slot but the last.
+# Deduplicated, in the order the rule gives them. Empty when the floor is not populated yet.
+func _floor_events(scene: Node) -> Array:
+	var slots: Variant = _prop(scene, "floor_rooms_array", [])
+	var events: Array = []
+	if typeof(slots) != TYPE_ARRAY:
+		return events
+	var seen_shops: Array = []
+	var raw_seen: Variant = _prop(scene, "seen_shops_array", [])
+	if typeof(raw_seen) == TYPE_ARRAY:
+		seen_shops = raw_seen.duplicate()
+	var floor_name: String = str(_prop(scene, "floor_name", ""))
+	var first: int = maxi(int(_prop(scene, "encounter_count", 0)), 0)
+	var room_ids: Array = []
+	for index in range(first, slots.size() - 1):
+		if slots[index] != null:
+			continue
+		var possible: Variant = RoomSelectionRuleEnforcer.get_next_room_possibilities(floor_name, index, slots.duplicate(), seen_shops.duplicate())
+		if typeof(possible) != TYPE_ARRAY:
+			continue
+		for room in possible:
+			if typeof(room) != TYPE_STRING and typeof(room) != TYPE_STRING_NAME:
+				continue
+			var room_id: String = str(room)
+			if not RoomList.ROOM_DICTIONARY.has(room_id) or room_ids.has(room_id):
+				continue
+			var entry: Dictionary = RoomList.ROOM_DICTIONARY[room_id]
+			if FLOOR_FIGHT_TYPES.has(str(entry.get("type", ""))):
+				continue
+			room_ids.append(room_id)
+	for room_id in room_ids:
+		events.append(_views.floor_room_view(str(room_id)))
+	return events
 
 
 # Every shown ChoiceController under the scene, with its cards and the methods their card_clicked

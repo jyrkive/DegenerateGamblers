@@ -170,9 +170,10 @@ function partyOf(kind: SessionKind): string {
   return kind === "direction" ? "the director" : "the memory reviewer";
 }
 
-// The director's user message: the request marker, the run state, the statistics, the latest summary and the earlier
-// directions (the sections the reviewer sees too), then the top-level memory index when memory is on. The index is the one
-// the player sees, with a count of the notes below each note; the reviewer gets the full index and the always memories.
+// The director's user message: the request marker, the run state, the events left on the floor, the statistics, the latest
+// summary and the earlier directions (the sections the reviewer sees too), then the top-level memory index when memory is
+// on. The index is the one the player sees, with a count of the notes below each note; the reviewer gets the full index
+// and the always memories.
 export function directionMessage(request: DirectionRequest, store: MemoryStore | null): string {
   const sections = [
     `${DIRECTION_REQUEST_HEADING}\n\nReview the player's run and answer by calling ${GIVE_DIRECTION}. The statistics are the evidence; the player's reasoning is not shown to you.`,
@@ -214,10 +215,12 @@ export interface DirectionSection {
   text: string;
 }
 
-// The parts of the director's message that the reviewer sees too: the run state, each part of the statistics report (cut
-// at its heading lines), the latest summary and the earlier directions. The text of each part is the same in both.
+// The parts of the director's message that the reviewer sees too: the run state, the events left on the floor, each part of
+// the statistics report (cut at its heading lines), the latest summary and the earlier directions. The text of each part is
+// the same in both.
 export function directionSections(request: DirectionRequest): DirectionSection[] {
-  const texts = [runStateSection(request.observation), ...splitReport(request.report)];
+  const floor = floorSection(request);
+  const texts = [runStateSection(request.observation), ...(floor === null ? [] : [floor]), ...splitReport(request.report)];
   if (request.summary !== null) {
     texts.push(["## Latest run summary", request.summary].join("\n\n"));
   }
@@ -268,6 +271,45 @@ function runStateSection(observation: Observation): string {
 const FORESIGHT_TEXT = /foresight/i;
 const NO_FORESIGHT_NOTE =
   "The player has nothing with foresight, so it can't see `nextDraw` (the top card of the draw pile). Don't tell it to check `nextDraw`.";
+
+// The room types the floor section leaves out: the markers at either end of the floor and the screens that are not rooms.
+const HIDDEN_FLOOR_TYPES = new Set(["start_of_floor", "win_screen", "interface"]);
+
+// The room types that are fights. The floor section leaves them out of both lists: a fight is not an event.
+const FIGHT_TYPES = new Set(["opponent", "boss"]);
+
+// The events left on the floor, as the director reads them. Certain: the fixed rooms from the slot at encounterCount on, in
+// order (a fight, the markers and the screens left out). Possible: run.floorEvents, the events an undecided slot can still
+// hold, from the game's own selection rule, counted by the undecided slots from encounterCount on. The slot at encounterCount
+// is the room in progress and is marked "now", except on the room choice, where it is not entered yet. Null when there is no
+// run or no floor rooms (the player never sees this section; model-view.ts drops them).
+export function floorSection(request: DirectionRequest): string | null {
+  const run = request.observation.run;
+  const rooms = run?.floorRooms ?? [];
+  if (run === null || rooms.length === 0) {
+    return null;
+  }
+  const certain: string[] = [];
+  let undecided = 0;
+  for (const [index, room] of rooms.entries()) {
+    if (index < run.encounterCount) {
+      continue;
+    }
+    if (room === null) {
+      undecided += 1;
+    } else if (!HIDDEN_FLOOR_TYPES.has(room.type) && !FIGHT_TYPES.has(room.type)) {
+      const now = index === run.encounterCount && request.phase !== "room_choice";
+      certain.push(`- ${now ? "now: " : ""}${room.name}`);
+    }
+  }
+  const heading = `## Events left on this floor (${run.floor})`;
+  const certainPart = certain.length === 0 ? "Certain: none." : ["Certain, in order:", ...certain].join("\n");
+  const possible = (run.floorEvents ?? []).map((room) => `- ${room.name}`);
+  const noun = undecided === 1 ? "room" : "rooms";
+  const possibleHeading = `Possible: some, all or none of these will come, in the ${String(undecided)} ${noun} not picked yet (each at most once):`;
+  const possiblePart = undecided === 0 || possible.length === 0 ? "Possible: none." : [possibleHeading, ...possible].join("\n");
+  return [heading, certainPart, possiblePart].join("\n\n");
+}
 
 function earlierSection(earlier: readonly string[]): string {
   if (earlier.length === 0) {

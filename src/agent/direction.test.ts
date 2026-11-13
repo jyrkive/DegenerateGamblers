@@ -11,6 +11,7 @@ import {
   SEARCH_MEMORIES,
   directionMessage,
   directionSections,
+  floorSection,
   reviewMessage,
   runDirection,
   type DirectionDeps,
@@ -570,5 +571,166 @@ describe("directionSections", () => {
   it("has no statistics part for an empty report", () => {
     const sections = directionSections(directionRequest({ report: "" }));
     expect(sections.map((section) => section.heading)).toEqual(["## Run state", "## Earlier directions"]);
+  });
+});
+
+// A floor room as the bridge sends it in run.floorRooms. The section shows the name, so the id is the name here.
+function floorRoom(name: string, type: string): { id: string; name: string; type: string } {
+  return { id: name, name, type };
+}
+
+// A request in a run on the Lounge floor with these rooms, at slot encounterCount, in the phase (an event by default). The
+// events are left out of the run when floorEvents is undefined, as an observation stored before the field has them.
+function floorRequest(
+  floorRooms: ({ id: string; name: string; type: string } | null)[],
+  encounterCount: number,
+  phase: DirectionRequest["phase"] = "event",
+  floorEvents?: { id: string; name: string; type: string }[],
+): DirectionRequest {
+  const run = runState("Lounge", encounterCount, {
+    floorRooms,
+    ...(floorEvents === undefined ? {} : { floorEvents }),
+  });
+  return directionRequest({ phase, observation: makeObservation(7, ["a"], { run }) });
+}
+
+// The section's heading line and the given parts, the way floorSection joins them.
+function sectionText(...parts: string[]): string {
+  return ["## Events left on this floor (Lounge)", ...parts].join("\n\n");
+}
+
+describe("floorSection", () => {
+  it("lists the certain events from the room in progress on, marks that one now, and the possible events in the undecided slots", () => {
+    const section = floorSection(
+      floorRequest(
+        [
+          floorRoom("Start of floor", "start_of_floor"),
+          floorRoom("Stay a Night", "event"),
+          null,
+          floorRoom("Get a Lucky Charm!", "unique_event"),
+          floorRoom("The Teacher", "boss"),
+          floorRoom("Tarot Reading", "fortune_teller"),
+          floorRoom("Win", "win_screen"),
+        ],
+        1,
+        "event",
+        [floorRoom("Have a Drink", "event")],
+      ),
+    );
+    expect(section).toBe(
+      sectionText(
+        "Certain, in order:\n- now: Stay a Night\n- Get a Lucky Charm!\n- Tarot Reading",
+        "Possible: some, all or none of these will come, in the 1 room not picked yet (each at most once):\n- Have a Drink",
+      ),
+    );
+  });
+
+  it("marks no event now on the room choice, where the slot at encounterCount is undecided, and lists a fixed room there with no now", () => {
+    const section = floorSection(
+      floorRequest(
+        [floorRoom("Start of floor", "start_of_floor"), floorRoom("Stay a Night", "event"), null, floorRoom("Tarot Reading", "fortune_teller")],
+        1,
+        "room_choice",
+        [floorRoom("Have a Drink", "event")],
+      ),
+    );
+    expect(section).toBe(
+      sectionText(
+        "Certain, in order:\n- Stay a Night\n- Tarot Reading",
+        "Possible: some, all or none of these will come, in the 1 room not picked yet (each at most once):\n- Have a Drink",
+      ),
+    );
+  });
+
+  it("drops the passed rooms, the markers, the fights and the screens, and says possible is none when no slot is undecided", () => {
+    const section = floorSection(
+      floorRequest(
+        [
+          floorRoom("Passed", "event"),
+          floorRoom("Start of floor", "start_of_floor"),
+          floorRoom("Interface", "interface"),
+          floorRoom("The Manager", "opponent"),
+          floorRoom("Unique", "unique_event"),
+          floorRoom("Fortune", "fortune_teller"),
+          floorRoom("Win", "win_screen"),
+        ],
+        2,
+        "event",
+        [floorRoom("Have a Drink", "event")],
+      ),
+    );
+    expect(section).toBe(sectionText("Certain, in order:\n- Unique\n- Fortune", "Possible: none."));
+  });
+
+  it("says certain is none when only fights are left, and counts the undecided slots", () => {
+    const section = floorSection(
+      floorRequest([floorRoom("Passed", "event"), floorRoom("Foe", "opponent"), null, floorRoom("Win", "win_screen")], 1, "event", [
+        floorRoom("Have a Drink", "event"),
+      ]),
+    );
+    expect(section).toBe(
+      sectionText(
+        "Certain: none.",
+        "Possible: some, all or none of these will come, in the 1 room not picked yet (each at most once):\n- Have a Drink",
+      ),
+    );
+  });
+
+  it("counts the undecided slots from encounterCount on in the plural, and lists every possible event in the given order", () => {
+    const section = floorSection(
+      floorRequest(
+        [floorRoom("Start of floor", "start_of_floor"), floorRoom("Stay a Night", "event"), null, null, null, null, floorRoom("Win", "win_screen")],
+        1,
+        "event",
+        [floorRoom("Have a Drink", "event"), floorRoom("Shop: 8 Cards", "shop")],
+      ),
+    );
+    expect(section).toBe(
+      sectionText(
+        "Certain, in order:\n- now: Stay a Night",
+        "Possible: some, all or none of these will come, in the 4 rooms not picked yet (each at most once):\n- Have a Drink\n- Shop: 8 Cards",
+      ),
+    );
+  });
+
+  it("says possible is none when no event is left to come, and when the run has no events field", () => {
+    const rooms = [floorRoom("Start", "start_of_floor"), null, floorRoom("Win", "win_screen")];
+    expect(floorSection(floorRequest(rooms, 1, "event", []))).toBe(sectionText("Certain: none.", "Possible: none."));
+    expect(floorSection(floorRequest(rooms, 1))).toBe(sectionText("Certain: none.", "Possible: none."));
+  });
+
+  it("gives no section without a run, or without floor rooms", () => {
+    expect(floorSection(directionRequest({ observation: makeObservation(7, ["a"]) }))).toBeNull();
+    expect(floorSection(directionRequest())).toBeNull();
+    expect(floorSection(floorRequest([], 0))).toBeNull();
+  });
+
+  it("has one heading line, and is the section the director and the reviewer see, after the run state", () => {
+    const request = floorRequest([floorRoom("Stay a Night", "event"), null], 0, "event", [floorRoom("Have a Drink", "event")]);
+    const section = floorSection(request) ?? "";
+    expect(section.split("\n").filter((line) => line.startsWith("#"))).toEqual(["## Events left on this floor (Lounge)"]);
+    expect(directionSections(request).map((part) => part.heading)).toEqual([
+      "## Run state",
+      "## Events left on this floor (Lounge)",
+      "## Round statistics",
+      "## Earlier directions",
+    ]);
+    const text = directionMessage(request, null);
+    expect(text.indexOf("## Run state")).toBeLessThan(text.indexOf("## Events left on this floor (Lounge)"));
+    expect(text.indexOf("## Events left on this floor (Lounge)")).toBeLessThan(text.indexOf("## Round statistics"));
+    expect(text).toContain("- now: Stay a Night");
+  });
+
+  it("is in the reviewer's message, and the director's conversation gets it", async () => {
+    const store = MemoryStore.open(":memory:", { maxTextChars: 2000 });
+    const request = floorRequest([floorRoom("Stay a Night", "event"), null], 0, "event", [floorRoom("Have a Drink", "event")]);
+    const review = reviewMessage(request, "Draft text.", store, 4000);
+    store.close();
+    expect(review).toContain("## Events left on this floor (Lounge)\n\nCertain, in order:\n- now: Stay a Night");
+    expect(review).not.toContain("Left out for length");
+
+    const h = harness([callReply(GIVE_DIRECTION, { direction: "Play safer." })]);
+    await runDirection(request, h.deps);
+    expect(at(h.requests[0]?.messages ?? [], 1).content).toContain("## Events left on this floor (Lounge)");
   });
 });

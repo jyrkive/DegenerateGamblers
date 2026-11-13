@@ -132,6 +132,22 @@ describe("modelObservation", () => {
     expect(modelObservation(outside, HIDDEN_PILES).run).toMatchObject({ relics: [{ id: "r1" }] });
   });
 
+  it("drops the floor's rooms and events, which only the director reads", () => {
+    const observation = makeObservation(9, [], {
+      run: runState("Lounge", 1, {
+        floorRooms: [{ id: "event_stay", name: "Stay a Night", type: "event" }, null],
+        floorEvents: [{ id: "event_drink", name: "Have a Drink", type: "event" }],
+      }),
+    });
+    const view = modelObservation(observation, SHOW_ALL);
+    expect(view.run).not.toHaveProperty("floorRooms");
+    expect(view.run).not.toHaveProperty("floorEvents");
+    expect(JSON.stringify(view)).not.toContain("floorRooms");
+    expect(JSON.stringify(view)).not.toContain("floorEvents");
+    expect(observation.run?.floorRooms).toHaveLength(2);
+    expect(observation.run?.floorEvents).toHaveLength(1);
+  });
+
   it("does not change the observation it is given", () => {
     const observation = makeObservation(8, [], {
       run: runState("Floor 1", 1, { deck: [cardView("c1", { foil: false, text: "", flags: [] })] }),
