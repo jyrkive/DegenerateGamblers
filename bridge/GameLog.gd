@@ -66,13 +66,16 @@ const VAULT_CARD_ID := "323"
 # run one effect at a time, with awaits between them, so a cause stays the best explanation for a short while. The
 # window is short on purpose: a cause that is too old is a wrong cause, and a wrong cause is worse than none.
 const CAUSE_FRESH_FRAMES := 12
-# The effect types whose completion signal the bridge connects to, and which can change a card's value. The game
-# reads the connection count of play_effect_completed and clicked_effect_completed to decide whether another card is
+# The effect types whose completion signal the game connects to while the effect runs, and which can change a card's value.
+# The game reads the connection count of play_effect_completed and clicked_effect_completed to decide whether another card is
 # enacting its play effect (CardEffect239.gd:54, CardEffect301.gd:43,48, CardEffect304.gd:26), so the bridge must
-# not connect to those two. The play effect is found by the card joining the play pile instead, and the click effect
-# by the bridge's own click. The start-of-encounter and start-of-turn effects are left out: they run when the
+# not connect to those two. A play effect is found by the card joining the play pile in the frame it lands, and after that by
+# the game's connection, which lasts until the effect is complete. A play effect can create a card and move it, which takes
+# longer than CAUSE_FRESH_FRAMES at normal game speed, so the connection keeps the cause fresh for that whole time. The click
+# effect is found by the bridge's own click. The start-of-encounter and start-of-turn effects are left out: they run when the
 # encounter begins, long before any card is in play, and a cause from then would be a wrong one.
 const TRACKED_EFFECTS := [
+	"play_effect",
 	"stand_effect",
 	"hit_effect",
 	"on_damage_taken_effect",
