@@ -406,23 +406,31 @@ func _diff_values(controller: Node, current: Dictionary, entries: Array[Dictiona
 	_track_causes(controller)
 	var causes_us := _section_now() - causes_started
 	_section_add_us("gl_causes", causes_us)
+	# Whether a foe card's value changed this frame, which is one benefit of the cause however many cards changed.
+	var foe_value_changed := false
 	for id in current:
 		var now: Dictionary = current[id]
 		if not _values.has(id):
 			continue
+		var before: int = int(_values[id]["value"])
+		var after: int = int(now["value"])
+		if before == after:
+			continue
+		# Raising or lowering a foe card's value changes the odds of the foe busting later, so it is a benefit of the card that did it
+		# (the Victim Card, Break Limits, Queen of Wonderland). The foe's flexible cards adjusting themselves and its discard pile do not
+		# count. A face-down card counts too: the card effect rates are a hint at how strong each card is, whatever the agent could see.
+		if not bool(now["is_player"]) and str(now["pile"]) != PILE_DISCARD and not _is_flexible_adjustment(now, after):
+			foe_value_changed = true
 		# A card the agent cannot see has no value to report. The name is empty exactly for those: a face-down or
 		# shrouded card, the foe's hand, and the draw pile under the moon effect. A card that has just been drawn
 		# is face down for the length of its flip animation, and its play effect changes its value in that time, so
 		# this is the ordinary case rather than a rare one.
 		if str(now["name"]) == "":
 			continue
-		var before: int = int(_values[id]["value"])
-		var after: int = int(now["value"])
-		if before == after:
-			continue
 		if bool(now["is_player"]) and _is_flexible_adjustment(now, after):
 			_flex_adjusted = true
 		entries.append(_value_entry(before, after, now))
+	_pend_if(foe_value_changed, "foe_card_value")
 	return causes_us
 
 

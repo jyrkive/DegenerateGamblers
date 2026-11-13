@@ -94,6 +94,7 @@ export const cardBenefitKinds = [
   "unbust",
   "burn_foe_card",
   "foe_max_score",
+  "foe_card_value",
   "damage_multiplier",
 ] as const;
 export type CardBenefitKind = (typeof cardBenefitKinds)[number];
