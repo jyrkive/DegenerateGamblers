@@ -237,7 +237,7 @@ describe("cardStatsReport", () => {
     );
     const lines = tracker.report(obs).split("\n");
     expect(lines).toEqual([
-      "### Card effect rates (whole run)",
+      "### Card effect rates (whole run, includes blackjack effects)",
       "| card | plays | beneficial effects | rate |",
       "| --- | ---: | ---: | ---: |",
       "| Bag | 1 | 0 | 0.0% |",
@@ -247,7 +247,7 @@ describe("cardStatsReport", () => {
   });
 
   it("says so when the deck has no cards", () => {
-    expect(cardStatsReport(new Map(), [])).toBe("### Card effect rates (whole run)\nNo cards in the deck.");
+    expect(cardStatsReport(new Map(), [])).toBe("### Card effect rates (whole run, includes blackjack effects)\nNo cards in the deck.");
   });
 });
 
