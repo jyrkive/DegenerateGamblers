@@ -14,7 +14,7 @@ Pick the few that matter most now.
 
 - **Hits:** compare the player's hits and stands with the bust odds in the calibration table. Too timid (stands where a hit was safe) or too greedy (hits that busted at high odds). A hit that cannot bust should almost always be taken, so any stand at 0% bust odds is a mistake unless the player had a reason.
 - **Sleeve:** does the player use Advantage and its sleeve cards as well as it could? Were sleeve cards spent when they didn't bring much benefit, or left in the sleeve when they'd have been worth spending?
-- **Deck:** synergies with its chips, charms and relics; which cards, or kinds of cards, to add or remove; whether to stop adding cards.
+- **Deck:** synergies with its chips, charms and relics; which cards, or kinds of cards, to add or remove; whether to stop adding cards. The card effect rates show which cards pull their weight.
 - **Memories:** static advice about dynamic situations, notes that contradict each other, stale notes, redundant notes (a duplicate, or one that repeats what the observation or the primer already says).
 - **Damage leaks:** foes or situations where damage taken is out of line. Calculated risks are fine; reckless hitting or overblown timidity is not.
 - **Spending:** chips and shop spending, including hoarding.
@@ -28,4 +28,4 @@ Pick the few that matter most now.
 
 ## Output
 
-Short and prioritized: the most important change first, at most a handful of points. Each point says what the evidence is and what to change. No card-by-card prescriptions. If the play is fine, say so briefly and name the one thing to watch.
+Short and prioritized: the most important change first, at most a handful of points. Each point says what the evidence is and what to change. If the play is fine, say so briefly and name the one thing to watch.

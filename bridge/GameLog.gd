@@ -52,6 +52,16 @@ const BURN_CAUSE_GRACE_FRAMES := 5
 const OPPOSING_BURNER_IDS := ["155", "190", "230", "240", "279", "282", "283"]
 # The Glitched Card (CardEffect166), which runs the effect of the card it copied.
 const GLITCHED_CARD_ID := "166"
+# The cards that count as played only from the sleeve: CardGroups.gd HANDY. A handy card drawn into play bounces back to the
+# sleeve by its own effect, which is neither a play nor a benefit (docs/architecture.md section 5.16).
+const HANDY_IDS := ["152", "161", "162", "163", "167", "188", "238", "239", "249", "250", "251", "310"]
+# The damage multipliers (section 5.16): Moon 140, The Moon 291 and Expulsion 160 double the damage their owner deals. XV The
+# Devil (137) multiplies round damage only, and only on a blackjack win. The Glitched Card (166) is read through its copy.
+const DAMAGE_MULTIPLIER_IDS := ["140", "291", "160"]
+const ROUND_DAMAGE_MULTIPLIER_ID := "137"
+# The Treasure Vault (CardEffect323). Its blackjack modification moves the round's diamonds to everything once the card has
+# VAULT_TOKEN_NUMBER tokens, and the tokens are gone by the time damage_determined fires, so they are read before the phase.
+const VAULT_CARD_ID := "323"
 # How long a value change may still be attributed to the effect that caused it, in frames. The game's effect chains
 # run one effect at a time, with awaits between them, so a cause stays the best explanation for a short while. The
 # window is short on purpose: a cause that is too old is a wrong cause, and a wrong cause is worse than none.
@@ -73,6 +83,14 @@ const TRACKED_EFFECTS := [
 	"on_heal_effect",
 	"bust_limit_exceeded_effect",
 	"lethal_effect",
+	"round_won_effect",
+	"round_lost_effect",
+	"tie_effect",
+	"blackjack_modification_effect",
+]
+# The effects that run in the after-round phase. Only these can be a cause there: a stand, hit or play effect whose
+# signal is still connected is not what paid out then (the blackjack suit payouts are counted by the blackjack rule).
+const AFTER_ROUND_EFFECTS := [
 	"round_won_effect",
 	"round_lost_effect",
 	"tie_effect",
@@ -132,6 +150,17 @@ var _frame := 0
 # The previous frame's card values, by card instance id. A card that is not in it has no baseline, so its first
 # frame adds no entry.
 var _values: Dictionary = {}
+# The card events of the act so far (ActResult.cardStats, docs/architecture.md section 3.1). finish_act takes them.
+var _card_stats: Array[Dictionary] = []
+# The benefits waiting for their cause. They are credited once the frame's values are read (_attribute_pending), to the
+# card whose effect is the cause. exclude is the instance a card moved, which cannot be its own benefit (0 for none).
+var _pending: Array[Dictionary] = []
+# True in the frame the game is in the after-round phase.
+var _after_round := false
+# True when a flexible player card was moved to its low or high value this frame: the game's own adjustment, which is no benefit.
+var _flex_adjusted := false
+# The Treasure Vault tokens of the player's play pile cards, by instance id, as they were before the after-round phase.
+var _vault_tokens: Dictionary = {}
 
 
 func setup(views: Variant, observer: Variant, perf: Variant) -> void:
@@ -158,6 +187,7 @@ func track(ctx: Dictionary) -> Array[Dictionary]:
 	var entered_stand := state == INPUT_STAND_NODE and _game_state != INPUT_STAND_NODE
 	_game_state = state
 	var encounter := _in_encounter(controller)
+	_after_round = state == AFTER_ROUND_NODE
 	var started := _section_now()
 	_track_run(scene, controller, encounter, entries)
 	_section_add("gl_run", started)
@@ -176,6 +206,8 @@ func track(ctx: Dictionary) -> Array[Dictionary]:
 		_track_encounter(controller, entries, _run_deck_ids(macro))
 		_section_add("gl_encounter", started)
 		_track_values(controller, entries)
+		_attribute_pending()
+		_track_vault_tokens(controller)
 	else:
 		_forget_encounter()
 	started = _section_now()
@@ -198,8 +230,9 @@ func _section_add_us(section: String, usec: int) -> void:
 
 
 # Ends an act's log: the value entries that ended where they started are dropped, the rest lose their internal fields,
-# and the open values are forgotten, so the next act starts its own entries.
-func finish_act(act_log: Array[Dictionary]) -> Array[Dictionary]:
+# and the open values are forgotten, so the next act starts its own entries. Returns {log, card_stats}: the entries, and the
+# act's card events (ActResult.cardStats), which are taken with it.
+func finish_act(act_log: Array[Dictionary]) -> Dictionary:
 	_settle_moves(true)
 	_settle_burns()
 	var entries: Array[Dictionary] = []
@@ -210,7 +243,9 @@ func finish_act(act_log: Array[Dictionary]) -> Array[Dictionary]:
 	_open.clear()
 	# The cards played in this act may only be the cause of a burn in this act, so the guesses do not outlive it.
 	_played.clear()
-	return entries
+	var card_stats := _card_stats.duplicate()
+	_card_stats = []
+	return {"log": entries, "card_stats": card_stats}
 
 
 # Writes the text of the burns whose cause was not known when they were seen. The cause is a card the other side
@@ -252,6 +287,8 @@ func _forget_encounter() -> void:
 	_burns = {}
 	_played = {}
 	_pending_burns = []
+	_pending = []
+	_vault_tokens = {}
 	# The next encounter's deck is a different set of cards, so what each side's deck held is forgotten with this one.
 	_deck_cards = {}
 	# The cause of a value change belongs to the encounter it happened in, and the cards it named are gone.
@@ -337,6 +374,7 @@ func _track_encounter(controller: Node, entries: Array[Dictionary], run_deck: Di
 func _track_values(controller: Node, entries: Array[Dictionary]) -> void:
 	var started := _section_now()
 	_frame += 1
+	_flex_adjusted = false
 	var player: Node = _views.valid_object(controller, "player") as Node
 	var opponent: Node = _views.valid_object(controller, "opponent") as Node
 	var current: Dictionary = {}
@@ -377,6 +415,8 @@ func _diff_values(controller: Node, current: Dictionary, entries: Array[Dictiona
 		var after: int = int(now["value"])
 		if before == after:
 			continue
+		if bool(now["is_player"]) and _is_flexible_adjustment(now, after):
+			_flex_adjusted = true
 		entries.append(_value_entry(before, after, now))
 	return causes_us
 
@@ -446,7 +486,7 @@ func _value_entry(before: int, after: int, card: Dictionary) -> Dictionary:
 	# The two values are the only ones it can take, so a card that lands on one of them may also have been put
 	# there by an effect. The game's adjustment is the likelier explanation, because it runs on every score update
 	# and no card effect sets a flexible card to exactly its low or high value.
-	if bool(card["flexible"]) and after != before and (after == int(card["flexible_low"]) or after == int(card["flexible_high"])):
+	if after != before and _is_flexible_adjustment(card, after):
 		return _entry("value", "%s: %s changed value %d -> %d (flexible card, adjusted to avoid busting)" % [who, target, before, after])
 	var cause := _cause_of(card)
 	if cause.is_empty():
@@ -460,6 +500,11 @@ func _value_entry(before: int, after: int, card: Dictionary) -> Dictionary:
 	var cause_who := YOU if cause_is_player else FOE
 	var target_whose := "your" if bool(card["is_player"]) else "the foe's"
 	return _entry("value", "%s: %s raised the value of %s %s %d -> %d" % [cause_who, cause_name, target_whose, target, before, after])
+
+
+# Whether a flexible card has landed on one of its two values, which is the game's own adjustment (see _value_entry).
+func _is_flexible_adjustment(card: Dictionary, after: int) -> bool:
+	return bool(card["flexible"]) and (after == int(card["flexible_low"]) or after == int(card["flexible_high"]))
 
 
 # The effect that most recently ran, if it is still a likely explanation for a value change. The cause is dropped
@@ -511,6 +556,7 @@ func _compare_side(entries: Array[Dictionary], key: String, who: String, previou
 	if previous.has("score") and current.has("score"):
 		_compare_value(entries, key + "|score", "score", word + " score", int(previous["score"]), int(current["score"]), false)
 	_compare_value(entries, key + "|maxscore", "score", word + " max score", int(previous["maxscore"]), int(current["maxscore"]), false)
+	_pend_side_benefits(key, previous, current)
 
 
 # One value's change, in the frame it happens. Score and max score tick during animations, so a score that changes
@@ -643,11 +689,12 @@ func _running_effect(side: Node, is_player: bool) -> Dictionary:
 		if not is_instance_valid(resource):
 			continue
 		var effect_type := _connected_effect(resource)
-		if effect_type == "":
+		if effect_type == "" or (_after_round and not AFTER_ROUND_EFFECTS.has(effect_type)):
 			continue
 		return {
 			"id": int(card.get_instance_id()),
 			"is_player": is_player,
+			"is_card": true,
 			"name": _cause_name_of(card),
 			"effect_type": effect_type,
 			"frame": _frame,
@@ -657,11 +704,12 @@ func _running_effect(side: Node, is_player: bool) -> Dictionary:
 		if not is_instance_valid(charm):
 			continue
 		var effect_type := _connected_effect(charm)
-		if effect_type == "":
+		if effect_type == "" or (_after_round and not AFTER_ROUND_EFFECTS.has(effect_type)):
 			continue
 		return {
 			"id": int(charm.get_instance_id()),
 			"is_player": is_player,
+			"is_card": false,
 			"name": _cause_name_of(charm),
 			"effect_type": effect_type,
 			"frame": _frame,
@@ -691,6 +739,7 @@ func _set_cause(card_or_charm: Object, is_player: bool, effect_type: String) -> 
 	_cause = {
 		"id": int(card_or_charm.get_instance_id()),
 		"is_player": is_player,
+		"is_card": _is_card_node(card_or_charm),
 		"name": _cause_name_of(card_or_charm),
 		"effect_type": effect_type,
 		"frame": _frame,
@@ -736,6 +785,170 @@ func _cause_name_now(cause: Dictionary) -> String:
 	return _cause_name_of(card)
 
 
+# Whether an object is a card rather than a lucky charm: the charm has the completion signal the card does not have.
+func _is_card_node(obj: Object) -> bool:
+	return not obj.has_signal("lucky_charm_clicked") and "card_id" in obj
+
+
+# Whether a cause can be credited with a benefit: a card of the player's, and not a card that has just landed in the
+# after-round phase, whose play is not what paid out there.
+func _is_benefit_cause(cause: Dictionary) -> bool:
+	if cause.is_empty() or not bool(cause.get("is_card", false)) or not bool(cause.get("is_player", false)):
+		return false
+	if _after_round and not AFTER_ROUND_EFFECTS.has(str(cause.get("effect_type", ""))):
+		return false
+	return not (_after_round and bool(cause.get("just_played", false)))
+
+
+# Credits this frame's pending benefits to the cause, when the cause can take them. A flexible card's own adjustment is
+# no unbust, and a card that was moved is not its own benefit.
+func _attribute_pending() -> void:
+	var cause := _cause_of({})
+	if _is_benefit_cause(cause):
+		for pending in _pending:
+			var kind := str(pending["kind"])
+			if kind == "unbust" and _flex_adjusted:
+				continue
+			# The +1 advantage of a won round is a game rule, not a round-end card's effect (no round-end card grants it).
+			if kind == "advantage" and _after_round:
+				continue
+			var exclude := int(pending["exclude"])
+			if exclude != 0 and exclude == int(cause["id"]):
+				continue
+			_credit_cause(kind, int(cause["id"]))
+	_pending.clear()
+
+
+func _credit_cause(kind: String, id: int) -> void:
+	var card: Object = instance_from_id(id)
+	if not is_instance_valid(card):
+		return
+	_card_stats.append(_benefit_of(card, kind))
+
+
+# A benefit event for a card: its instance, its card id and the kind of benefit.
+func _benefit_of(card: Object, kind: String) -> Dictionary:
+	return {"type": "benefit", "instance": int(card.get_instance_id()), "cardId": str(card.get("card_id")), "kind": kind}
+
+
+# Adds a pending benefit when it occurred. exclude is the instance a card moved, which cannot be its own benefit.
+func _pend_if(occurred: bool, kind: String, exclude: int = 0) -> void:
+	if occurred:
+		_pending.append({"kind": kind, "exclude": exclude})
+
+
+# The benefits of a side's values this frame: the player's heals, shield, chips, advantage and max score, its unbust, and
+# the foe's max score going down.
+func _pend_side_benefits(key: String, previous: Dictionary, current: Dictionary) -> void:
+	if key == "you":
+		_pend_if(int(current["hp"]) > int(previous["hp"]), "heal")
+		_pend_if(int(current["shield"]) > int(previous["shield"]), "shield")
+		_pend_if(int(current["chips"]) > int(previous["chips"]), "chips")
+		_pend_if(int(current["advantage"]) > int(previous["advantage"]), "advantage")
+		_pend_if(int(current["maxscore"]) > int(previous["maxscore"]), "max_score")
+		_pend_if(_unbusted(previous, current), "unbust")
+	else:
+		_pend_if(int(current["maxscore"]) < int(previous["maxscore"]), "foe_max_score")
+
+
+# Whether a score came back under its max score this frame, from over it. A score hidden in either frame is not compared.
+func _unbusted(previous: Dictionary, current: Dictionary) -> bool:
+	if not (previous.has("score") and current.has("score")):
+		return false
+	return int(previous["score"]) > int(previous["maxscore"]) and int(current["score"]) <= int(current["maxscore"])
+
+
+# The Treasure Vault's tokens, read in every frame outside the after-round phase. Its blackjack modification removes them in
+# that phase, before damage_determined (CardEffect323), so the last count before it is the one the trigger was checked against.
+func _track_vault_tokens(controller: Node) -> void:
+	if _after_round:
+		return
+	_vault_tokens = {}
+	var player: Node = _views.valid_object(controller, "player") as Node
+	if player == null:
+		return
+	for card in _play_pile(player):
+		if is_instance_valid(card) and _effect_card_id(card) == VAULT_CARD_ID:
+			_vault_tokens[int(card.get_instance_id())] = int(card.get("token_count"))
+
+
+# A card's move into a pile, as a play event or a pending benefit. Only the player's cards count. A card that moved into the
+# sleeve is not its own to_sleeve benefit, so it is excluded.
+func _note_card_entry(id: int, now: Dictionary, from_pile: String, appeared: bool) -> void:
+	if not bool(now["is_player"]):
+		return
+	var pile := str(now["pile"])
+	if pile == PILE_PLAY:
+		var card_id := str(now["id"])
+		_card_stats.append({"type": "play", "instance": id, "cardId": card_id, "from": from_pile, "handy": HANDY_IDS.has(card_id)})
+	elif appeared and pile == PILE_HAND:
+		_pend_if(true, "sleeve_add")
+	elif appeared and pile == PILE_DRAW:
+		_pend_if(true, "draw_add")
+	elif not appeared and pile == PILE_HAND:
+		_pending.append({"kind": "to_sleeve", "exclude": id})
+
+
+# Sword damage to the foe. The player's card that dealt it is credited with the damage, and the play pile's damage multipliers
+# count once per player-dealt damage instance (docs/architecture.md section 5.16). A reflected sword the player did not deal
+# is not multiplied by the game, so it is not credited. After the round the multipliers are the round's event.
+func _credit_sword_damage(source: Dictionary, side: Node, player: Node, amount: int) -> void:
+	if amount <= 0 or _is_player(side):
+		return
+	var card: Variant = source["card"]
+	if is_instance_valid(card) and bool(source["is_player"]):
+		_card_stats.append(_benefit_of(card, "damage"))
+	if not _after_round and bool(source["is_player"]):
+		_credit_multipliers(player, false)
+
+
+# The damage multipliers in the play pile: Moon, The Moon and Expulsion always, and XV The Devil on a blackjack round.
+func _credit_multipliers(player: Node, round_damage: bool) -> void:
+	if not is_instance_valid(player):
+		return
+	for card in _play_pile(player):
+		if not is_instance_valid(card):
+			continue
+		var effect_id := _effect_card_id(card)
+		if DAMAGE_MULTIPLIER_IDS.has(effect_id) or (round_damage and effect_id == ROUND_DAMAGE_MULTIPLIER_ID):
+			_card_stats.append(_benefit_of(card, "damage_multiplier"))
+
+
+# The round's card events, for a round the player won with damage: its damage multipliers, and on a blackjack the play pile's
+# cards for the Treasure Vault's trigger. The winner is the player's own node.
+func _card_round_events(round_result: Dictionary) -> void:
+	var winner: Variant = round_result.get("winner", null)
+	if not is_instance_valid(winner) or not _is_player(winner):
+		return
+	if int(round_result.get("damage", 0)) <= 0:
+		return
+	var player: Node = winner as Node
+	var blackjack := bool(round_result.get("winner_blackjacked", false))
+	_credit_multipliers(player, blackjack)
+	if blackjack:
+		_card_stats.append({"type": "blackjack", "cards": _blackjack_cards(player)})
+
+
+# The play pile's cards for a blackjack: instance, card id, suit and value. A Treasure Vault that had its tokens is flagged
+# with vaultTriggered, which is read from the count the card had before the after-round phase.
+func _blackjack_cards(player: Node) -> Array:
+	var cards: Array = []
+	for card in _play_pile(player):
+		if not is_instance_valid(card):
+			continue
+		var instance := int(card.get_instance_id())
+		var entry := {
+			"instance": instance,
+			"cardId": str(card.get("card_id")),
+			"suit": str(card.get("card_suit")),
+			"value": int(card.get("card_value")),
+		}
+		if int(_vault_tokens.get(instance, 0)) >= CardParameters.VAULT_TOKEN_NUMBER:
+			entry["vaultTriggered"] = true
+		cards.append(entry)
+	return cards
+
+
 # The sword of a side's ID card is shown once per damage instance, at the instance's origin, and sweeps to the card. A
 # new instance is a sword that becomes visible after being hidden (a re-show right after a hide counts too), or one whose
 # label text changes while it stays visible. A sweep that moves the sword far in one frame is not a new instance: a
@@ -774,7 +987,9 @@ func _damage_entry(sword: Node2D, side: Node, player: Node, opponent: Node, text
 	var verb := "reflected" if _sword_reflects(sword) else "dealt"
 	var target := "you" if _is_player(side) else "the foe"
 	var source := _damage_source(sword.global_position, player, opponent)
-	return _entry("damage", "%s %s %d damage to %s" % [source, verb, text.to_int(), target])
+	var amount := text.to_int()
+	_credit_sword_damage(source, side, player, amount)
+	return _entry("damage", "%s %s %d damage to %s" % [str(source["text"]), verb, amount, target])
 
 
 func _sword_reflects(sword: Node2D) -> bool:
@@ -784,7 +999,7 @@ func _sword_reflects(sword: Node2D) -> bool:
 
 # What dealt damage from an origin: a play-pile card or a lucky charm on either side, with whose it is in brackets; the
 # stake cost; or nothing the bridge can name.
-func _damage_source(origin: Vector2, player: Node, opponent: Node) -> String:
+func _damage_source(origin: Vector2, player: Node, opponent: Node) -> Dictionary:
 	for side in [player, opponent]:
 		if side == null:
 			continue
@@ -794,13 +1009,13 @@ func _damage_source(origin: Vector2, player: Node, opponent: Node) -> String:
 		if card != null:
 			var moon: bool = side.get("moon_shroud_effect_active") == true
 			var shown := _shown_card_name(card, mine, PILE_PLAY, moon)
-			return "%s (%s)" % [shown if shown != "" else HIDDEN_CARD, belongs]
+			return {"text": "%s (%s)" % [shown if shown != "" else HIDDEN_CARD, belongs], "card": card, "is_player": mine}
 		var charm := _charm_at(origin, side)
 		if charm != null:
-			return "%s (%s)" % [_views.charm_view(charm, side)["name"], belongs]
+			return {"text": "%s (%s)" % [_views.charm_view(charm, side)["name"], belongs], "card": null, "is_player": mine}
 	if _near(HighStakesUtils.get_modifier_chip_center(), origin):
-		return "The stake cost"
-	return "A card or charm"
+		return {"text": "The stake cost", "card": null, "is_player": false}
+	return {"text": "A card or charm", "card": null, "is_player": false}
 
 
 # The play-pile card whose centre is at the origin, if any.
@@ -1204,6 +1419,7 @@ func _compare_cards(previous: Dictionary, current: Dictionary, entries: Array[Di
 		var now: Dictionary = current[id]
 		if not previous.has(id):
 			entries.append(_entry("card", "%s: %s appears in %s" % [now["who"], _visible_name(now["name"]), now["pile"]]))
+			_note_card_entry(int(id), now, "created", true)
 		elif previous[id]["pile"] != now["pile"]:
 			# Named once the card has settled, so a card turned up on arrival reads by the face it shows then.
 			var entry := _entry("card", "")
@@ -1213,6 +1429,7 @@ func _compare_cards(previous: Dictionary, current: Dictionary, entries: Array[Di
 				"who": now["who"], "from": previous[id]["pile"], "to": now["pile"],
 				"from_name": previous[id]["name"], "frames": 0, "position": Vector2.ZERO,
 			})
+			_note_card_entry(int(id), now, str(previous[id]["pile"]), false)
 			# A card played into a play pile is the only sound guess at the cause of a burn in the same act. It is
 			# kept per side: a card of one side is burned by a card the other side played. The card's name is not
 			# known yet (a card drawn from the draw pile is still face down), so the instance is kept and the name
@@ -1238,6 +1455,8 @@ func _compare_cards(previous: Dictionary, current: Dictionary, entries: Array[Di
 				var entry := _entry("card", "")
 				entries.append(entry)
 				_pending_burns.append({"entry": entry, "gone": gone, "burn": burn, "frame": _frame, "in_discard": _game_state == DISCARD_STATE})
+				# The game's own burns of a foe's card (on discard, or a self-burn) have no cause, so only the others are credited.
+				_pend_if(not bool(gone["is_player"]) and not _burns_itself(burn["card"]), "burn_foe_card")
 
 
 # Error bubbles are found by polling: a Card's own label, and the labels Utilities.show_custom_error adds to a parent (in
@@ -1422,6 +1641,7 @@ func _on_opponent_busted() -> void:
 
 func _on_damage_determined(round_result: Dictionary) -> void:
 	_signalled.append(_entry("round", _round_text(round_result), _round_data(round_result)))
+	_card_round_events(round_result)
 
 
 func _round_text(round_result: Dictionary) -> String:

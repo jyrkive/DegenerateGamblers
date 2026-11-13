@@ -40,6 +40,7 @@ import {
   toolMemoryReAskMessage,
   toolReAskMessage,
 } from "./prompt.js";
+import { CardStatsTracker } from "./card-stats.js";
 import { pileView, type ModelViewOptions } from "./model-view.js";
 import { chooseDeck, chooseDifficulty, chooseWeightedDeck, type SetupChoice } from "./setup.js";
 import { parseSummaryReply } from "./summary.js";
@@ -272,11 +273,12 @@ const NOT_ATTEMPTED: ActRecord = { result: "not_attempted" };
 const AFTER_SUMMARY_VIEW: ModelViewOptions = { decks: true, piles: true, sleeve: true };
 
 // The direction agent's state for one run (architecture.md section 5.16). The trigger marks the prompt-token thresholds
-// crossed in the current history segment, the tracker builds the round statistics from the observations and acts, and
-// deps is what the director's conversation runs with.
+// crossed in the current history segment, the trackers build the round statistics and the card effect rates from the
+// observations and acts, and deps is what the director's conversation runs with.
 interface DirectionState {
   trigger: DirectionTrigger;
   stats: RoundStatsTracker;
+  cards: CardStatsTracker;
   deps: DirectionDeps;
 }
 
@@ -363,6 +365,7 @@ class AgentRun {
     return {
       trigger: new DirectionTrigger(direction.thresholds, deps.config.summarizeAtTokens),
       stats: new RoundStatsTracker({ persist: (record) => deps.artifacts.appendRecord(record) }),
+      cards: new CardStatsTracker({ persist: (record) => deps.artifacts.appendRecord(record) }),
       deps: {
         config: deps.config,
         systemPrompt: prompts.system,
@@ -565,6 +568,11 @@ class AgentRun {
       await direction.stats.recordAct({ observation, actionId, result });
     } catch (error: unknown) {
       this.notice(`round statistics could not be recorded: ${describe(error)}`, observation.seq);
+    }
+    try {
+      await direction.cards.recordAct({ observation, actionId, result });
+    } catch (error: unknown) {
+      this.notice(`card effect rates could not be recorded: ${describe(error)}`, observation.seq);
     }
   }
 
@@ -999,10 +1007,13 @@ class AgentRun {
         seq: observation.seq,
         phase: observation.phase,
         observation,
-        report: direction.stats.report(observation, {
-          since: this.directionSince,
-          digestRounds: this.deps.config.direction.digestRounds,
-        }),
+        report: [
+          direction.stats.report(observation, {
+            since: this.directionSince,
+            digestRounds: this.deps.config.direction.digestRounds,
+          }),
+          direction.cards.report(observation),
+        ].join("\n\n"),
         summary: this.latestSummary,
         earlier: [...this.directions],
       },

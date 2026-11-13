@@ -411,10 +411,12 @@ func _settle_after_action(id: int, start_seq: int, timeout_ms: int, odds: Varian
 	while Time.get_ticks_msec() < deadline:
 		var current := _compute_frame()
 		if _seq > start_seq and _is_settled(current):
-			var result: Dictionary = {
-				"observation": _observation(current),
-				"log": _take_log(),
-			}
+			var result: Dictionary = {"observation": _observation(current)}
+			var taken: Dictionary = _take_log()
+			result["log"] = taken["log"]
+			var card_stats: Array = taken["card_stats"]
+			if not card_stats.is_empty():
+				result["cardStats"] = card_stats
 			if odds != null:
 				result["odds"] = odds
 			return _ok(id, result)
@@ -1340,10 +1342,10 @@ func _append_log(entry: Dictionary) -> void:
 		_log.pop_front()
 
 
-func _take_log() -> Array[Dictionary]:
-	var entries: Array[Dictionary] = _game_log.finish_act(_log)
+func _take_log() -> Dictionary:
+	var taken: Dictionary = _game_log.finish_act(_log)
 	_log.clear()
-	return entries
+	return taken
 
 
 func _timeout_error(id: int, timeout_ms: int) -> Dictionary:

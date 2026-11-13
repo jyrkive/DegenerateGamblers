@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   actResultSchema,
   cardOptionViewSchema,
+  cardStatEventSchema,
   decisionSchema,
   devAddCharmParamsSchema,
   devAddCharmResultSchema,
@@ -394,6 +395,38 @@ describe("protocol schemas", () => {
     expect(actResultSchema.safeParse({ observation, log: [], odds: { ...odds, bustCount: undefined } }).success).toBe(false);
     expect(actResultSchema.safeParse({ observation, log: [], odds: { ...odds, shrouded: "no" } }).success).toBe(false);
     expect(actResultSchema.safeParse({ observation, log: [], odds: { ...odds, next: { ...odds.next, busts: 1 } } }).success).toBe(false);
+  });
+
+  it("accepts the card events of an act, with the Treasure Vault flag, and rejects an unknown kind or source", () => {
+    const observation = {
+      seq: 3,
+      settled: true,
+      phase: "encounter",
+      decision: null,
+      run: null,
+      encounter: null,
+      dialogue: null,
+      realtime: null,
+      eventState: null,
+    };
+    const play = { type: "play", instance: 11, cardId: "222", from: "hand", handy: true };
+    const benefit = { type: "benefit", instance: 12, cardId: "074", kind: "chips" };
+    const blackjack = {
+      type: "blackjack",
+      cards: [
+        { instance: 13, cardId: "323", suit: "diamonds", value: 5, vaultTriggered: true },
+        { instance: 14, cardId: "310", suit: "special", value: 0 },
+      ],
+    };
+    const cardStats = [play, benefit, blackjack];
+    expect(actResultSchema.safeParse({ observation, log: [] }).success).toBe(true);
+    expect(actResultSchema.safeParse({ observation, log: [], cardStats }).success).toBe(true);
+    const parsed = actResultSchema.safeParse({ observation, log: [], cardStats });
+    expect(parsed.success && parsed.data.cardStats).toEqual(cardStats);
+    expect(cardStatEventSchema.safeParse({ ...benefit, kind: "lucky" }).success).toBe(false);
+    expect(cardStatEventSchema.safeParse({ ...play, from: "sleeve" }).success).toBe(false);
+    expect(cardStatEventSchema.safeParse({ ...play, handy: undefined }).success).toBe(false);
+    expect(cardStatEventSchema.safeParse({ type: "blackjack", cards: [{ ...blackjack.cards[1], vaultTriggered: "yes" }] }).success).toBe(false);
   });
 
   it("accepts a whole charm id for dev_add_charm and rejects a non-integral one", () => {

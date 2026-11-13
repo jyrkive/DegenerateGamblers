@@ -668,6 +668,7 @@ describe("runAgentRun: direction", () => {
     expect(out.summary.outcome).toBe("won");
     expect(out.recorder.turns.map((turn) => turn.kind)).toEqual(["move", "direction", "move"]);
     expect(requestAt(out.model, 1).tools.map((tool) => tool.name)).toEqual([GIVE_DIRECTION]);
+    expect(String(messagesAt(out.model, 1).at(-1)?.content)).toContain("### Card effect rates (whole run)");
     expect(String(messagesAt(out.model, 2).at(-1)?.content)).toContain("## Direction\nPlay safer.");
     expect(directionEvents(out)).toEqual([{ type: "direction", seq: 1, text: "Play safer." }]);
   });

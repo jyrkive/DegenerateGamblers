@@ -79,10 +79,66 @@ export const hitOddsSchema = z.object({
 });
 export type HitOdds = z.infer<typeof hitOddsSchema>;
 
+// The card events of an act (docs/architecture.md section 3.1). A play is a card of the player's entering a play pile. A
+// benefit is an effect of the player's card (or a foe card it burned) that paid out; a blackjack is the play pile of a round
+// the player won by blackjack, with the Treasure Vault flagged when its trigger ran.
+export const cardBenefitKinds = [
+  "damage",
+  "heal",
+  "shield",
+  "chips",
+  "advantage",
+  "max_score",
+  "sleeve_add",
+  "draw_add",
+  "to_sleeve",
+  "unbust",
+  "burn_foe_card",
+  "foe_max_score",
+  "damage_multiplier",
+] as const;
+export type CardBenefitKind = (typeof cardBenefitKinds)[number];
+
+export const cardPlayEventSchema = z.object({
+  type: z.literal("play"),
+  instance: z.number().int(),
+  cardId: z.string(),
+  from: z.enum(["draw pile", "hand", "discard pile", "play pile", "created"]),
+  handy: z.boolean(),
+});
+
+export const cardBenefitEventSchema = z.object({
+  type: z.literal("benefit"),
+  instance: z.number().int(),
+  cardId: z.string(),
+  kind: z.enum(cardBenefitKinds),
+});
+
+export const blackjackCardSchema = z.object({
+  instance: z.number().int(),
+  cardId: z.string(),
+  suit: z.string(),
+  value: z.number(),
+  vaultTriggered: z.boolean().optional(),
+});
+
+export const cardBlackjackEventSchema = z.object({
+  type: z.literal("blackjack"),
+  cards: z.array(blackjackCardSchema),
+});
+
+export const cardStatEventSchema = z.discriminatedUnion("type", [
+  cardPlayEventSchema,
+  cardBenefitEventSchema,
+  cardBlackjackEventSchema,
+]);
+export type CardStatEvent = z.infer<typeof cardStatEventSchema>;
+
 export const actResultSchema = z.object({
   observation: observationSchema,
   log: z.array(logEntrySchema),
   odds: hitOddsSchema.optional(),
+  cardStats: z.array(cardStatEventSchema).optional(),
 });
 export type ActResult = z.infer<typeof actResultSchema>;
 
