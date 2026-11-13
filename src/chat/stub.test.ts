@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DIRECTOR_MARKER, MEMORY_SEARCH_MARKER, STUB_DIRECTION, StubModel } from "./stub.js";
+import { DIRECTOR_MARKER, MEMORY_SEARCH_MARKER, REVIEW_MARKER, STUB_DIRECTION, StubModel } from "./stub.js";
 import type { ChatDelta, ChatMessage, ChatRequest, ChatResult } from "./types.js";
 
 // A move request: the observation in the messages, and the choose_action tool offered.
@@ -206,6 +206,21 @@ describe("StubModel direction and memory search requests", () => {
     const first = await new StubModel("first", 1).complete(directorRequest());
     const random = await new StubModel("random", 77).complete(directorRequest());
     expect(random.toolCalls).toEqual(first.toolCalls);
+  });
+
+  it("answers a memory reviewer request with a give_direction call carrying the fixed direction", async () => {
+    const request = {
+      ...directorRequest(),
+      messages: [
+        { role: "system" as const, content: `${REVIEW_MARKER}\n\nAn agent is playing the game.` },
+        { role: "user" as const, content: "## Direction review request\n\nCheck the draft." },
+      ],
+    };
+    const result = await new StubModel("first", 1).complete(request);
+    expect(result.finishReason).toBe("tool_calls");
+    expect(result.toolCalls).toEqual([
+      { id: "stub-call-1", name: "give_direction", arguments: JSON.stringify({ direction: STUB_DIRECTION }) },
+    ]);
   });
 
   it("streams the reasoning of a director request as deltas, like a move", async () => {

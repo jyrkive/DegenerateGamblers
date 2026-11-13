@@ -184,8 +184,8 @@ export interface AgentLoopDeps {
   deckCounts?: () => ReadonlyMap<string, number>;
   // A random number in [0, 1), for startingDeck mode weighted. Defaults to Math.random.
   random?: () => number;
-  // The texts of the direction agent's prompt files (architecture.md section 5.16): the director's system prompt and the
-  // memory search's. Required when config.direction.enabled is set; null otherwise.
+  // The texts of the direction agent's prompt files (architecture.md section 5.16): the director's system prompt, the memory
+  // reviewer's and the memory search's. Required when config.direction.enabled is set; null otherwise.
   directionPrompts: DirectionPrompts | null;
 }
 
@@ -368,8 +368,7 @@ class AgentRun {
       cards: new CardStatsTracker({ persist: (record) => deps.artifacts.appendRecord(record) }),
       deps: {
         config: deps.config,
-        systemPrompt: prompts.system,
-        searchPrompt: prompts.search,
+        prompts,
         store: deps.memory?.store ?? null,
         complete: (request, meta) => this.completeDirector(request, meta),
         record: (turn) => deps.artifacts.appendTurn(turn),
@@ -991,8 +990,9 @@ class AgentRun {
   }
 
   // The direction due before this move, asked of the director: its section for the move's message, or null when none is
-  // due, the budget is spent, or the director gives none (the reason is noted). A direction given is recorded and shown
-  // to the viewer, and the statistics count from the rounds it has seen.
+  // due, the budget is spent, or the director gives none (the reason is noted). A review that fails keeps the draft, and the
+  // failure is noted. A direction given is recorded and shown to the viewer, and the statistics count from the rounds it
+  // has seen.
   private async directionFor(observation: Observation): Promise<string | null> {
     const direction = this.direction;
     if (direction === null || !this.directionDue) {
@@ -1022,6 +1022,9 @@ class AgentRun {
     if (outcome.kind === "none") {
       this.notice(`no direction for decision #${String(observation.seq)}: ${outcome.reason}`, observation.seq);
       return null;
+    }
+    if (outcome.note !== null) {
+      this.notice(`the draft direction for decision #${String(observation.seq)} stands: ${outcome.note}`, observation.seq);
     }
     this.directions.push(outcome.text);
     this.directionSince = direction.stats.rounds.at(-1)?.seq ?? 0;

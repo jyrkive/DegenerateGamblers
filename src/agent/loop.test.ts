@@ -43,7 +43,7 @@ import {
 const SYSTEM = "SYSTEM PROMPT";
 const SUMMARY_PROMPT = "SUMMARIZE NOW";
 const SUMMARY_MEMORY_PROMPT = "WRITE MEMORY FIRST";
-const DIRECTION_PROMPTS = { system: "DIRECTOR SYSTEM", search: "SEARCH SYSTEM" };
+const DIRECTION_PROMPTS = { system: "DIRECTOR SYSTEM", review: "REVIEW SYSTEM", search: "SEARCH SYSTEM" };
 
 interface Script {
   waits: (Observation | Error)[];
@@ -816,6 +816,55 @@ describe("runAgentRun: direction", () => {
     expect(rounds).toHaveLength(1);
     expect(rounds[0]?.hits[0]?.bustChance).toBeCloseTo(13 / 37, 10);
     expect(JSON.stringify([out.model.requests, out.recorder.turns, out.viewer.events])).not.toContain("bustCount");
+  });
+
+  it("with memory on, the memory reviewer's direction is the one the next move shows", async () => {
+    const out = await run({
+      config: enabled,
+      memory: { store: MemoryStore.open(":memory:", { maxTextChars: 2000 }), runId: "run-test" },
+      waits: [makeObservation(1, ["a", "b"])],
+      replies: [
+        toolReply("a", { promptTokens: 320 }),
+        callReply(GIVE_DIRECTION, { direction: "Draft." }),
+        callReply(GIVE_DIRECTION, { direction: "Final." }),
+        toolReply("a"),
+      ],
+      acts: [actOk(makeObservation(2, ["a", "b"])), actOk(terminal(3, "run_won"))],
+    });
+    expect(out.summary.outcome).toBe("won");
+    expect(out.recorder.turns.map((turn) => turn.kind)).toEqual(["move", "direction", "direction_review", "move"]);
+    expect(requestAt(out.model, 2).messages[0]?.content).toBe("REVIEW SYSTEM");
+    expect(String(messagesAt(out.model, 3).at(-1)?.content)).toContain("## Direction\nFinal.");
+    expect(String(messagesAt(out.model, 3).at(-1)?.content)).not.toContain("Draft.");
+    expect(directionEvents(out)).toEqual([{ type: "direction", seq: 1, text: "Final." }]);
+    expect(out.viewer.events.some((event) => event.type === "notice")).toBe(false);
+  });
+
+  it("with memory on, a failed memory review keeps the draft and says so in a notice", async () => {
+    const out = await run({
+      config: enabled,
+      memory: { store: MemoryStore.open(":memory:", { maxTextChars: 2000 }), runId: "run-test" },
+      waits: [makeObservation(1, ["a", "b"])],
+      replies: [
+        toolReply("a", { promptTokens: 320 }),
+        callReply(GIVE_DIRECTION, { direction: "Draft." }),
+        new Error("connection reset"),
+        toolReply("a"),
+      ],
+      acts: [actOk(makeObservation(2, ["a", "b"])), actOk(terminal(3, "run_won"))],
+    });
+    expect(out.summary.outcome).toBe("won");
+    expect(out.recorder.turns.map((turn) => turn.kind)).toEqual(["move", "direction", "direction_review", "move"]);
+    expect(out.recorder.turns[2]?.modelError).toBe("connection reset");
+    expect(String(messagesAt(out.model, 3).at(-1)?.content)).toContain("## Direction\nDraft.");
+    expect(directionEvents(out)).toEqual([{ type: "direction", seq: 1, text: "Draft." }]);
+    expect(out.viewer.events).toContainEqual(
+      expect.objectContaining({
+        type: "notice",
+        seq: 2,
+        text: "the draft direction for decision #2 stands: the memory reviewer failed: connection reset",
+      }),
+    );
   });
 
   it("asks no director and writes no round records when direction is off", async () => {

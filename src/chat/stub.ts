@@ -11,9 +11,10 @@ const NEVER_RANDOM = new Set(["main_menu", "try_again"]);
 
 const STUB_TOOL_CALL_ID = "stub-call-1";
 
-// The first line of prompts/direction.md and of prompts/memory-search.md: the system message of a director request or a
-// memory search request starts with it.
+// The first line of prompts/direction.md, of prompts/direction-review.md and of prompts/memory-search.md: the system message
+// of a director request, a memory reviewer request or a memory search request starts with it.
 export const DIRECTOR_MARKER = "# You are the direction reviewer";
+export const REVIEW_MARKER = "# You are the memory reviewer";
 export const MEMORY_SEARCH_MARKER = "You filter notes";
 // The director's final tool (architecture.md section 5.16) and the fixed direction the stub gives.
 const GIVE_DIRECTION = "give_direction";
@@ -70,7 +71,7 @@ export class StubModel implements ChatModel {
 
   private answer(req: ChatRequest): StubAnswer {
     const system = systemText(req);
-    if (system.startsWith(DIRECTOR_MARKER)) {
+    if (system.startsWith(DIRECTOR_MARKER) || system.startsWith(REVIEW_MARKER)) {
       const args = JSON.stringify({ direction: STUB_DIRECTION });
       const call: ToolCall = { id: STUB_TOOL_CALL_ID, name: GIVE_DIRECTION, arguments: args };
       return { content: null, toolCalls: [call], finishReason: "tool_calls", thought: "giving a direction" };

@@ -217,11 +217,12 @@ const REMOVED_CONFIG_KEYS: readonly string[] = ["answerFormat", "structuredOutpu
 // The config record the run wrote: the effective AgentConfig and the prompt file hashes. A run without one cannot be
 // replayed; a record written by another version of the harness is refused with the schema's own message. A run that
 // used the JSON answer format is refused by name, and the obsolete keys of other older runs are dropped first. A
-// config from before the direction agent has no direction block and replays with the agent disabled; one from before
-// stopAfterFloors replays with no floor limit.
+// config from before the direction agent has no direction block and replays with the agent disabled; a direction block from
+// before the memory reviewer has no reviewer settings and gets the disabled block's; one from before stopAfterFloors
+// replays with no floor limit.
 export function parseRunConfigRecord(value: unknown): StoredRunConfig {
   const parsed = runConfigRecordSchema.safeParse(
-    withFloorLimit(withDisabledDirection(withoutRemovedConfigKeys(value))),
+    withFloorLimit(withReviewSettings(withDisabledDirection(withoutRemovedConfigKeys(value)))),
   );
   if (!parsed.success) {
     const issues = parsed.error.issues.map((issue) => `${issue.path.join(".") || "(root)"}: ${issue.message}`).join("; ");
@@ -264,6 +265,27 @@ function withDisabledDirection(value: unknown): unknown {
     return value;
   }
   return { ...value, config: { ...config, direction: DISABLED_DIRECTION_CONFIG } };
+}
+
+// The record with each memory reviewer setting filled in from the disabled block where its direction block lacks it (a block
+// from before the reviewer). A setting the block has is kept as it is.
+function withReviewSettings(value: unknown): unknown {
+  if (typeof value !== "object" || value === null || !("config" in value)) {
+    return value;
+  }
+  const { config } = value;
+  if (typeof config !== "object" || config === null || !("direction" in config)) {
+    return value;
+  }
+  const { direction } = config;
+  if (typeof direction !== "object" || direction === null) {
+    return value;
+  }
+  const settings = {
+    reviewPromptFiles: DISABLED_DIRECTION_CONFIG.reviewPromptFiles,
+    reviewSectionMaxChars: DISABLED_DIRECTION_CONFIG.reviewSectionMaxChars,
+  };
+  return { ...value, config: { ...config, direction: { ...settings, ...direction } } };
 }
 
 // The record with stopAfterFloors set to null when its config has none (a stored config from before the floor count).

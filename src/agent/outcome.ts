@@ -15,7 +15,7 @@ export type RunOutcome =
 export type EndedOutcome = Extract<RunOutcome, "won" | "lost">;
 
 // "final" is the last turn of a won or lost run (the final turn, see the loop). "direction" is the director's
-// conversation (architecture.md section 5.16) and "memory_search" a memory search subagent request; neither is a
-// replay target.
-export const TURN_KINDS = ["move", "summary", "final", "direction", "memory_search"] as const;
+// conversation (architecture.md section 5.16), "direction_review" the memory reviewer's, and "memory_search" a memory search
+// subagent request; none of them is a replay target.
+export const TURN_KINDS = ["move", "summary", "final", "direction", "direction_review", "memory_search"] as const;
 export type TurnKind = (typeof TURN_KINDS)[number];

@@ -1,8 +1,9 @@
-// The Direction agent (docs/architecture.md section 5.16): a separate conversation with the player's model that reviews the
-// run and gives the player one direction. This module builds the conversation, runs its tools and records each request as
-// a turn. It does not send requests itself: the loop passes in `complete`, which counts the usage and cost and emits the
-// viewer events. The loop also passes the memory store (null when memory is off), a record callback and a clock, so the
-// module can be tested with a fake model.
+// The Direction agent (docs/architecture.md section 5.16): two conversations with the player's model that review the run and
+// give the player one direction. The director drafts it from the statistics; with memory on, the memory reviewer checks the
+// draft against the memories and its direction is final. This module builds the conversations, runs their tools and records
+// each request as a turn. It does not send requests itself: the loop passes in `complete`, which counts the usage and cost
+// and emits the viewer events. The loop also passes the memory store (null when memory is off), a record callback and a
+// clock, so the module can be tested with a fake model.
 import type { ChatMessage, ChatRequest, ChatResult, ToolCall, ToolSpec } from "../chat/types.js";
 import { isAlwaysMemory } from "../memory/conditions.js";
 import type { MemoryStore } from "../memory/store.js";
@@ -11,23 +12,27 @@ import type { JsonRecord, JsonValue, Observation, Phase } from "../protocol/inde
 import type { AgentConfig } from "./config.js";
 import type { ActRecord, TurnRecord, TurnUsage } from "./loop.js";
 import { modelObservation } from "./model-view.js";
-import { alwaysMemoriesSection, fullMemoryIndexSection } from "./prompt.js";
+import { alwaysMemoriesSection, fullMemoryIndexSection, memoryIndexSection } from "./prompt.js";
 import { sampleMemories, searchMemories, type SearchModel, type SearchReply } from "./memory-search.js";
 
 export const SEARCH_MEMORIES = "search_memories";
 export const READ_MEMORIES = "read_memories";
 export const GIVE_DIRECTION = "give_direction";
 
-// The first line of every director request. The viewer and the stub model tell a director request by it.
+// The first line of the director's request. The viewer and the stub model tell it by its system prompt, not by this line.
 export const DIRECTION_REQUEST_HEADING = "## Direction request";
+
+// The first line of the memory reviewer's request.
+export const DIRECTION_REVIEW_REQUEST_HEADING = "## Direction review request";
 
 // The most characters of memory text one tool result carries (search_memories and read_memories).
 export const TOOL_RESULT_CHARS = 30000;
 
-// The text of the system prompt files of the director and of the memory search (direction.promptFiles and
-// direction.searchPromptFile, read by the caller).
+// The text of the system prompt files of the director, of the memory reviewer and of the memory search (direction.promptFiles,
+// direction.reviewPromptFiles and direction.searchPromptFile, read by the caller).
 export interface DirectionPrompts {
   system: string;
+  review: string;
   search: string;
 }
 
@@ -46,13 +51,15 @@ export interface DirectionRequest {
   earlier: readonly string[];
 }
 
-export type DirectionOutcome = { kind: "given"; text: string } | { kind: "none"; reason: string };
+// A given direction, with the note the loop shows when the memory review failed and the draft stands (null otherwise), or
+// why there is none.
+export type DirectionOutcome = { kind: "given"; text: string; note: string | null } | { kind: "none"; reason: string };
 
-// Which request a call of deps.complete is: a director request or a memory search request, and its number in the
-// director's run (both kinds share one count, so the viewer keys stay unique within a decision).
+// Which request a call of deps.complete is: a director request, a memory reviewer request or a memory search request, and
+// its number in the direction (all kinds share one count, so the viewer keys stay unique within a decision).
 export interface RequestMeta {
   seq: number;
-  kind: "direction" | "memory_search";
+  kind: "direction" | "direction_review" | "memory_search";
   attempt: number;
 }
 
@@ -60,9 +67,8 @@ export interface DirectionDeps {
   // The run's config: the model, reasoning effort, sampling and routing are the player's; direction holds the rest. The
   // memory search's requests take direction.searchReasoningEffort instead of the player's reasoning effort.
   config: AgentConfig;
-  // The director's system prompt, and the memory search's.
-  systemPrompt: string;
-  searchPrompt: string;
+  // The system prompts of the director, the memory reviewer and the memory search.
+  prompts: DirectionPrompts;
   // The memory store, or null when memory is off. Without it the director has no memory tools and no memory sections.
   store: MemoryStore | null;
   // Sends one request. Resolves with the reply, or rejects when the request fails. The loop counts usage and cost.
@@ -105,36 +111,135 @@ export class DirectionTrigger {
   }
 }
 
-// Runs the director's conversation for one request and returns its direction, or why there is none. A failure (a request
-// that fails, or a conversation that ends without give_direction) is a normal outcome, never a throw.
+// The kinds of conversation of a direction: the director's, and with memory on the memory reviewer's, which checks the
+// director's draft against the memories.
+type SessionKind = "direction" | "direction_review";
+
+// One conversation to run: its kind (the turn kind of its requests), its system prompt and its first user message.
+interface SessionSpec {
+  kind: SessionKind;
+  systemPrompt: string;
+  userMessage: string;
+}
+
+// The attempts counted so far in one direction. Both conversations share it, so the viewer keys stay unique.
+interface AttemptCounter {
+  count: number;
+}
+
+// Runs the direction for one request and returns it, or why there is none. The director drafts the direction. With memory
+// on, the memory reviewer then checks the draft against the memories, and its direction is final; when the review fails
+// the draft stands, with a note. A failure (a request that fails, or a conversation that ends without give_direction) is a
+// normal outcome, never a throw.
 export async function runDirection(request: DirectionRequest, deps: DirectionDeps): Promise<DirectionOutcome> {
+  const counter: AttemptCounter = { count: 0 };
+  const draft = await runSession("direction", request, deps, counter, () => directionMessage(request, deps.store));
+  const store = deps.store;
+  if (draft.kind === "none" || store === null) {
+    return draft;
+  }
+  const draftText = draft.text;
+  const review = await runSession("direction_review", request, deps, counter, () =>
+    reviewMessage(request, draftText, store, deps.config.direction.reviewSectionMaxChars),
+  );
+  if (review.kind === "given") {
+    return review;
+  }
+  return { kind: "given", text: draftText, note: review.reason };
+}
+
+// Runs one conversation. Its user message is built here, so a failure in building it is a failure of that conversation.
+async function runSession(
+  kind: SessionKind,
+  request: DirectionRequest,
+  deps: DirectionDeps,
+  counter: AttemptCounter,
+  userMessage: () => string,
+): Promise<DirectionOutcome> {
   try {
-    return await new Director(request, deps).converse();
+    const systemPrompt = kind === "direction" ? deps.prompts.system : deps.prompts.review;
+    const spec: SessionSpec = { kind, systemPrompt, userMessage: userMessage() };
+    return await new Conversation(spec, request, deps, counter).converse();
   } catch (error: unknown) {
-    return { kind: "none", reason: `the director failed: ${describe(error)}` };
+    return { kind: "none", reason: `${partyOf(kind)} failed: ${describe(error)}` };
   }
 }
 
-// The director's user message: the request marker, the run state, the statistics, the latest summary, the earlier
-// directions, then the memory index and the always memories (when memory is on).
+// The party a conversation speaks for, as its reasons name it.
+function partyOf(kind: SessionKind): string {
+  return kind === "direction" ? "the director" : "the memory reviewer";
+}
+
+// The director's user message: the request marker, the run state, the statistics, the latest summary and the earlier
+// directions (the sections the reviewer sees too), then the top-level memory index when memory is on. The index is the one
+// the player sees; the reviewer gets the full index and the always memories.
 export function directionMessage(request: DirectionRequest, store: MemoryStore | null): string {
   const sections = [
     `${DIRECTION_REQUEST_HEADING}\n\nReview the player's run and answer by calling ${GIVE_DIRECTION}. The statistics are the evidence; the player's reasoning is not shown to you.`,
-    runStateSection(request.observation),
-    request.report,
+    ...directionSections(request).map((section) => section.text),
   ];
-  if (request.summary !== null) {
-    sections.push(["## Latest run summary", request.summary].join("\n\n"));
-  }
-  sections.push(earlierSection(request.earlier));
   if (store !== null) {
-    const memories = store.list();
-    sections.push(
-      fullMemoryIndexSection(memories),
-      alwaysMemoriesSection(memories.filter((memory) => isAlwaysMemory(memory.conditions))),
-    );
+    sections.push(memoryIndexSection(store.list()));
   }
   return sections.join("\n\n");
+}
+
+// The memory reviewer's user message: its request and task, every section of the director's message whose text is at most
+// maxChars long (the longer ones are named, so the reviewer knows it has not seen them), the draft direction, the full
+// memory index and the always memories.
+export function reviewMessage(request: DirectionRequest, draft: string, store: MemoryStore, maxChars: number): string {
+  const sections = directionSections(request);
+  const shown = sections.filter((section) => section.text.length <= maxChars);
+  const left = sections.filter((section) => section.text.length > maxChars);
+  const memories = store.list();
+  const parts = [
+    `${DIRECTION_REVIEW_REQUEST_HEADING}\n\nCheck the draft direction against the memory notes, then answer by calling ${GIVE_DIRECTION} with the final direction for the player.`,
+    ...shown.map((section) => section.text),
+  ];
+  if (left.length > 0) {
+    const names = left.map((section) => section.heading).join("; ");
+    parts.push(`Left out for length (over ${String(maxChars)} characters): ${names}.`);
+  }
+  parts.push(
+    ["## Draft direction", draft].join("\n\n"),
+    fullMemoryIndexSection(memories),
+    alwaysMemoriesSection(memories.filter((memory) => isAlwaysMemory(memory.conditions))),
+  );
+  return parts.join("\n\n");
+}
+
+// One part of the director's message: its text, which starts with its heading line, and that heading line.
+export interface DirectionSection {
+  heading: string;
+  text: string;
+}
+
+// The parts of the director's message that the reviewer sees too: the run state, each part of the statistics report (cut
+// at its heading lines), the latest summary and the earlier directions. The text of each part is the same in both.
+export function directionSections(request: DirectionRequest): DirectionSection[] {
+  const texts = [runStateSection(request.observation), ...splitReport(request.report)];
+  if (request.summary !== null) {
+    texts.push(["## Latest run summary", request.summary].join("\n\n"));
+  }
+  texts.push(earlierSection(request.earlier));
+  return texts.map((text) => ({ heading: text.split("\n", 1)[0] ?? "", text }));
+}
+
+// A line that starts a part of the statistics report: a ## or ### heading.
+const REPORT_HEADING = /^#{2,3} /;
+
+// The statistics report cut before each heading line, every part with trailing blank lines dropped. The parts join back to
+// the report with blank lines between them.
+function splitReport(report: string): string[] {
+  const parts: string[][] = [];
+  for (const line of report.split("\n")) {
+    if (parts.length === 0 || REPORT_HEADING.test(line)) {
+      parts.push([line]);
+    } else {
+      parts[parts.length - 1]?.push(line);
+    }
+  }
+  return parts.map((lines) => lines.join("\n").trimEnd()).filter((text) => text !== "");
 }
 
 // The keys of the run state the director sees. The rest of the run (the seed, the room) is left out.
@@ -220,36 +325,40 @@ const GIVE_TOOL: ToolSpec = {
   },
 };
 
-// One conversation of the director: the messages, the tool rounds, and the requests made so far.
-class Director {
+// One conversation of the direction agent: its messages, the tool rounds, and the requests made so far. It ends with a
+// give_direction call or with a failure.
+class Conversation {
+  private readonly spec: SessionSpec;
   private readonly request: DirectionRequest;
   private readonly deps: DirectionDeps;
+  private readonly counter: AttemptCounter;
   private readonly store: MemoryStore | null;
   private readonly tools: readonly ToolSpec[];
-  // The director's messages, in order: the system prompt, the user message, then the replies and the tool results.
+  // The messages in order: the system prompt, the user message, then the replies and the tool results.
   private readonly messages: ChatMessage[];
   // The messages added since the last request. The next request's turn records them as what it appended.
   private fresh: ChatMessage[];
-  // The requests sent in this conversation, the memory search ones included.
-  private attempts = 0;
 
-  constructor(request: DirectionRequest, deps: DirectionDeps) {
+  constructor(spec: SessionSpec, request: DirectionRequest, deps: DirectionDeps, counter: AttemptCounter) {
+    this.spec = spec;
     this.request = request;
     this.deps = deps;
+    this.counter = counter;
     this.store = deps.store;
     this.tools = deps.store === null ? [GIVE_TOOL] : [SEARCH_TOOL, READ_TOOL, GIVE_TOOL];
     this.messages = [
-      { role: "system", content: deps.systemPrompt },
-      { role: "user", content: directionMessage(request, deps.store) },
+      { role: "system", content: spec.systemPrompt },
+      { role: "user", content: spec.userMessage },
     ];
     this.fresh = [...this.messages];
   }
 
-  // The tool rounds: each reply that does not give the direction is one round. After maxToolRounds rounds the director is
-  // asked once more with give_direction as its only tool. A reply with no tool call is reminded once, which also counts
-  // as a round; a reply with no tool call after that, or after the forced request, gives no direction.
+  // The tool rounds: each reply that does not give the direction is one round. After maxToolRounds rounds the conversation is
+  // asked once more with give_direction as its only tool. A reply with no tool call is reminded once, which also counts as a
+  // round; a reply with no tool call after that, or after the forced request, gives no direction.
   async converse(): Promise<DirectionOutcome> {
     const maxRounds = this.deps.config.direction.maxToolRounds;
+    const party = partyOf(this.spec.kind);
     let rounds = 0;
     let reminded = false;
     let forced = false;
@@ -259,7 +368,7 @@ class Director {
       const calls = reply.toolCalls;
       if (calls.length === 0) {
         if (forced || reminded) {
-          return none(`the director did not call ${GIVE_DIRECTION}`);
+          return none(`${party} did not call ${GIVE_DIRECTION}`);
         }
         reminded = true;
         this.add({ role: "user", content: REMINDER });
@@ -267,14 +376,14 @@ class Director {
         const give = calls.find((call) => call.name === GIVE_DIRECTION);
         const text = give === undefined ? null : directionText(give.arguments);
         if (give !== undefined && text !== null) {
-          return { kind: "given", text };
+          return { kind: "given", text, note: null };
         }
         for (const call of calls) {
           const result = call === give ? GIVE_REFUSED : await this.runTool(call);
           this.add(toolMessage(call, result));
         }
         if (forced) {
-          return none("the director gave no direction after its last tool round");
+          return none(`${party} gave no direction after its last tool round`);
         }
       }
       rounds += 1;
@@ -290,11 +399,11 @@ class Director {
     this.fresh.push(message);
   }
 
-  // One director request over the whole conversation so far.
+  // One request of this conversation over the whole conversation so far.
   private async askDirector(tools: readonly ToolSpec[]): Promise<ChatResult> {
     const appended = this.fresh;
     this.fresh = [];
-    return this.send("direction", [...this.messages], appended, tools);
+    return this.send(this.spec.kind, [...this.messages], appended, tools);
   }
 
   // One request: sent through deps.complete and recorded as a turn, whether it gets a reply or fails. A failure is thrown on.
@@ -305,8 +414,8 @@ class Director {
     tools: readonly ToolSpec[],
   ): Promise<ChatResult> {
     const { config } = this.deps;
-    this.attempts += 1;
-    const meta: RequestMeta = { seq: this.request.seq, kind, attempt: this.attempts };
+    this.counter.count += 1;
+    const meta: RequestMeta = { seq: this.request.seq, kind, attempt: this.counter.count };
     const request: ChatRequest = {
       model: config.model,
       messages,
@@ -378,7 +487,7 @@ class Director {
     try {
       const found = await searchMemories(memories, input.criteria, {
         model: this.searchModel(),
-        systemPrompt: this.deps.searchPrompt,
+        systemPrompt: this.deps.prompts.search,
         chunkChars: this.deps.config.direction.searchChunkChars,
       });
       const matches = found.paths.flatMap((path) => memories.filter((memory) => memory.path === path));

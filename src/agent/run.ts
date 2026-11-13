@@ -161,7 +161,12 @@ async function prepareSetup(options: AgentOptions): Promise<AgentSetup> {
     config.finalTurnPromptFile === null ? null : await readPromptFiles([config.finalTurnPromptFile], REPO_ROOT);
   // The direction agent's prompts are hashed here so the run record shows which texts it used (architecture.md 5.16).
   const directionPrompts = await readPromptFiles(config.direction.promptFiles, REPO_ROOT);
+  const directionReviewPrompts = await readPromptFiles(config.direction.reviewPromptFiles, REPO_ROOT);
   const directionSearchPrompt = await readPromptFiles([config.direction.searchPromptFile], REPO_ROOT);
+  // The memory reviewer runs only with memory on, and then it needs its system prompt.
+  if (config.direction.enabled && config.memory.enabled && directionReviewPrompts.texts.length === 0) {
+    throw new SetupError("direction.reviewPromptFiles is empty, but the memory reviewer of the direction agent needs its prompt");
+  }
 
   let apiKey = "";
   if (options.stubModel === undefined) {
@@ -185,6 +190,7 @@ async function prepareSetup(options: AgentOptions): Promise<AgentSetup> {
     directionPrompts: config.direction.enabled
       ? {
           system: buildSystemPrompt(directionPrompts.texts.map(fillPlaceholders)),
+          review: buildSystemPrompt(directionReviewPrompts.texts.map(fillPlaceholders)),
           search: fillPlaceholders(directionSearchPrompt.texts[0] ?? ""),
         }
       : null,
@@ -194,6 +200,7 @@ async function prepareSetup(options: AgentOptions): Promise<AgentSetup> {
       ...summaryMemoryPrompt.hashes,
       ...(finalTurn?.hashes ?? []),
       ...directionPrompts.hashes,
+      ...directionReviewPrompts.hashes,
       ...directionSearchPrompt.hashes,
     ],
     apiKey,

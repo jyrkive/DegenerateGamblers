@@ -548,7 +548,17 @@ describe("direction and memory search", () => {
       reply(1, 1300, { kind: "direction", reasoning: "r", content: null }),
     ]);
     expect(state.cards).toEqual([
-      { kind: "provisional", key: "ps", t: 1300, source: "direction", reasoning: "r", text: "", streamKey: null, searches: 0 },
+      {
+        kind: "provisional",
+        key: "ps",
+        t: 1300,
+        source: "direction",
+        reviewing: false,
+        reasoning: "r",
+        text: "",
+        streamKey: null,
+        searches: 0,
+      },
     ]);
   });
 });
@@ -564,6 +574,14 @@ describe("director's text", () => {
 
   function directorDelta(attempt: number, overrides: Partial<Extract<ViewerEvent, { type: "reply_delta" }>> = {}): ViewerEvent {
     return streamDelta({ seq: 1, kind: "direction", attempt, ...overrides });
+  }
+
+  function reviewerStarted(attempt: number, t: number): ViewerEvent {
+    return { type: "request_started", seq: 1, kind: "direction_review", attempt, t };
+  }
+
+  function reviewerDelta(attempt: number, overrides: Partial<Extract<ViewerEvent, { type: "reply_delta" }>> = {}): ViewerEvent {
+    return streamDelta({ seq: 1, kind: "direction_review", attempt, ...overrides });
   }
 
   function directionCard(state: FeedState): FeedState["cards"][number] | undefined {
@@ -740,6 +758,52 @@ describe("director's text", () => {
       reply(1, 1300, { kind: "direction", reasoning: null, content: "" }),
     ]);
     expect(provisionalCard(state)).toMatchObject({ text: "Let me look.", streamKey: null });
+  });
+
+  it("restarts the card as the memory reviewer's when its request starts, and streams its reasoning there", () => {
+    let state = run(emptyFeed(), [
+      started(),
+      observation(1, 1100),
+      directorStarted(1, 1200),
+      reply(1, 1300, { kind: "direction", reasoning: "draft thoughts", content: "Draft." }),
+      reviewerStarted(2, 1400),
+    ]);
+    expect(provisionalCard(state)).toMatchObject({ source: "direction", reviewing: true, text: "", reasoning: "", searches: 0 });
+
+    state = run(state, [reviewerDelta(2, { reasoning: "checking" })]);
+    expect(provisionalCard(state)).toMatchObject({ reviewing: true, reasoning: "checking", streamKey: "1/2/1" });
+    expect(state.touched).toEqual(["ps"]);
+  });
+
+  it("gives the reviewer's reply in place of the director's reasoning, and then the final direction", () => {
+    const state = run(emptyFeed(), [
+      started(),
+      observation(1, 1100),
+      directorStarted(1, 1200),
+      reply(1, 1300, { kind: "direction", reasoning: "draft thoughts", content: "Draft." }),
+      reviewerStarted(2, 1400),
+      reply(1, 1600, { attempt: 2, kind: "direction_review", reasoning: "final check", content: null }),
+      { type: "direction", seq: 1, text: "Final.", t: 1700 },
+    ]);
+    expect(provisionalCard(state)).toBeUndefined();
+    expect(directionCard(state)).toMatchObject({ kind: "direction", reasoning: "final check", text: "Final." });
+  });
+
+  it("makes the reviewing card from a reviewer's reply when nothing streamed, as a replay has it", () => {
+    const state = run(emptyFeed(), [
+      started(),
+      observation(1, 1100),
+      reply(1, 1300, { attempt: 2, kind: "direction_review", reasoning: "checked", content: "Final." }),
+    ]);
+    expect(provisionalCard(state)).toMatchObject({ source: "direction", reviewing: true, reasoning: "checked", text: "Final." });
+  });
+
+  it("makes a card for a reviewer's request that starts with none, and counts the memory searches on it", () => {
+    let state = run(emptyFeed(), [started(), observation(1, 1100), reviewerStarted(2, 1200)]);
+    expect(provisionalCard(state)).toMatchObject({ source: "direction", reviewing: true, searches: 0, streamKey: null });
+
+    state = run(state, [searchStarted(3, 1300)]);
+    expect(provisionalCard(state)).toMatchObject({ reviewing: true, searches: 1 });
   });
 
   it("counts a director's memory searches on its card, and a search with no card yet makes one", () => {

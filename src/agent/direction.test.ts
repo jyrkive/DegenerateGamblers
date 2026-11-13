@@ -4,11 +4,14 @@ import { MemoryStore } from "../memory/store.js";
 import type { TurnRecord } from "./loop.js";
 import {
   DIRECTION_REQUEST_HEADING,
+  DIRECTION_REVIEW_REQUEST_HEADING,
   DirectionTrigger,
   GIVE_DIRECTION,
   READ_MEMORIES,
   SEARCH_MEMORIES,
   directionMessage,
+  directionSections,
+  reviewMessage,
   runDirection,
   type DirectionDeps,
   type DirectionRequest,
@@ -37,8 +40,8 @@ interface Harness {
   turns: TurnRecord[];
 }
 
-// A director with scripted replies. Each request (the director's and the memory search's) takes the next reply in order;
-// an Error reply makes that request fail.
+// A director with scripted replies. Each request (the director's, the memory reviewer's and the memory search's) takes the
+// next reply in order; an Error reply makes that request fail.
 function harness(
   replies: (ChatResult | Error)[],
   options: { store?: MemoryStore | null; direction?: Partial<DirectionConfig>; random?: () => number } = {},
@@ -49,8 +52,7 @@ function harness(
   const turns: TurnRecord[] = [];
   const deps: DirectionDeps = {
     config: testConfig({ direction: { ...ENABLED_DIRECTION_CONFIG, ...options.direction } }),
-    systemPrompt: "DIRECTOR SYSTEM",
-    searchPrompt: "SEARCH SYSTEM",
+    prompts: { system: "DIRECTOR SYSTEM", review: "REVIEW SYSTEM", search: "SEARCH SYSTEM" },
     store: options.store ?? null,
     complete: (request, meta) => {
       requests.push({ ...request, messages: request.messages.map((message) => ({ ...message })) });
@@ -140,10 +142,10 @@ describe("DirectionTrigger", () => {
 });
 
 describe("runDirection", () => {
-  it("gives the trimmed direction of a give_direction call, with memory off offering only that tool", async () => {
+  it("gives the trimmed direction of a give_direction call, with memory off offering only that tool and no review", async () => {
     const h = harness([callReply(GIVE_DIRECTION, { direction: "  Play safer.  " })]);
     const outcome = await runDirection(directionRequest(), h.deps);
-    expect(outcome).toEqual({ kind: "given", text: "Play safer." });
+    expect(outcome).toEqual({ kind: "given", text: "Play safer.", note: null });
 
     const [first] = h.requests;
     expect(first?.tools.map((tool) => tool.name)).toEqual([GIVE_DIRECTION]);
@@ -160,7 +162,7 @@ describe("runDirection", () => {
     expect(h.turns[0]?.toolCalls).toEqual([{ name: GIVE_DIRECTION, arguments: '{"direction":"  Play safer.  "}' }]);
   });
 
-  it("searches and reads memories before it gives a direction", async () => {
+  it("searches and reads memories, then the memory reviewer gives the final direction", async () => {
     const store = memoryStore();
     const h = harness(
       [
@@ -168,16 +170,18 @@ describe("runDirection", () => {
         reply('["notes/bluff"]'),
         callReply(READ_MEMORIES, { paths: ["notes/bluff"] }),
         callReply(GIVE_DIRECTION, { direction: "Stop bluffing." }),
+        callReply(GIVE_DIRECTION, { direction: "Stop bluffing at low HP." }),
       ],
       { store },
     );
     const outcome = await runDirection(directionRequest(), h.deps);
     store.close();
-    expect(outcome).toEqual({ kind: "given", text: "Stop bluffing." });
+    expect(outcome).toEqual({ kind: "given", text: "Stop bluffing at low HP.", note: null });
 
-    expect(h.metas.map((meta) => meta.kind)).toEqual(["direction", "memory_search", "direction", "direction"]);
-    expect(h.turns.map((turn) => turn.kind)).toEqual(["direction", "memory_search", "direction", "direction"]);
+    expect(h.metas.map((meta) => meta.kind)).toEqual(["direction", "memory_search", "direction", "direction", "direction_review"]);
+    expect(h.turns.map((turn) => turn.kind)).toEqual(["direction", "memory_search", "direction", "direction", "direction_review"]);
     expect(h.requests[0]?.tools.map((tool) => tool.name)).toEqual([SEARCH_MEMORIES, READ_MEMORIES, GIVE_DIRECTION]);
+    expect(h.requests[4]?.tools.map((tool) => tool.name)).toEqual([SEARCH_MEMORIES, READ_MEMORIES, GIVE_DIRECTION]);
 
     const search = h.requests[1];
     expect(search?.tools).toEqual([]);
@@ -198,12 +202,12 @@ describe("runDirection", () => {
 
   it("takes a give that follows a reminder", async () => {
     const h = harness([reply("Thinking."), callReply(GIVE_DIRECTION, { direction: "Go." })]);
-    expect(await runDirection(directionRequest(), h.deps)).toEqual({ kind: "given", text: "Go." });
+    expect(await runDirection(directionRequest(), h.deps)).toEqual({ kind: "given", text: "Go.", note: null });
   });
 
   it("refuses a give with an empty direction and asks again", async () => {
     const h = harness([callReply(GIVE_DIRECTION, { direction: "  " }), callReply(GIVE_DIRECTION, { direction: "Go." })]);
-    expect(await runDirection(directionRequest(), h.deps)).toEqual({ kind: "given", text: "Go." });
+    expect(await runDirection(directionRequest(), h.deps)).toEqual({ kind: "given", text: "Go.", note: null });
     expect(lastMessage(at(h.requests, 1)).content).toContain("needs a direction");
   });
 
@@ -212,7 +216,7 @@ describe("runDirection", () => {
       [callReply("unknown_tool", {}), callReply("unknown_tool", {}), callReply(GIVE_DIRECTION, { direction: "Forced." })],
       { direction: { maxToolRounds: 2 } },
     );
-    expect(await runDirection(directionRequest(), h.deps)).toEqual({ kind: "given", text: "Forced." });
+    expect(await runDirection(directionRequest(), h.deps)).toEqual({ kind: "given", text: "Forced.", note: null });
     const forced = at(h.requests, 2);
     expect(forced.tools.map((tool) => tool.name)).toEqual([GIVE_DIRECTION]);
     expect(lastMessage(forced).content).toContain("tool rounds are used up");
@@ -252,20 +256,30 @@ describe("runDirection", () => {
   it("returns a failed search as a tool result, and the director goes on", async () => {
     const store = memoryStore();
     const h = harness(
-      [callReply(SEARCH_MEMORIES, { path: "", criteria: "x" }), new Error("search down"), callReply(GIVE_DIRECTION, { direction: "Go." })],
+      [
+        callReply(SEARCH_MEMORIES, { path: "", criteria: "x" }),
+        new Error("search down"),
+        callReply(GIVE_DIRECTION, { direction: "Go." }),
+        callReply(GIVE_DIRECTION, { direction: "Go, reviewed." }),
+      ],
       { store },
     );
     const outcome = await runDirection(directionRequest(), h.deps);
     store.close();
-    expect(outcome).toEqual({ kind: "given", text: "Go." });
+    expect(outcome).toEqual({ kind: "given", text: "Go, reviewed.", note: null });
     expect(lastMessage(at(h.requests, 2)).content).toBe(`${sampleLine(1, 1)}\n\nThe search failed: search down`);
-    expect(h.turns.map((turn) => turn.kind)).toEqual(["direction", "memory_search", "direction"]);
+    expect(h.turns.map((turn) => turn.kind)).toEqual(["direction", "memory_search", "direction", "direction_review"]);
   });
 
   it("tells the director when a search matches nothing", async () => {
     const store = memoryStore();
     const h = harness(
-      [callReply(SEARCH_MEMORIES, { path: "", criteria: "x" }), reply("[]"), callReply(GIVE_DIRECTION, { direction: "Go." })],
+      [
+        callReply(SEARCH_MEMORIES, { path: "", criteria: "x" }),
+        reply("[]"),
+        callReply(GIVE_DIRECTION, { direction: "Go." }),
+        callReply(GIVE_DIRECTION, { direction: "Go." }),
+      ],
       { store },
     );
     await runDirection(directionRequest(), h.deps);
@@ -285,6 +299,7 @@ describe("runDirection", () => {
         callReply(SEARCH_MEMORIES, { path: "", criteria: "x" }),
         reply('["notes/m2"]'),
         callReply(GIVE_DIRECTION, { direction: "Go." }),
+        callReply(GIVE_DIRECTION, { direction: "Go." }),
       ],
       { store, direction: { searchSampleChars: pair }, random: () => 0 },
     );
@@ -303,7 +318,12 @@ describe("runDirection", () => {
   it("searches every memory under a path, with no sample line, whatever the sample size", async () => {
     const store = storeOf(5);
     const h = harness(
-      [callReply(SEARCH_MEMORIES, { path: "notes", criteria: "x" }), reply("[]"), callReply(GIVE_DIRECTION, { direction: "Go." })],
+      [
+        callReply(SEARCH_MEMORIES, { path: "notes", criteria: "x" }),
+        reply("[]"),
+        callReply(GIVE_DIRECTION, { direction: "Go." }),
+        callReply(GIVE_DIRECTION, { direction: "Go." }),
+      ],
       { store, direction: { searchSampleChars: 1 } },
     );
     await runDirection(directionRequest(), h.deps);
@@ -319,7 +339,12 @@ describe("runDirection", () => {
   it("says the sample covers every memory when they all fit", async () => {
     const store = storeOf(2);
     const h = harness(
-      [callReply(SEARCH_MEMORIES, { path: "", criteria: "x" }), reply("[]"), callReply(GIVE_DIRECTION, { direction: "Go." })],
+      [
+        callReply(SEARCH_MEMORIES, { path: "", criteria: "x" }),
+        reply("[]"),
+        callReply(GIVE_DIRECTION, { direction: "Go." }),
+        callReply(GIVE_DIRECTION, { direction: "Go." }),
+      ],
       { store },
     );
     await runDirection(directionRequest(), h.deps);
@@ -327,18 +352,99 @@ describe("runDirection", () => {
     expect(lastMessage(at(h.requests, 2)).content).toBe(`${sampleLine(2, 2)}\n\nNo memory under any path matches "x".`);
   });
 
-  it("sends the memory search's requests with the search reasoning effort, and the director's with the player's", async () => {
+  it("sends the memory search's requests with the search reasoning effort, and the conversations' with the player's", async () => {
     const store = memoryStore();
     const h = harness(
-      [callReply(SEARCH_MEMORIES, { path: "", criteria: "x" }), reply("[]"), callReply(GIVE_DIRECTION, { direction: "Go." })],
+      [
+        callReply(SEARCH_MEMORIES, { path: "", criteria: "x" }),
+        reply("[]"),
+        callReply(GIVE_DIRECTION, { direction: "Go." }),
+        callReply(GIVE_DIRECTION, { direction: "Go." }),
+      ],
       { store, direction: { searchReasoningEffort: "minimal" } },
     );
     await runDirection(directionRequest(), h.deps);
     store.close();
 
-    expect(h.metas.map((meta) => meta.kind)).toEqual(["direction", "memory_search", "direction"]);
-    expect(h.requests.map((request) => request.reasoningEffort)).toEqual(["high", "minimal", "high"]);
+    expect(h.metas.map((meta) => meta.kind)).toEqual(["direction", "memory_search", "direction", "direction_review"]);
+    expect(h.requests.map((request) => request.reasoningEffort)).toEqual(["high", "minimal", "high", "high"]);
     expect(h.requests[1]?.maxOutputTokens).toBe(ENABLED_DIRECTION_CONFIG.maxOutputTokens);
+  });
+
+  it("makes the memory reviewer's draft the final direction, with its own system prompt and request", async () => {
+    const store = memoryStore();
+    const h = harness([callReply(GIVE_DIRECTION, { direction: "Draft direction." }), callReply(GIVE_DIRECTION, { direction: "Final." })], {
+      store,
+    });
+    const outcome = await runDirection(directionRequest(), h.deps);
+    store.close();
+    expect(outcome).toEqual({ kind: "given", text: "Final.", note: null });
+
+    expect(h.metas).toEqual([
+      { seq: 7, kind: "direction", attempt: 1 },
+      { seq: 7, kind: "direction_review", attempt: 2 },
+    ]);
+    expect(h.turns.map((turn) => turn.kind)).toEqual(["direction", "direction_review"]);
+    const review = at(h.requests, 1);
+    expect(at(review.messages, 0).content).toBe("REVIEW SYSTEM");
+    const userMessage = at(review.messages, 1).content;
+    expect(userMessage.startsWith(DIRECTION_REVIEW_REQUEST_HEADING)).toBe(true);
+    expect(userMessage).toContain("## Draft direction\n\nDraft direction.");
+    expect(h.turns[1]?.historyLength).toBe(2);
+  });
+
+  it("keeps the draft, with a note, when the memory reviewer's request fails", async () => {
+    const store = memoryStore();
+    const h = harness([callReply(GIVE_DIRECTION, { direction: "Draft." }), new Error("connection reset")], { store });
+    const outcome = await runDirection(directionRequest(), h.deps);
+    store.close();
+    expect(outcome).toEqual({ kind: "given", text: "Draft.", note: "the memory reviewer failed: connection reset" });
+    expect(h.turns[1]?.modelError).toBe("connection reset");
+  });
+
+  it("keeps the draft, with a note, when the memory reviewer gives no direction", async () => {
+    const store = memoryStore();
+    const h = harness([callReply(GIVE_DIRECTION, { direction: "Draft." }), reply("Just text."), reply("More text.")], {
+      store,
+    });
+    const outcome = await runDirection(directionRequest(), h.deps);
+    store.close();
+    expect(outcome).toEqual({
+      kind: "given",
+      text: "Draft.",
+      note: "the memory reviewer did not call give_direction",
+    });
+  });
+
+  it("does not run the memory reviewer when the director gives no draft", async () => {
+    const store = memoryStore();
+    const h = harness([reply("Just text."), reply("More text.")], { store });
+    const outcome = await runDirection(directionRequest(), h.deps);
+    store.close();
+    expect(outcome).toEqual({ kind: "none", reason: `the director did not call ${GIVE_DIRECTION}` });
+    expect(h.metas.map((meta) => meta.kind)).toEqual(["direction", "direction"]);
+  });
+
+  it("numbers the attempts of both conversations in one count", async () => {
+    const store = memoryStore();
+    const h = harness(
+      [
+        callReply(GIVE_DIRECTION, { direction: "Draft." }),
+        callReply(SEARCH_MEMORIES, { path: "", criteria: "x" }),
+        reply("[]"),
+        callReply(GIVE_DIRECTION, { direction: "Final." }),
+      ],
+      { store },
+    );
+    const outcome = await runDirection(directionRequest(), h.deps);
+    store.close();
+    expect(outcome).toEqual({ kind: "given", text: "Final.", note: null });
+    expect(h.metas).toEqual([
+      { seq: 7, kind: "direction", attempt: 1 },
+      { seq: 7, kind: "direction_review", attempt: 2 },
+      { seq: 7, kind: "memory_search", attempt: 3 },
+      { seq: 7, kind: "direction_review", attempt: 4 },
+    ]);
   });
 });
 
@@ -368,10 +474,10 @@ describe("directionMessage", () => {
     expect(text).not.toContain("## Latest run summary");
   });
 
-  it("shows the memory index and the always memories when memory is on", () => {
+  it("shows the top-level memory index, and neither the nested memories nor the always memories, when memory is on", () => {
     const store = MemoryStore.open(":memory:", { maxTextChars: 2000 });
     store.apply(
-      { op: "save", path: "rules/always", title: "Rules", text: "ALWAYS TEXT", conditions: [{ kind: "always", id: null }] },
+      { op: "save", path: "rules", title: "Rules", text: "ALWAYS TEXT", conditions: [{ kind: "always", id: null }] },
       { runId: null, model: null },
     );
     store.apply(
@@ -381,8 +487,83 @@ describe("directionMessage", () => {
     const text = directionMessage(directionRequest(), store);
     store.close();
     expect(text).toContain("## Memory index");
-    expect(text).toContain("notes/other: Other");
-    expect(text).toContain("## Always memories\n\n### rules/always: Rules\n\nALWAYS TEXT");
+    expect(text).toContain("rules: Rules");
+    expect(text).not.toContain("notes/other");
+    expect(text).not.toContain("## Always memories");
+    expect(text).not.toContain("ALWAYS TEXT");
     expect(text).not.toContain("OTHER TEXT");
+  });
+});
+
+describe("reviewMessage", () => {
+  it("shows the request, the director's sections, the draft, the full memory index and the always memories", () => {
+    const store = MemoryStore.open(":memory:", { maxTextChars: 2000 });
+    store.apply(
+      { op: "save", path: "rules", title: "Rules", text: "ALWAYS TEXT", conditions: [{ kind: "always", id: null }] },
+      { runId: null, model: null },
+    );
+    store.apply(
+      { op: "save", path: "notes/bluff/detail", title: "Detail", text: "NESTED TEXT", conditions: [] },
+      { runId: null, model: null },
+    );
+    const text = reviewMessage(
+      directionRequest({ summary: "The run so far.", earlier: ["Stop bluffing."] }),
+      "Draft text.",
+      store,
+      4000,
+    );
+    store.close();
+    expect(text.startsWith(DIRECTION_REVIEW_REQUEST_HEADING)).toBe(true);
+    expect(text).toContain("## Run state");
+    expect(text).toContain("## Round statistics\n(statistics)");
+    expect(text).toContain("## Latest run summary\n\nThe run so far.");
+    expect(text).toContain("## Earlier directions\n\n1. Stop bluffing.");
+    expect(text).toContain("## Draft direction\n\nDraft text.");
+    expect(text).toContain("notes/bluff/detail: Detail");
+    expect(text).toContain("## Always memories\n\n### rules: Rules\n\nALWAYS TEXT");
+    expect(text).not.toContain("NESTED TEXT");
+    expect(text.indexOf("## Draft direction")).toBeLessThan(text.indexOf("## Memory index"));
+    expect(text).not.toContain("Left out for length");
+  });
+
+  it("names the sections it leaves out for length, and leaves their text out", () => {
+    const store = MemoryStore.open(":memory:", { maxTextChars: 2000 });
+    const text = reviewMessage(directionRequest(), "Draft text.", store, 40);
+    store.close();
+    expect(text).toContain("Left out for length (over 40 characters): ## Run state.");
+    expect(text).toContain("## Round statistics\n(statistics)");
+    expect(text).not.toContain("```json");
+  });
+});
+
+describe("directionSections", () => {
+  it("cuts the statistics report before each heading, and adds the run state, the summary and the earlier directions", () => {
+    const sections = directionSections(
+      directionRequest({
+        report: "## Round statistics\n(statistics)\n### Cards\nrow one\n\n",
+        summary: "The run so far.",
+        earlier: ["Stop bluffing."],
+      }),
+    );
+    expect(sections.map((section) => section.heading)).toEqual([
+      "## Run state",
+      "## Round statistics",
+      "### Cards",
+      "## Latest run summary",
+      "## Earlier directions",
+    ]);
+    expect(at(sections, 1).text).toBe("## Round statistics\n(statistics)");
+    expect(at(sections, 2).text).toBe("### Cards\nrow one");
+    expect(at(sections, 3).text).toBe("## Latest run summary\n\nThe run so far.");
+  });
+
+  it("keeps the lines before the first heading as their own part", () => {
+    const sections = directionSections(directionRequest({ report: "Lead line\n## Round statistics\n(statistics)" }));
+    expect(sections.map((section) => section.heading)).toEqual(["## Run state", "Lead line", "## Round statistics", "## Earlier directions"]);
+  });
+
+  it("has no statistics part for an empty report", () => {
+    const sections = directionSections(directionRequest({ report: "" }));
+    expect(sections.map((section) => section.heading)).toEqual(["## Run state", "## Earlier directions"]);
   });
 });

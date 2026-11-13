@@ -155,6 +155,8 @@ describe("loadAgentConfig direction", () => {
     const config = await loadAgentConfig(join(REPO_ROOT, "config", "agent.json"));
     expect(config.direction.enabled).toBe(true);
     expect(config.direction.promptFiles).toEqual(["prompts/direction.md", "prompts/game-primer.md"]);
+    expect(config.direction.reviewPromptFiles).toEqual(["prompts/direction-review.md", "prompts/game-primer.md"]);
+    expect(config.direction.reviewSectionMaxChars).toBe(4000);
     expect(config.direction.searchPromptFile).toBe("prompts/memory-search.md");
     expect(config.direction.thresholds).toEqual([0.375, 0.625, 0.875]);
     expect(config.direction.maxOutputTokens).toBe(16384);
@@ -181,6 +183,9 @@ describe("loadAgentConfig direction", () => {
     const bad: Record<string, unknown>[] = [
       { ...direction, enabled: "yes" },
       { ...direction, promptFiles: [] },
+      { ...direction, reviewPromptFiles: [""] },
+      { ...direction, reviewSectionMaxChars: 0 },
+      { ...direction, reviewSectionMaxChars: 1.5 },
       { ...direction, searchPromptFile: "" },
       { ...direction, thresholds: [0] },
       { ...direction, thresholds: [1.5] },
@@ -200,7 +205,7 @@ describe("loadAgentConfig direction", () => {
       await writeFile(path, JSON.stringify({ ...original, direction: block }));
       await expect(loadAgentConfig(path)).rejects.toThrow(/direction/);
     }
-    for (const key of ["digestRounds", "searchSampleChars", "searchReasoningEffort"]) {
+    for (const key of ["digestRounds", "searchSampleChars", "searchReasoningEffort", "reviewSectionMaxChars"]) {
       const withoutKey: Record<string, unknown> = Object.fromEntries(Object.entries(direction).filter(([name]) => name !== key));
       await writeFile(path, JSON.stringify({ ...original, direction: withoutKey }));
       await expect(loadAgentConfig(path)).rejects.toThrow(new RegExp(key));
@@ -225,6 +230,8 @@ describe("loadAgentConfig direction", () => {
     expect((await loadAgentConfig(path)).direction.thresholds).toEqual([0.5, 1]);
     await writeFile(path, JSON.stringify({ ...original, direction: { ...direction, thresholds: [], enabled: false } }));
     expect((await loadAgentConfig(path)).direction).toMatchObject({ enabled: false, thresholds: [] });
+    await writeFile(path, JSON.stringify({ ...original, direction: { ...direction, reviewPromptFiles: [], enabled: false } }));
+    expect((await loadAgentConfig(path)).direction).toMatchObject({ enabled: false, reviewPromptFiles: [] });
   });
 });
 

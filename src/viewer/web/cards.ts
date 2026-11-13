@@ -155,12 +155,19 @@ function setupElement(card: SetupCard): HTMLElement {
   return node;
 }
 
+function provisionalHeading(card: ProvisionalCard): string {
+  if (card.source === "summary") {
+    return "Summarizing…";
+  }
+  return card.reviewing ? "Reviewing memories…" : "Directing…";
+}
+
 // The summary or direction being written. Its reasoning shows dimmed until its text starts; the caret follows the text
 // that is arriving. A director's memory searches show a progress line under the text.
 function provisionalElement(card: ProvisionalCard): HTMLElement {
   const node = el("div", `card ${card.source} provisional`);
   node.dataset.key = card.key;
-  node.append(el("div", "provisional-heading", card.source === "summary" ? "Summarizing…" : "Directing…"));
+  node.append(el("div", "provisional-heading", provisionalHeading(card)));
   const streaming = card.streamKey !== null;
   if (card.reasoning !== "") {
     const reasoning = markdownElement(card.reasoning, "reasoning dimmed");

@@ -674,6 +674,15 @@ describe("parseRunConfigRecord", () => {
     expect(parsed.config.direction).toEqual(ENABLED_DIRECTION_CONFIG);
   });
 
+  it("fills the memory reviewer's settings into a direction block from before the reviewer", () => {
+    const olderDirection: Record<string, unknown> = { ...ENABLED_DIRECTION_CONFIG };
+    delete olderDirection.reviewPromptFiles;
+    delete olderDirection.reviewSectionMaxChars;
+    const parsed = parseRunConfigRecord({ config: { ...testConfig(), direction: olderDirection }, promptFiles: hashes });
+    expect(parsed.config.direction).toEqual(ENABLED_DIRECTION_CONFIG);
+    expect(parsed.config.direction.reviewSectionMaxChars).toBe(4000);
+  });
+
   it("refuses a direction block that is invalid with the schema's message", () => {
     const broken = { ...testConfig(), direction: { ...DISABLED_DIRECTION_CONFIG, thresholds: [2] } };
     expect(() => parseRunConfigRecord({ config: broken, promptFiles: hashes })).toThrow(/config\.direction\.thresholds/);
