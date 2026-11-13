@@ -221,26 +221,30 @@ describe("CardStatsTracker creators", () => {
 });
 
 describe("cardStatsReport", () => {
-  it("sorts the deck's cards by name, merges the regular cards into a last row, and says when a card was not played", async () => {
+  it("sorts the deck's cards by rate, then the unplayed ones, merges the regular cards into a last row, and says when a card was not played", async () => {
     const tracker = new CardStatsTracker();
     const deck = [
       cardView("002", { name: "Two of spades" }),
       cardView("015", { name: "Two of clubs" }),
       cardView("152", { name: "Bag" }),
       cardView("310", { name: "Pocket" }),
+      cardView("153", { name: "Zap" }),
+      cardView("154", { name: "Axe" }),
       cardView("197", { name: "Two of nothing" }),
       cardView("271", { name: "King of nothing" }),
     ];
     const obs = encounterObs(deck);
     await tracker.recordAct(
-      act(obs, [play(1, "002"), benefit(1, "002"), play(2, "015"), play(3, "152", "hand", true), play(4, "197"), play(5, "271")]),
+      act(obs, [play(1, "002"), benefit(1, "002"), play(2, "015"), play(3, "152", "hand", true), play(6, "153"), benefit(6, "153"), benefit(6, "153"), play(4, "197"), play(5, "271")]),
     );
     const lines = tracker.report(obs).split("\n");
     expect(lines).toEqual([
       "### Card effect rates (whole run, includes blackjack effects)",
       "| card | plays | beneficial effects | rate |",
       "| --- | ---: | ---: | ---: |",
+      "| Zap | 1 | 2 | 200.0% |",
       "| Bag | 1 | 0 | 0.0% |",
+      "| Axe | 0 | 0 | not played |",
       "| Pocket | 0 | 0 | not played |",
       "| Regular cards | 4 | 1 | 25.0% |",
     ]);

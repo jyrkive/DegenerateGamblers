@@ -280,8 +280,9 @@ function jsonOrNull(text: string): unknown {
   }
 }
 
-// The table for the director: one row per distinct card of the deck, sorted by name, and the regular cards merged into one
-// row last. The rate is beneficial effects per play, so it can exceed 100%; a card that was never played has no rate.
+// The table for the director: one row per distinct card of the deck, sorted by rate from high to low (equal rates by name), then the
+// cards that were never played (by name), and the regular cards merged into one row last. The rate is beneficial effects
+// per play, so it can exceed 100%; a card that was never played has no rate.
 export function cardStatsReport(
   totals: ReadonlyMap<string, CardTotals>,
   deck: readonly Pick<CardView, "id" | "name">[],
@@ -304,7 +305,7 @@ export function cardStatsReport(
       rows.push({ name, total });
     }
   }
-  rows.sort((a, b) => a.name.localeCompare(b.name));
+  rows.sort((a, b) => playedRank(a.total, b.total) || a.name.localeCompare(b.name));
   if (hasRegular) {
     rows.push({ name: REGULAR_ROW, total: regular });
   }
@@ -317,6 +318,14 @@ export function cardStatsReport(
     "| --- | ---: | ---: | ---: |",
     ...rows.map(({ name, total }) => `| ${name} | ${String(total.plays)} | ${String(total.benefits)} | ${rateText(total)} |`),
   ].join("\n");
+}
+
+// Negative when a sorts first: played cards by falling rate, then the cards that were never played.
+function playedRank(a: CardTotals, b: CardTotals): number {
+  if (a.plays === 0 || b.plays === 0) {
+    return Number(a.plays === 0) - Number(b.plays === 0);
+  }
+  return b.benefits / b.plays - a.benefits / a.plays;
 }
 
 function rateText(total: CardTotals): string {
