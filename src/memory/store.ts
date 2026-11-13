@@ -2,7 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { openDatabase, withTransaction } from "../db/database.js";
 import { checkCondition, describeCondition } from "./conditions.js";
 import { MEMORY_MIGRATIONS } from "./schema.js";
-import type { Memory, MemoryCondition, MemoryOp, MemoryOpOutcome, RawCondition } from "./types.js";
+import type { Memory, MemoryCondition, MemoryEntry, MemoryOp, MemoryOpOutcome, RawCondition } from "./types.js";
 
 // Limits from architecture.md section 5.7. The text limit comes from config (memory.maxTextChars) and is passed to open.
 const MAX_PATH_LENGTH = 120;
@@ -107,6 +107,8 @@ export class MemoryStore {
         return this.delete(op.path);
       case "load":
         return this.load(op.path);
+      case "list":
+        return this.listChildren(op);
     }
   }
 
@@ -268,6 +270,40 @@ export class MemoryStore {
     return { ok: true, op: "load", path, title: memory.title, text: memory.text };
   }
 
+  // The direct children of a path, or the top level for "", sorted by path. Deeper memories are left out.
+  private listChildren(op: Extract<MemoryOp, { op: "list" }>): MemoryOpOutcome {
+    const fail = (error: string): MemoryOpOutcome => ({ ok: false, op: "list", path: op.path, error });
+    if (op.path !== "") {
+      const pathError = checkPath(op.path);
+      if (pathError !== null) {
+        return fail(pathError);
+      }
+      if (this.get(op.path) === null) {
+        return fail(`no memory at "${op.path}"`);
+      }
+    }
+    const matches = (memory: Memory): boolean =>
+      op.pattern === null || globMatch(op.pattern, lastSegment(memory.path));
+    const entries: MemoryEntry[] = this.directChildren(op.path)
+      .filter(matches)
+      .map((memory) => ({ path: memory.path, title: memory.title, conditions: memory.conditions }));
+    return op.pattern === null
+      ? { ok: true, op: "list", path: op.path, entries }
+      : { ok: true, op: "list", path: op.path, entries, pattern: op.pattern };
+  }
+
+  // The memories one level under a path, or at the top level for "", sorted by path.
+  private directChildren(path: string): Memory[] {
+    const prefix = path === "" ? "" : `${path}/`;
+    const rows = this.db
+      .prepare(
+        `SELECT ${MEMORY_COLUMNS} FROM memories
+         WHERE substr(path, 1, ?) = ? AND instr(substr(path, ?), '/') = 0 ORDER BY path`,
+      )
+      .all(prefix.length, prefix, prefix.length + 1) as unknown as MemoryRow[];
+    return rows.map(toMemory);
+  }
+
   private childrenOf(path: string): string[] {
     const prefix = `${path}/`;
     const rows = this.db
@@ -307,6 +343,41 @@ export function checkPath(path: string): string | null {
 export function parentPath(path: string): string | null {
   const index = path.lastIndexOf("/");
   return index === -1 ? null : path.slice(0, index);
+}
+
+// The last segment of a path: "a/b/c" gives "c".
+function lastSegment(path: string): string {
+  return path.slice(path.lastIndexOf("/") + 1);
+}
+
+// Whether text matches a shell-style pattern: "*" is any run of characters (none too), "?" exactly one character, and
+// everything else is literal and case-sensitive. Two cursors and a backtrack to the last "*" do the work, with no
+// regular expression built from the pattern.
+function globMatch(pattern: string, text: string): boolean {
+  let p = 0;
+  let t = 0;
+  let starP = -1;
+  let starT = 0;
+  while (t < text.length) {
+    if (p < pattern.length && (pattern[p] === "?" || pattern[p] === text[t])) {
+      p += 1;
+      t += 1;
+    } else if (p < pattern.length && pattern[p] === "*") {
+      starP = p;
+      starT = t;
+      p += 1;
+    } else if (starP !== -1) {
+      p = starP + 1;
+      starT += 1;
+      t = starT;
+    } else {
+      return false;
+    }
+  }
+  while (p < pattern.length && pattern[p] === "*") {
+    p += 1;
+  }
+  return p === pattern.length;
 }
 
 // The ancestors of a path, top-down: "a/b/c" gives "a" and "a/b".

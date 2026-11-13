@@ -15,6 +15,7 @@ function memoryOpShape(op: string, used: Record<string, object>): object {
     remove: { type: "null" },
     old: { type: "null" },
     new: { type: "null" },
+    pattern: { type: "null" },
     ...used,
   };
   return { type: "object", properties, required: Object.keys(properties), additionalProperties: false };
@@ -43,6 +44,7 @@ const MEMORY_OP_SHAPES: readonly object[] = [
   memoryOpShape("conditions", { add: NULLABLE_CONDITIONS, remove: NULLABLE_CONDITIONS }),
   memoryOpShape("delete", {}),
   memoryOpShape("load", {}),
+  memoryOpShape("list", { pattern: { type: ["string", "null"] } }),
 ];
 
 // The value of an answer's memory field: null for none, or a list of the op shapes.

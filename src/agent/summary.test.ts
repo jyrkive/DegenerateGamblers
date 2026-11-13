@@ -20,7 +20,7 @@ describe("parseSummaryReply", () => {
     const parsed = parseSummaryReply('```memory\n[{"op":"nope","path":"x"}]\n```\nS', true);
     expect(parsed.text).toBe("S");
     expect(parsed.memory).toEqual([
-      { ok: false, op: "nope", path: "x", error: 'unknown op "nope"; use save, edit, conditions, delete or load' },
+      { ok: false, op: "nope", path: "x", error: 'unknown op "nope"; use save, edit, conditions, delete, load or list' },
     ]);
   });
 

@@ -28,7 +28,7 @@ describe("parseToolAnswer", () => {
       actionId: "a",
       memory: [
         { ok: true, op: { op: "load", path: "x/y" } },
-        { ok: false, op: "nope", path: "z", error: 'unknown op "nope"; use save, edit, conditions, delete or load' },
+        { ok: false, op: "nope", path: "z", error: 'unknown op "nope"; use save, edit, conditions, delete, load or list' },
       ],
       views: [],
     });

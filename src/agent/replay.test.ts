@@ -336,10 +336,10 @@ const STARTED_AT = "2026-10-28T16:10:55.211Z";
 // The store as it stands now: three memories existed at STARTED_AT (the boundary included), two came later.
 function snapshotMemories(): Memory[] {
   return [
-    memoryAt("cards/before", "2026-10-28T16:10:55.211Z"),
-    memoryAt("cards/early", "2026-10-28T10:00:00.000Z"),
-    memoryAt("cards/after", "2026-10-28T16:10:55.212Z"),
-    memoryAt("cards/later", "2026-10-28T17:46:28.574Z"),
+    memoryAt("before", "2026-10-28T16:10:55.211Z"),
+    memoryAt("early", "2026-10-28T10:00:00.000Z"),
+    memoryAt("after", "2026-10-28T16:10:55.212Z"),
+    memoryAt("later", "2026-10-28T17:46:28.574Z"),
     memoryAt("strategy/always", "2026-10-28T09:00:00.000Z", [{ kind: "always", id: null }]),
   ];
 }
@@ -433,20 +433,22 @@ describe("replay: view rounds", () => {
 describe("replay: the run-start memory prompt", () => {
   it("keeps the memories created at or before the start and puts the always ones in the full-text section", () => {
     // Edited after the run started: createdAt, not updatedAt, decides membership.
-    const edited = memoryAt("cards/edited", "2026-10-28T09:00:00.000Z");
+    const edited = memoryAt("edited", "2026-10-28T09:00:00.000Z");
     edited.updatedAt = "2026-10-28T18:00:00.000Z";
     const built = buildRunStartMemoryPrompt([...snapshotMemories(), edited], STARTED_AT);
     expect(built.count).toBe(4);
     expect(built.always).toBe(1);
     expect(built.text).toContain("## Memory index");
-    expect(built.text).toContain("cards/before: Before");
-    expect(built.text).toContain("cards/early: Early");
-    expect(built.text).toContain("cards/edited: Edited");
-    expect(built.text).not.toContain("cards/after");
-    expect(built.text).not.toContain("cards/later");
+    expect(built.text).toContain("before: Before");
+    expect(built.text).toContain("early: Early");
+    expect(built.text).toContain("edited: Edited");
+    expect(built.text).not.toContain("after");
+    expect(built.text).not.toContain("later");
     expect(built.text).toContain("## Always memories");
     expect(built.text).toContain("### strategy/always: Always");
-    expect(built.text).not.toContain("### cards/before");
+    expect(built.text).not.toContain("### before");
+    // A nested memory is in the always section only; the index names the top level.
+    expect(built.text).not.toContain("\nstrategy/always: ");
   });
 
   it("appends the snapshot to the prompt files and compares its count with the run's recorded count", () => {

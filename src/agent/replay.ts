@@ -466,8 +466,9 @@ export function assistantMessageFromRecord(record: TurnRecord, includeReasoning:
 }
 
 // The memory ops as the record keeps them, turned back into outcomes so the tool result can render its block. The
-// record does not keep the added conditions of a conditions op or a loaded memory's title and text, so those two render
-// without their details; every other op renders exactly as the loop did.
+// record does not keep the added conditions of a conditions op, a loaded memory's title and text, or the entries and
+// pattern of a list, so those render without their details (a list shows no count); every other op renders exactly as
+// the loop did.
 function memoryOutcomeFromLog(log: MemoryOpLog): MemoryOpOutcome {
   if (!log.ok) {
     return { ok: false, op: log.op, path: log.path, error: log.error ?? "the memory op failed" };
@@ -488,6 +489,8 @@ function memoryOutcomeFromLog(log: MemoryOpLog): MemoryOpOutcome {
     case "delete":
       return { ok: true, op, path: log.path };
     case "load":
+      return { ok: true, op, path: log.path };
+    case "list":
       return { ok: true, op, path: log.path };
   }
 }

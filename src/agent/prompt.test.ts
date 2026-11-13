@@ -5,6 +5,7 @@ import {
   alwaysMemoriesSection,
   autoLoadedSection,
   buildSystemPrompt,
+  fullMemoryIndexSection,
   memoryIndexSection,
   memoryResultSection,
   moveMessage,
@@ -193,13 +194,34 @@ describe("move messages", () => {
 });
 
 describe("memory sections", () => {
-  it("lists the index with each memory's conditions, or says there are none", () => {
+  it("lists the top-level memories with each one's conditions, or says there are none", () => {
     expect(memoryIndexSection([])).toBe("## Memory index\n(no memories yet)");
     const index = memoryIndexSection([
-      memory("floor/tavern", "Tavern", "t", [{ kind: "floor_offered", id: "tavern" }]),
       memory("always", "Rules", "r", [{ kind: "always", id: null }]),
+      memory("floor", "Tavern", "t", [{ kind: "floor_offered", id: "tavern" }]),
     ]);
-    expect(index).toBe("## Memory index\nfloor/tavern: Tavern [floor_offered:tavern]\nalways: Rules [always]");
+    expect(index).toBe("## Memory index\nalways: Rules [always]\nfloor: Tavern [floor_offered:tavern]");
+  });
+
+  it("leaves the nested memories out of the index, at any depth", () => {
+    const index = memoryIndexSection([
+      memory("cards", "Cards", "", []),
+      memory("cards/bard", "Bard", "b", [{ kind: "card_owned", id: "185" }]),
+      memory("cards/bard/hearts", "Hearts", "h", []),
+      memory("rules", "Rules", "r", [{ kind: "always", id: null }]),
+    ]);
+    expect(index).toBe("## Memory index\ncards: Cards []\nrules: Rules [always]");
+  });
+
+  it("gives the full index with every memory at any depth, for the director", () => {
+    expect(fullMemoryIndexSection([])).toBe("## Memory index\n(no memories yet)");
+    expect(
+      fullMemoryIndexSection([
+        memory("cards", "Cards", "", []),
+        memory("cards/bard", "Bard", "b", [{ kind: "card_owned", id: "185" }]),
+        memory("cards/bard/hearts", "Hearts", "h", []),
+      ]),
+    ).toBe("## Memory index\ncards: Cards []\ncards/bard: Bard [card_owned:185]\ncards/bard/hearts: Hearts []");
   });
 
   it("gives the always memories in full, or none", () => {
@@ -236,6 +258,28 @@ describe("memory sections", () => {
       ]),
     ).toBe(
       "## Memory\n- saved cards/glitched_card (created cards)\n- saved cards/bard\n- saved floor/tavern/rules (created floor, floor/tavern)",
+    );
+  });
+
+  it("shows a list's header with its pattern and note count, then one indented line per child", () => {
+    expect(
+      memoryResultSection([
+        {
+          ok: true,
+          op: "list",
+          path: "cards",
+          pattern: "*",
+          entries: [
+            { path: "cards/bard", title: "Bard", conditions: [{ kind: "card_owned", id: "185" }] },
+            { path: "cards/knife", title: "Knife", conditions: [] },
+          ],
+        },
+        { ok: true, op: "list", path: "cards", entries: [{ path: "cards/bard", title: "Bard", conditions: [] }] },
+        { ok: true, op: "list", path: "", entries: [] },
+        { ok: true, op: "list", path: "rules", pattern: "zz*", entries: [] },
+      ]),
+    ).toBe(
+      "## Memory\n- listed cards matching *: 2 notes\n  cards/bard: Bard [card_owned:185]\n  cards/knife: Knife []\n- listed cards: 1 note\n  cards/bard: Bard []\n- listed (top level): 0 notes\n- listed rules matching zz*: 0 notes",
     );
   });
 

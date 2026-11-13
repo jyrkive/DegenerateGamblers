@@ -1,5 +1,5 @@
 import type { JsonRecord, LogEntry, Observation } from "../protocol/index.js";
-import type { Memory, MemoryCondition, MemoryOpOutcome } from "../memory/types.js";
+import type { Memory, MemoryCondition, MemoryEntry, MemoryOpOutcome } from "../memory/types.js";
 import { conditionKey, describeCondition } from "../memory/conditions.js";
 import { HIDDEN_PILES, modelObservation, type ModelViewOptions } from "./model-view.js";
 import type { EndedOutcome } from "./outcome.js";
@@ -50,13 +50,25 @@ export function setupSection(labels: readonly string[]): string | null {
   return ["## Setup", `The harness chose your starting deck: ${labels.join("; ")}.`].join("\n");
 }
 
-// The memory index: one line per memory, sorted by path so the tree reads top-down.
+// The memory index the player sees: one line per top-level memory, sorted by path. The rest of the tree is reached with
+// a list op, so the index stays the same while the agent saves below the top level.
 export function memoryIndexSection(memories: readonly Memory[]): string {
-  const lines =
-    memories.length === 0
-      ? ["(no memories yet)"]
-      : memories.map((memory) => `${memory.path}: ${memory.title} [${memory.conditions.map(conditionKey).join(", ")}]`);
+  return indexSection(memories.filter((memory) => !memory.path.includes("/")));
+}
+
+// The memory index with every memory, at any depth: what the director audits.
+export function fullMemoryIndexSection(memories: readonly Memory[]): string {
+  return indexSection(memories);
+}
+
+function indexSection(memories: readonly MemoryEntry[]): string {
+  const lines = memories.length === 0 ? ["(no memories yet)"] : memories.map(indexLine);
   return ["## Memory index", ...lines].join("\n");
+}
+
+// One memory as the index and a list result show it: "path: title [conditions]".
+function indexLine(entry: MemoryEntry): string {
+  return `${entry.path}: ${entry.title} [${entry.conditions.map(conditionKey).join(", ")}]`;
 }
 
 // The full text of the memories that are always shown, placed in the system prompt after the index.
@@ -111,6 +123,8 @@ export function memoryResultSection(outcomes: readonly MemoryOpOutcome[]): strin
         return [`- deleted ${outcome.path}`];
       case "load":
         return [`- loaded ${outcome.path}: ${outcome.title ?? ""}`, ...(outcome.text ?? "").split("\n").map((line) => `  ${line}`)];
+      case "list":
+        return [listedLine(outcome), ...(outcome.entries ?? []).map((entry) => `  ${indexLine(entry)}`)];
     }
   });
   return ["## Memory", ...lines].join("\n");
@@ -119,6 +133,19 @@ export function memoryResultSection(outcomes: readonly MemoryOpOutcome[]): strin
 // The " (created cards, cards/x)" note a save adds for the parents it auto-created; empty when it created none.
 function createdNote(created: readonly string[] | undefined): string {
   return created === undefined || created.length === 0 ? "" : ` (created ${created.join(", ")})`;
+}
+
+// The header of a list's result: "listed cards matching *knife*: 2 notes", with "(top level)" for "" and the matching
+// part only when the op had a pattern.
+function listedLine(outcome: { path: string; entries?: readonly MemoryEntry[]; pattern?: string }): string {
+  const where = outcome.path === "" ? "(top level)" : outcome.path;
+  const matching = outcome.pattern === undefined ? "" : ` matching ${outcome.pattern}`;
+  if (outcome.entries === undefined) {
+    // A replayed record does not keep the entries, so it states no count rather than a wrong one.
+    return `- listed ${where}${matching}`;
+  }
+  const count = outcome.entries.length;
+  return `- listed ${where}${matching}: ${String(count)} ${count === 1 ? "note" : "notes"}`;
 }
 
 // What a conditions op changed: "added card_offered 166; removed card_owned 166", or "no change" when neither list has

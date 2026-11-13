@@ -588,7 +588,7 @@ function remembered(state: FeedState, event: Extract<ViewerEvent, { type: "memor
       if (!op.ok) {
         return { text: `Failed ${op.op} ${op.path}: ${op.error ?? "error"}`, bad: true };
       }
-      return { text: `${memoryVerb(op.op)} ${op.path}${createdNote(op.created)}`, bad: false };
+      return { text: `${memoryVerb(op.op)} ${op.path === "" ? "(top level)" : op.path}${createdNote(op.created)}`, bad: false };
     }),
   ];
   const card = findDecision(state, event.seq);
@@ -622,6 +622,8 @@ function memoryVerb(op: string): string {
       return "Deleted";
     case "load":
       return "Loaded";
+    case "list":
+      return "Listed";
     default:
       return "Op";
   }

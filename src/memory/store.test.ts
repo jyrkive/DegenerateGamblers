@@ -548,3 +548,141 @@ describe("descendants", () => {
     expect(store.descendants("missing")).toEqual([]);
   });
 });
+
+describe("list", () => {
+  // The paths a list gives, in the order the store sorts them.
+  function listed(store: MemoryStore, path: string, pattern: string | null = null): string[] {
+    const outcome = store.apply({ op: "list", path, pattern }, AUTHOR);
+    if (!outcome.ok || outcome.entries === undefined) {
+      throw new Error(`list of "${path}" failed: ${JSON.stringify(outcome)}`);
+    }
+    return outcome.entries.map((entry) => entry.path);
+  }
+
+  // The top level has cards and rules; cards has bard (with a child), bardic, bird and knife; rules has one child.
+  function cardsStore(): MemoryStore {
+    const store = openStore();
+    for (const path of [
+      "cards",
+      "cards/bard",
+      "cards/bard/hearts",
+      "cards/bardic",
+      "cards/bird",
+      "cards/knife",
+      "rules",
+      "rules/one",
+    ]) {
+      store.apply(save(path), AUTHOR);
+    }
+    store.apply(
+      { op: "conditions", path: "cards/bird", add: [{ kind: "card_owned", id: "185" }], remove: [] },
+      AUTHOR,
+    );
+    return store;
+  }
+
+  it("gives the direct children of a path, sorted, with title and conditions but not text, and not the grandchildren", () => {
+    const store = cardsStore();
+    expect(store.apply({ op: "list", path: "cards", pattern: null }, AUTHOR)).toEqual({
+      ok: true,
+      op: "list",
+      path: "cards",
+      entries: [
+        { path: "cards/bard", title: "Title of cards/bard", conditions: [] },
+        { path: "cards/bardic", title: "Title of cards/bardic", conditions: [] },
+        { path: "cards/bird", title: "Title of cards/bird", conditions: [{ kind: "card_owned", id: "185" }] },
+        { path: "cards/knife", title: "Title of cards/knife", conditions: [] },
+      ],
+    });
+    expect(listed(store, "cards")).not.toContain("cards/bard/hearts");
+  });
+
+  it("gives the top level for the empty path, one level only", () => {
+    const store = cardsStore();
+    expect(listed(store, "")).toEqual(["cards", "rules"]);
+    expect(listed(store, "rules")).toEqual(["rules/one"]);
+  });
+
+  it("reports the pattern with the entries when the op had one", () => {
+    const store = cardsStore();
+    expect(store.apply({ op: "list", path: "cards", pattern: "bard*" }, AUTHOR)).toEqual({
+      ok: true,
+      op: "list",
+      path: "cards",
+      pattern: "bard*",
+      entries: [
+        { path: "cards/bard", title: "Title of cards/bard", conditions: [] },
+        { path: "cards/bardic", title: "Title of cards/bardic", conditions: [] },
+      ],
+    });
+  });
+
+  it("matches * against any run of characters in the last segment, including none", () => {
+    const store = cardsStore();
+    expect(listed(store, "cards", "*")).toEqual(["cards/bard", "cards/bardic", "cards/bird", "cards/knife"]);
+    expect(listed(store, "cards", "bard*")).toEqual(["cards/bard", "cards/bardic"]);
+    expect(listed(store, "cards", "*ard")).toEqual(["cards/bard"]);
+    expect(listed(store, "cards", "*ard*")).toEqual(["cards/bard", "cards/bardic"]);
+    expect(listed(store, "", "*")).toEqual(["cards", "rules"]);
+  });
+
+  it("matches ? against exactly one character", () => {
+    const store = cardsStore();
+    expect(listed(store, "cards", "ba?d")).toEqual(["cards/bard"]);
+    expect(listed(store, "cards", "b??d")).toEqual(["cards/bard", "cards/bird"]);
+    expect(listed(store, "cards", "ba?")).toEqual([]);
+    expect(listed(store, "cards", "knife?")).toEqual([]);
+  });
+
+  it("matches everything else literally and case-sensitively, with regular-expression characters as plain text", () => {
+    const store = cardsStore();
+    expect(listed(store, "cards", "knife")).toEqual(["cards/knife"]);
+    expect(listed(store, "cards", "KNIFE")).toEqual([]);
+    expect(listed(store, "cards", "*KNIFE*")).toEqual([]);
+    expect(listed(store, "cards", "kn.fe")).toEqual([]);
+    expect(listed(store, "cards", "k(n)ife")).toEqual([]);
+    expect(listed(store, "cards", "kn+ife")).toEqual([]);
+    expect(listed(store, "cards", "k[n]ife")).toEqual([]);
+  });
+
+  it("matches the last segment only, so a pattern with a slash or a parent's name matches nothing", () => {
+    const store = cardsStore();
+    expect(listed(store, "cards", "cards*")).toEqual([]);
+    expect(listed(store, "cards", "cards/*")).toEqual([]);
+  });
+
+  it("succeeds with no entries when nothing matches", () => {
+    const store = cardsStore();
+    expect(store.apply({ op: "list", path: "cards", pattern: "zz*" }, AUTHOR)).toEqual({
+      ok: true,
+      op: "list",
+      path: "cards",
+      pattern: "zz*",
+      entries: [],
+    });
+  });
+
+  it("fails for a path with no memory, and for a malformed path", () => {
+    const store = cardsStore();
+    expect(store.apply({ op: "list", path: "missing", pattern: null }, AUTHOR)).toEqual({
+      ok: false,
+      op: "list",
+      path: "missing",
+      error: 'no memory at "missing"',
+    });
+    const malformed = store.apply({ op: "list", path: "Bad/Path", pattern: null }, AUTHOR);
+    expect(malformed).toMatchObject({ ok: false, op: "list", path: "Bad/Path" });
+    expect(malformed).toHaveProperty("error", expect.stringContaining("bad path"));
+  });
+
+  it("changes nothing in the store", () => {
+    const store = cardsStore();
+    const before = store.list();
+    const count = store.count();
+    store.apply({ op: "list", path: "cards", pattern: "*" }, LATER);
+    store.apply({ op: "list", path: "", pattern: null }, LATER);
+    store.apply({ op: "list", path: "missing", pattern: null }, LATER);
+    expect(store.list()).toEqual(before);
+    expect(store.count()).toBe(count);
+  });
+});

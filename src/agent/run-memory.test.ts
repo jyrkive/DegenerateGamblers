@@ -36,6 +36,17 @@ describe("memoryPromptText", () => {
     store.close();
   });
 
+  it("leaves the nested memories out of the index, and gives a nested always memory in full", () => {
+    const store = storeWith(
+      { path: "floor", text: "Floor text.", conditions: [{ kind: "floor_offered", id: "tavern" }] },
+      { path: "floor/tavern", text: "Nested text.", conditions: [{ kind: "always", id: null }] },
+    );
+    expect(memoryPromptText(store)).toBe(
+      "## Memory index\nfloor: floor [floor_offered:tavern]\n\n## Always memories\n\n### floor/tavern: floor/tavern\n\nNested text.",
+    );
+    store.close();
+  });
+
   it("says there are no memories yet on an empty store", () => {
     const store = storeWith();
     expect(memoryPromptText(store)).toBe("## Memory index\n(no memories yet)\n\n## Always memories\n\n(none)");

@@ -11,7 +11,7 @@ import type { JsonRecord, JsonValue, Observation, Phase } from "../protocol/inde
 import type { AgentConfig } from "./config.js";
 import type { ActRecord, TurnRecord, TurnUsage } from "./loop.js";
 import { modelObservation } from "./model-view.js";
-import { alwaysMemoriesSection, memoryIndexSection } from "./prompt.js";
+import { alwaysMemoriesSection, fullMemoryIndexSection } from "./prompt.js";
 import { sampleMemories, searchMemories, type SearchModel, type SearchReply } from "./memory-search.js";
 
 export const SEARCH_MEMORIES = "search_memories";
@@ -129,7 +129,10 @@ export function directionMessage(request: DirectionRequest, store: MemoryStore |
   sections.push(earlierSection(request.earlier));
   if (store !== null) {
     const memories = store.list();
-    sections.push(memoryIndexSection(memories), alwaysMemoriesSection(memories.filter((memory) => isAlwaysMemory(memory.conditions))));
+    sections.push(
+      fullMemoryIndexSection(memories),
+      alwaysMemoriesSection(memories.filter((memory) => isAlwaysMemory(memory.conditions))),
+    );
   }
   return sections.join("\n\n");
 }

@@ -1192,6 +1192,41 @@ describe("runAgentRun: memory", () => {
     );
   });
 
+  it("a list op shows its children in the next Result, and changes neither the store nor what is loaded", async () => {
+    const store = storeWithFloor();
+    store.apply(
+      {
+        op: "save",
+        path: "floor/tavern",
+        title: "Tavern",
+        text: "Tavern text",
+        conditions: [{ kind: "card_owned", id: "185" }],
+      },
+      { runId: null, model: null },
+    );
+    store.apply(
+      { op: "save", path: "floor/shop", title: "Shop", text: "Shop text", conditions: [] },
+      { runId: null, model: null },
+    );
+    const out = await run({
+      memory: { store, runId: "run-test" },
+      waits: [makeObservation(1, ["a"])],
+      replies: [toolReply("a", { memory: [{ op: "list", path: "floor", pattern: "t*" }] }), toolReply("a")],
+      acts: [actOk(offering(2)), actOk(terminal(3, "run_lost"))],
+    });
+    expect(out.summary.outcome).toBe("lost");
+    expect(resultOf(out.model, 1)).toContain(
+      "## Memory\n- listed floor matching t*: 1 note\n  floor/tavern: Tavern [card_owned:185]",
+    );
+    expect(out.recorder.turns[0]?.memoryOps).toEqual([{ op: "list", path: "floor", ok: true }]);
+    expect(out.recorder.turns[0]?.memoryLoaded).toEqual([]);
+    expect(out.viewer.events).toContainEqual(
+      expect.objectContaining({ type: "memory", seq: 1, loaded: [], ops: [{ op: "list", path: "floor", ok: true }] }),
+    );
+    expect(store.count()).toBe(3);
+    expect(store.get("floor/tavern")).toMatchObject({ title: "Tavern", conditions: [{ kind: "card_owned", id: "185" }] });
+  });
+
   it("a failed op on the final turn is sent back once, and the re-ask is counted", async () => {
     const out = await run({
       memory: { store: storeWithFloor(), runId: "run-test" },
@@ -1275,6 +1310,22 @@ describe("runAgentRun: memory", () => {
     expect(lastContent(out.model, 2)).toContain(
       "## Memory index\nfloor: Floor [floor_offered:tavern]\nother: Other []",
     );
+  });
+
+  it("does not repeat the memory index after a summary when the save was below the top level", async () => {
+    const out = await run({
+      config: { summarizeAtTokens: 100 },
+      memory: { store: storeWithFloor(), runId: "run-test" },
+      waits: [offering(1)],
+      replies: [
+        toolReply("a", { memory: [{"op":"save","path":"floor/shop","title":"Shop","text":"s","conditions":[]}], promptTokens: 150 }),
+        reply("A SUMMARY", 0, 9000),
+        toolReply("a"),
+      ],
+      acts: [actOk(offering(2)), actOk(terminal(3, "run_won"))],
+    });
+    expect(out.summary.summaries).toBe(1);
+    expect(lastContent(out.model, 2)).not.toContain("## Memory index");
   });
 
   // A summary test: the move that is over the threshold, the summary reply, then the move after the reset.

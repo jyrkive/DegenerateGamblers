@@ -2,7 +2,7 @@
 
 You keep notes that outlive this run. Notes you write are shown to later runs of the game, and notes from earlier runs are shown to you. Each note is a short text with a path, a title and conditions that say when it is shown to you automatically.
 
-The memory index below lists every note's path and title, and the full text of the notes that are always shown. Notes whose conditions match the current situation appear in a **Memories** section just before the observation, once per conversation. A note with no conditions is never shown by itself: load it when the index suggests it's useful.
+The memory index below lists the top-level notes' paths and titles, and the full text of the notes that are always shown. Use `list` to see what is under a note. Notes whose conditions match the current situation appear in a **Memories** section just before the observation, once per conversation. A note with no conditions is never shown by itself: load it when the index suggests it's useful.
 
 ### Memory operations
 
@@ -23,13 +23,14 @@ The other operations look like this:
 {"op": "edit", "path": "cards/blood_donor", "old": "1 lower too", "new": "1 lower too every time it's played"}
 {"op": "conditions", "path": "cards/blood_donor", "add": [{"kind": "card_offered", "id": "185"}], "remove": []}
 {"op": "load", "path": "cards/blood_donor"}
+{"op": "list", "path": "cards", "pattern": "*blood*"}
 {"op": "delete", "path": "cards/blood_donor"}
 ```
 
-- `save` creates the note or replaces it completely. `edit` replaces the one place where `old` occurs in the text (it fails if `old` is missing or occurs more than once), and leaves the title and conditions alone. `conditions` adds conditions to a note and removes others from it (both lists are optional), so you can fix a missing condition later without rewriting the text. `delete` removes a note for good. `load` shows a note's full text in the next result.
+- `save` creates the note or replaces it completely. `edit` replaces the one place where `old` occurs in the text (it fails if `old` is missing or occurs more than once), and leaves the title and conditions alone. `conditions` adds conditions to a note and removes others from it (both lists are optional), so you can fix a missing condition later without rewriting the text. `delete` removes a note for good. `load` shows a note's full text in the next result. `list` shows the path, title and conditions of a note's children in the next result: all of them with `"pattern": null`, or those whose last path segment matches a pattern with `*` (any characters) and `?` (one character). It lists one level only.
 - Paths are lower-case segments joined by `/`, up to six deep, e.g. `cards/blood_donor`. A parent that does not exist yet is created for you as an empty note, and a note that has children can't be deleted.
 - A title is at most 100 characters. Text is at most {maxTextChars} characters.
-- Check the index before you write, and edit an existing note instead of making a duplicate.
+- List the parent before you write, and edit an existing note instead of making a duplicate.
 
 ### Conditions
 

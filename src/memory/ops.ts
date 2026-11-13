@@ -11,6 +11,7 @@ interface RawFields {
   remove?: unknown;
   old?: unknown;
   new?: unknown;
+  pattern?: unknown;
   kind?: unknown;
   id?: unknown;
 }
@@ -36,9 +37,10 @@ function parseOp(entry: unknown): MemoryOpParse {
   const path = typeof entry.path === "string" ? entry.path : "";
   const fail = (error: string): MemoryOpParse => ({ ok: false, op: name, path, error });
   if (!isOpName(name)) {
-    return fail(`unknown op "${name}"; use save, edit, conditions, delete or load`);
+    return fail(`unknown op "${name}"; use save, edit, conditions, delete, load or list`);
   }
-  if (path === "") {
+  // A list may name the top level with "", every other op needs a path.
+  if (path === "" && name !== "list") {
     return fail(`${name} needs a path`);
   }
   switch (name) {
@@ -48,10 +50,25 @@ function parseOp(entry: unknown): MemoryOpParse {
       return parseEdit(entry, path, fail);
     case "conditions":
       return parseConditionsOp(entry, path, fail);
+    case "list":
+      return parseList(entry, path, fail);
     case "delete":
     case "load":
       return { ok: true, op: { op: name, path } };
   }
+}
+
+// The pattern is null (or absent) for every child, or a non-empty string the store matches against each child's last
+// path segment.
+function parseList(entry: RawFields, path: string, fail: (error: string) => MemoryOpParse): MemoryOpParse {
+  const pattern = entry.pattern;
+  if (pattern === undefined || pattern === null) {
+    return { ok: true, op: { op: "list", path, pattern: null } };
+  }
+  if (typeof pattern !== "string" || pattern === "") {
+    return fail('list needs "pattern" to be a non-empty string, or null for all children');
+  }
+  return { ok: true, op: { op: "list", path, pattern } };
 }
 
 function parseSave(entry: RawFields, path: string, fail: (error: string) => MemoryOpParse): MemoryOpParse {

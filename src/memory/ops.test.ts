@@ -31,6 +31,44 @@ describe("parseMemoryOps", () => {
     ]);
   });
 
+  it("parses a list op: the top level is the empty path, and the pattern is null or a non-empty string", () => {
+    expect(
+      parseMemoryOps([
+        { op: "list", path: "", pattern: null },
+        { op: "list", path: "cards" },
+        { op: "list", path: "cards", pattern: "*knife*" },
+      ]),
+    ).toEqual([
+      { ok: true, op: { op: "list", path: "", pattern: null } },
+      { ok: true, op: { op: "list", path: "cards", pattern: null } },
+      { ok: true, op: { op: "list", path: "cards", pattern: "*knife*" } },
+    ]);
+  });
+
+  it("rejects a list op with a pattern that is not a non-empty string, and an empty path for any other op", () => {
+    expect(
+      parseMemoryOps([
+        { op: "list", path: "cards", pattern: 3 },
+        { op: "list", path: "cards", pattern: "" },
+        { op: "delete", path: "" },
+      ]),
+    ).toEqual([
+      {
+        ok: false,
+        op: "list",
+        path: "cards",
+        error: 'list needs "pattern" to be a non-empty string, or null for all children',
+      },
+      {
+        ok: false,
+        op: "list",
+        path: "cards",
+        error: 'list needs "pattern" to be a non-empty string, or null for all children',
+      },
+      { ok: false, op: "delete", path: "", error: "delete needs a path" },
+    ]);
+  });
+
   it("parses a conditions op, with a missing or null list as empty and an integer id kept as a string", () => {
     expect(
       parseMemoryOps([
@@ -142,7 +180,12 @@ describe("parseMemoryOps", () => {
     ]);
     expect(parsed).toEqual([
       { ok: false, op: "", path: "", error: "a memory op must be an object" },
-      { ok: false, op: "rename", path: "a", error: 'unknown op "rename"; use save, edit, conditions, delete or load' },
+      {
+        ok: false,
+        op: "rename",
+        path: "a",
+        error: 'unknown op "rename"; use save, edit, conditions, delete, load or list',
+      },
       { ok: false, op: "load", path: "", error: "load needs a path" },
       { ok: false, op: "save", path: "a", error: "save needs a title string" },
       {
