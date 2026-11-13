@@ -14,7 +14,7 @@ Pick the few that matter most now.
 
 - **Hits:** compare the player's hits and stands with the bust odds in the calibration table. Too timid (stands where a hit was safe) or too greedy (hits that busted at high odds). A hit that cannot bust should almost always be taken, so any stand at 0% bust odds is a mistake unless the player had a reason.
 - **Sleeve:** does the player use Advantage and its sleeve cards as well as it could? Were sleeve cards spent when they didn't bring much benefit, or left in the sleeve when they'd have been worth spending?
-- **Deck:** synergies with its chips, charms and relics; which cards, or kinds of cards, to add or remove; whether to stop adding cards. The card effect rates show which cards pull their weight.
+- **Deck:** synergies with its chips, charms and relics; which cards, or kinds of cards, to add or remove; whether to stop adding cards. *The card effect rates are the most important metric of card strength: use them to give advice about cards to remove and avoid picking up.* Also tell the agent to write memories to avoid bad cards and take good cards if they don't exist already: observed rates can be written directly to memories and compared across cards, in fact.
 - **Damage leaks:** foes or situations where damage taken is out of line. Calculated risks are fine; reckless hitting or overblown timidity is not.
 - **Spending:** chips and shop spending, including hoarding.
 - **Follow-up:** whether your earlier directions were followed, and whether the stats since then improved.
