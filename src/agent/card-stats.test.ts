@@ -27,7 +27,7 @@ function act(before: Observation, cardStats: CardStatEvent[], after: Observation
   return { observation: before, actionId: "hit", result };
 }
 
-function play(instance: number, cardId: string, from: "hand" | "draw pile" | "created" = "hand", handy = false): CardStatEvent {
+function play(instance: number, cardId: string, from: "hand" | "draw pile" | "play pile" | "created" = "hand", handy = false): CardStatEvent {
   return { type: "play", instance, cardId, from, handy };
 }
 
@@ -69,6 +69,12 @@ describe("CardStatsTracker plays and benefits", () => {
     const tracker = new CardStatsTracker();
     await tracker.recordAct(act(encounterObs(), [benefit(7, "002")]));
     expect(tracker.counts.get("002")).toBeUndefined();
+  });
+
+  it("counts a foe_stand benefit of the card that forced the foe to stand", async () => {
+    const tracker = new CardStatsTracker();
+    await tracker.recordAct(act(encounterObs(), [play(1, "129"), { type: "benefit", instance: 1, cardId: "129", kind: "foe_stand" }]));
+    expect(tracker.counts.get("129")).toEqual({ plays: 1, benefits: 1 });
   });
 });
 
@@ -159,6 +165,22 @@ describe("CardStatsTracker creators", () => {
     expect(tracker.counts.get("004")).toEqual({ plays: 1, benefits: 1 });
     expect(tracker.counts.get("003")).toEqual({ plays: 1, benefits: 1 });
     expect(tracker.counts.get("002")).toEqual({ plays: 1, benefits: 1 });
+  });
+
+  it("credits a benefit of a card taken from the foe to the card that took it", async () => {
+    const tracker = new CardStatsTracker();
+    await tracker.recordAct(act(encounterObs(), [play(1, "174"), create(1, "174", 2), play(2, "002", "play pile"), benefit(2, "002")]));
+    expect(tracker.counts.get("002")).toEqual({ plays: 1, benefits: 1 });
+    expect(tracker.counts.get("174")).toEqual({ plays: 1, benefits: 1 });
+  });
+
+  it("credits a blackjack payout of a card taken from the foe up to the card that took it", async () => {
+    const tracker = new CardStatsTracker();
+    const obs = encounterObs();
+    await tracker.recordAct(act(obs, [play(1, "174"), create(1, "174", 2), play(2, "002", "play pile")]));
+    await tracker.recordAct(act(obs, [blackjack(blackjackCard(2, "002", "all_suits_at_once", 5))]));
+    expect(tracker.counts.get("002")).toEqual({ plays: 1, benefits: 4 });
+    expect(tracker.counts.get("174")).toEqual({ plays: 1, benefits: 4 });
   });
 
   it("drops a benefit of a created card whose latest play was not counted, with no credit up the chain", async () => {

@@ -698,7 +698,19 @@ func _track_causes(controller: Node) -> void:
 	# running effect, so it is kept.
 	if _cause_is_just_played():
 		return
+	# A card can move to the other side while its effect runs: the Business Card (174) goes into the foe's play pile when it
+	# swaps, so the foe's side is the one that finds it. Its owner is still the side that played it, so the earlier side is kept
+	# while the same effect is fresh.
+	if _is_fresh_cause(found):
+		found["is_player"] = _cause["is_player"]
 	_cause = found
+
+
+# Whether the cause is still the effect that was found: the same card or charm, seen within CAUSE_FRESH_FRAMES.
+func _is_fresh_cause(found: Dictionary) -> bool:
+	if _cause.is_empty() or int(_cause["id"]) != int(found["id"]):
+		return false
+	return _frame - int(_cause["frame"]) <= CAUSE_FRESH_FRAMES
 
 
 # The card or charm of a side whose effect is running now, with the effect type. The game connects to the effect's
@@ -841,6 +853,8 @@ func _attribute_pending() -> void:
 				continue
 			if kind == "create":
 				_credit_create(int(cause["id"]), int(pending["created"]))
+			elif kind == "take":
+				_credit_take(int(cause["id"]), pending)
 			else:
 				_credit_cause(kind, int(cause["id"]))
 	_pending.clear()
@@ -859,6 +873,16 @@ func _credit_create(id: int, created: int) -> void:
 	if not is_instance_valid(card):
 		return
 	_card_stats.append({"type": "create", "instance": id, "cardId": str(card.get("card_id")), "created": created})
+
+
+# A card the player took from the foe (_note_taken). When it landed in the play pile its play is counted, as _note_card_entry
+# counts one, and then it is linked to the card that took it, so its later benefits count for the taker. The play comes first.
+func _credit_take(taker: int, pending: Dictionary) -> void:
+	var taken := int(pending["created"])
+	if str(pending["to"]) == PILE_PLAY:
+		var card_id := str(pending["card_id"])
+		_card_stats.append({"type": "play", "instance": taken, "cardId": card_id, "from": str(pending["from"]), "handy": HANDY_IDS.has(card_id)})
+	_credit_create(taker, taken)
 
 
 # A benefit event for a card: its instance, its card id and the kind of benefit.
@@ -923,6 +947,15 @@ func _note_card_entry(id: int, now: Dictionary, from_pile: String, appeared: boo
 		_card_stats.append({"type": "play", "instance": id, "cardId": card_id, "from": from_pile, "handy": HANDY_IDS.has(card_id)})
 	elif not appeared and pile == PILE_HAND:
 		_pending.append({"kind": "to_sleeve", "exclude": id})
+
+
+# A card that changed from the foe's side to the player's, in the same instance: the Business Card (174) and The Sun XIX (292) take
+# a card of the foe's this way, and the bridge sees no new card and no pile move in the same pile. It is a pending take, which
+# _attribute_pending credits to the card that took it. Only a change to the player's side counts; the other way is no take.
+func _note_taken(id: int, was: Dictionary, now: Dictionary) -> void:
+	if bool(was["is_player"]) or not bool(now["is_player"]):
+		return
+	_pending.append({"kind": "take", "exclude": id, "created": id, "card_id": str(now["id"]), "from": str(was["pile"]), "to": str(now["pile"])})
 
 
 # Sword damage to the foe. The player's card that dealt it is credited with the damage, and the play pile's damage multipliers
@@ -1453,6 +1486,9 @@ func _effect_card_id(card: Object) -> String:
 func _compare_cards(previous: Dictionary, current: Dictionary, entries: Array[Dictionary]) -> void:
 	for id in current:
 		var now: Dictionary = current[id]
+		# A card that changed sides is noted whether or not its pile changed, so it is checked before the pile branch.
+		if previous.has(id):
+			_note_taken(int(id), previous[id], now)
 		if not previous.has(id):
 			entries.append(_entry("card", "%s: %s appears in %s" % [now["who"], _visible_name(now["name"]), now["pile"]]))
 			_note_card_entry(int(id), now, "created", true)
@@ -1623,6 +1659,8 @@ func _on_has_stood(current_player: Object, other_player: Object) -> void:
 	if not is_player and _foe_stand_open:
 		_foe_stand_open = false
 		return
+	if not is_player:
+		_credit_forced_foe_stand(current_player, other_player)
 	var other_key: String = PLAYER_RESULT if _is_player(other_player) else OPPONENT_RESULT
 	var other_stood: bool = _result_stood(_live_controller(), other_key)
 	var text: String = _chariot_stand_text(is_player, other_stood) if _forced_by_chariot(current_player) else _stand_text(is_player, other_stood)
@@ -1659,6 +1697,36 @@ func _forced_by_chariot(side: Object) -> bool:
 		if target_script is Script and (target_script as Script).resource_path == CHARIOT_EFFECT_SCRIPT:
 			return true
 	return false
+
+
+# A forced foe stand is a benefit of the player's card that forced it, one per forced stand. The forcing card connects its effect
+# resource to the foe's all_stand_effects_completed before it forces (CardEffect129.gd:30, CardEffect258.gd), so that connection
+# names the card. Only the player's cards are searched: a foe card that forces the foe credits nothing.
+func _credit_forced_foe_stand(foe: Object, player: Object) -> void:
+	if not _is_player(player) or not foe.has_signal(ALL_STAND_EFFECTS_DONE):
+		return
+	for connection in foe.get_signal_connection_list(ALL_STAND_EFFECTS_DONE):
+		var callable: Callable = connection["callable"]
+		var target: Object = callable.get_object()
+		if not is_instance_valid(target) or not (target is Resource):
+			continue
+		var card: Object = _player_card_with_effect(player, target)
+		if card != null:
+			_card_stats.append(_benefit_of(card, "foe_stand"))
+			return
+
+
+# The player's card whose effect resource is the given one, or null. The Chariot is in the burn pile by the time it forces the
+# stand, so every pile of the player's is read. A card that is no longer valid is skipped.
+func _player_card_with_effect(player: Object, resource: Object) -> Object:
+	for pile_name in ["sleeve_pile", "draw_pile", "play_pile", "discard_pile", "burn_pile"]:
+		var cards: Variant = player.get(pile_name)
+		if typeof(cards) != TYPE_ARRAY:
+			continue
+		for card in cards:
+			if is_instance_valid(card) and Utilities.get_effective_card_effect_resource(card) == resource:
+				return card
+	return null
 
 
 func _result_stood(controller: Variant, key: String) -> bool:
