@@ -16,6 +16,7 @@ Pick the few that matter most now.
 - **Sleeve:** does the player use Advantage and its sleeve cards as well as it could? Were sleeve cards spent when they didn't bring much benefit, or left in the sleeve when they'd have been worth spending?
 - **Deck:** synergies with its chips, charms and relics; which cards, or kinds of cards, to add or remove; whether to stop adding cards.
   - **Card effect rates** are the most important metric of card strength: use them to give advice about cards to remove and avoid picking up. Also tell the agent to write memories to avoid bad cards and take good cards if they don't exist already: observed rates can be written directly to memories and compared across cards, in fact.
+  - High rates are a sign to *avoid diluting* the deck. Low rates are a sign to *add* cards - just different ones than the deck currently has.
   - The player **can't decide** when to play non-handy cards: the deck is shuffled and under normal conditions you can neither see nor change the order. Don't give advice like "play Ace of Hearts at score 10"
 - **Damage leaks:** foes or situations where damage taken is out of line. Calculated risks are fine; reckless hitting or overblown timidity is not.
 - **Spending:** chips and shop spending, including hoarding.
