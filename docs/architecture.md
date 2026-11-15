@@ -334,6 +334,8 @@ Text: all names and descriptions are English plain text. The bridge sets `Transl
   func fingerprint(ctx: Dictionary) -> String    # phase-specific state summary (see below)
   func realtime(ctx: Dictionary) -> Variant      # RealtimeView or null
   func event_state(ctx: Dictionary) -> Variant   # optional; Dictionary or null, see §4.1. Only read when the method exists
+  func event_node(ctx: Dictionary) -> Variant    # optional; the event node the screen belongs to, or null. See "Ended events" below
+  func ends_event(action_id: String) -> bool     # optional; true if performing this action starts the event's exit (leave)
   func error_text(ctx: Dictionary) -> String     # visible error feedback after a rejected action, "" if none
   func tick(ctx: Dictionary) -> String           # optional; called once per process frame for the matched handler,
                                                  # before the frame is computed. Performs harness-driven follow-up
@@ -343,6 +345,7 @@ Text: all names and descriptions are English plain text. The bridge sets `Transl
 
   `ctx` holds the current scene, MacroController, GameController and other node references, re-resolved every frame. The handlers are tried in a fixed order and the first match wins. If an event node has no adapter, the phase is `unknown` and a diagnostic dump is produced.
 - **Fingerprint.** The decision signature is phase + action ids + option ids + the handler's `fingerprint()`. The fingerprint holds the numbers an action can change without changing the action list, such as advantage, chips, HP, scores, pile sizes and revealed-card flags. Live real-time values are excluded. `act` detects success as a signature change, which covers actions like `activate_relic` that keep the same decision. If an action's visible effect only appears after a long animation (longer than the grace period), the fingerprint must include something that changes immediately, e.g. `InteractionState.current_state` (room choice goes PLAYING to NO_INTERACTION on the click frame).
+- **Ended events.** A leave action does not end the event at once: the event node stays in the tree while its cards animate out, and the action list changes (no `leave`, the other actions still there), which would otherwise settle as a new decision. A handler for such an event declares `event_node(ctx)` and `ends_event(action_id)`. After a successful `perform` of an action for which `ends_event` is true, the bridge remembers the event node's instance id. While that node exists the fingerprint gets `,ended` (so the act sees a changed signature at once) and the frame is not ready. The entry is dropped when the instance is gone. `event_node` returning null counts as live. A handler that has `event_node` is also not ready while the node is outside the tree or queued for deletion. Used by the shop, Go Fish and `SimpleChoiceEvent` handlers (§5.5 has the stall this prevents).
 - **Settledness.** Each frame, the bridge computes `phase` and the decision signature. It is **settled** when all of the following hold:
   - the phase is a decision phase;
   - the decision offers at least one action. An empty action list means the game is mid-transition (e.g. a lucky-charm pickup effect running with every charm hidden and no leave button), and is treated as busy.
