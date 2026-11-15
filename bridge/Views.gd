@@ -188,7 +188,7 @@ func charm_view(charm, owner: Object = null) -> Dictionary:
 		"id": int(charm.id),
 		"name": charm_name,
 		"x": null if x_value == null else int(x_value),
-		"text": charm_description(int(charm.id), x_value, missing_hp, card_id, voodoo_pins(charm)),
+		"text": charm_description(int(charm.id), x_value, missing_hp, card_id, voodoo_pins(charm), four_stands(charm)),
 		"clickable": charm_is_clickable(charm),
 	}
 	var state := charm_state(int(charm.id), charm.get("effect_resource"), missing_hp)
@@ -201,7 +201,7 @@ func charm_view(charm, owner: Object = null) -> Dictionary:
 # LuckyCharm.initialise_lucky_charm and update_description_format fill them, then keyworded as Views always did.
 # Built from the dictionary alone, so no charm node is needed. missing_hp is the owner's max minus current HP;
 # card_id is the card White Elephant names, "" when it names none; pins is the Voodoo Doll's pin count. Any missing piece leaves its placeholder as is.
-func charm_description(charm_id: int, x_value: Variant, missing_hp: int, card_id: String, pins: int = 0) -> String:
+func charm_description(charm_id: int, x_value: Variant, missing_hp: int, card_id: String, pins: int = 0, stands: int = 0) -> String:
 	var entry: Dictionary = LuckyCharmList.LUCKY_CHARM_DICTIONARY.get(charm_id, {})
 	var description: String = tr(str(entry.get(DataAccess.DESC, "")))
 	var format_values: Dictionary = {}
@@ -215,6 +215,8 @@ func charm_description(charm_id: int, x_value: Variant, missing_hp: int, card_id
 		format_values["total_extra_damage"] = walking_under_ladder_extra(missing_hp)
 	elif charm_id == LuckyCharmList.Charm.VOODOO_DOLL:
 		format_values["num_pins"] = pins
+	elif charm_id == LuckyCharmList.Charm.FOUR:
+		format_values["stand_count"] = str(stands)
 	elif charm_id == LuckyCharmList.Charm.WHITE_ELEPHANT:
 		var chosen_card: String = tr("CHOSEN_CARD")
 		if x_number > 0 and not card_id.is_empty():
@@ -234,6 +236,18 @@ func voodoo_pins(charm) -> int:
 		return 0
 	var pins: Variant = effect.get("times_lost_hp_this_encounter")
 	return 0 if pins == null else int(pins)
+
+
+# The stands the 4 has counted, kept on the encounter's charm node (effect_resource) as stand_count. 0 for any other charm
+# and for a charm with no node.
+func four_stands(charm) -> int:
+	if int(charm.id) != LuckyCharmList.Charm.FOUR:
+		return 0
+	var effect: Variant = charm.get("effect_resource")
+	if typeof(effect) != TYPE_OBJECT or not is_instance_valid(effect):
+		return 0
+	var stands: Variant = effect.get("stand_count")
+	return 0 if stands == null else int(stands)
 
 
 # The live value a charm's text does not show, as the state line the bridge reports, or "" when there is none.
