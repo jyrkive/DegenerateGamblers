@@ -91,6 +91,15 @@ func is_ready(ctx: Dictionary) -> bool:
 	return true
 
 
+func event_node(ctx: Dictionary) -> Variant:
+	var event = _event(ctx)
+	return event if is_instance_valid(event) else null
+
+
+func ends_event(action_id: String) -> bool:
+	return action_id == LEAVE_ACTION
+
+
 func decision(ctx: Dictionary) -> Dictionary:
 	var views = ctx["views"]
 	var event = _event(ctx)
