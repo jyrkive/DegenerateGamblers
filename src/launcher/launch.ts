@@ -53,7 +53,7 @@ export async function launchGame(options: LaunchOptions = {}, openLog?: GameLogO
   const writer = openLog?.(startedAt) ?? null;
   const logId = writer?.id ?? gameLogId(startedAt);
   const child = spawnGame(config, port);
-  const output = captureGameOutput(child, writer);
+  const output = captureGameOutput(child, writer, { headless: config.headless });
   const exitWatch = watchGameExit(child);
   const client = await connectOrKill(child, port, config, logId);
   const abandon = async (): Promise<void> => {

@@ -95,4 +95,57 @@ describe("captureGameOutput", () => {
     expect(store.readGameLog(writer.id)).toMatchObject({ exitCode: 0, runId: null });
     store.close();
   });
+
+  const BOOT_ERROR = [
+    'ERROR: Condition "p_factor <= 0" is true.',
+    "   at: set_content_scale_factor (scene/main/window.cpp:1774)",
+    "   GDScript backtrace (most recent call first):",
+    "       [0] set_window_size_and_scale_bc_godot_is_krangled (res://singletons/Utilities.gd:691)",
+    "       [1] resize_and_reposition (res://BootScene.gd:67)",
+    "       [2] _ready (res://BootScene.gd:16)",
+    "",
+  ].join("\n");
+
+  it("drops the headless boot error from the writer's text, but keeps it in the early text", async () => {
+    const { child, stdout, stderr } = fakeChild();
+    const { writer, appended } = recordingWriter();
+    const output = captureGameOutput(child, writer, { headless: true });
+
+    stdout.write("Game version:\n");
+    stderr.write(BOOT_ERROR.slice(0, 40));
+    stderr.write(BOOT_ERROR.slice(40));
+    stdout.write("Done loading\n");
+    await endStreams(stdout, stderr);
+    child.emit("close", 0);
+    await output.closed;
+
+    expect(appended.map(([, text]) => text).join("")).toBe("Game version:\nDone loading\n");
+    expect(output.earlyText()).toContain("p_factor <= 0");
+    expect(output.earlyText()).toContain("[2] _ready");
+  });
+
+  it("leaves the boot error alone when the game is not headless", async () => {
+    const { child, stdout, stderr } = fakeChild();
+    const { writer, appended } = recordingWriter();
+    captureGameOutput(child, writer, { headless: false });
+
+    stderr.write(BOOT_ERROR);
+    await endStreams(stdout, stderr);
+    child.emit("close", 0);
+
+    expect(appended.map(([, text]) => text).join("")).toBe(BOOT_ERROR);
+  });
+
+  it("stores a block cut short by the end of the stream, untouched", async () => {
+    const { child, stdout, stderr } = fakeChild();
+    const { writer, appended } = recordingWriter();
+    const output = captureGameOutput(child, writer, { headless: true });
+
+    stderr.write(BOOT_ERROR.slice(0, 60));
+    await endStreams(stdout, stderr);
+    child.emit("close", null);
+    await output.closed;
+
+    expect(appended).toEqual([["stderr", BOOT_ERROR.slice(0, 60)]]);
+  });
 });

@@ -81,6 +81,7 @@ The install dir (`E:\SteamLibrary\steamapps\common\Dungeons & Degenerate Gambler
 - **Steam:** the Steam client must be running. Achievements are allowed, so the bridge does not suppress Steam calls.
 - **After spawning:**
   - The launcher redirects the game's stdout and stderr to `output/logs/game-<timestamp>.log`.
+  - In a headless run the launcher drops one harmless engine error from the stored game log: the six-line `Condition "p_factor <= 0"` block the game's `BootScene` triggers because a headless display reports a 0x0 screen (`src/launcher/headless-noise.ts`). The match is exact, so any other error is kept, and the text used for the handshake's script-error check is not filtered.
   - It retries the TCP connection until it succeeds or a timeout expires (default 60 s), then calls `hello`.
   - Disposing the launch handle closes the connection and kills the process.
 

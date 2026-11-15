@@ -1,4 +1,5 @@
 import type { ChildProcess } from "node:child_process";
+import { createHeadlessNoiseFilter, type LogFilter } from "./headless-noise.js";
 
 // The game's stdout and stderr are piped to the launcher, which drains both at all times, so the game never blocks on
 // a full pipe. Each chunk goes to a GameLogWriter when the caller gives one (the log database does), and the early
@@ -25,11 +26,23 @@ export interface GameOutput {
   readonly closed: Promise<void>;
 }
 
-export function captureGameOutput(child: ChildProcess, writer: GameLogWriter | null): GameOutput {
+// A headless game's boot error is dropped from what the writer stores (see headless-noise.ts). The early text is not
+// filtered, so the script-error check sees the output as the game wrote it.
+export function captureGameOutput(
+  child: ChildProcess,
+  writer: GameLogWriter | null,
+  options: { headless?: boolean } = {},
+): GameOutput {
+  const filters: Record<GameLogStream, LogFilter> | null = options.headless === true
+    ? { stdout: createHeadlessNoiseFilter(), stderr: createHeadlessNoiseFilter() }
+    : null;
   let early: string[] | null = [];
   const onText = (stream: GameLogStream, text: string): void => {
     early?.push(text);
-    writer?.append(stream, text);
+    const stored = filters === null ? text : filters[stream].push(text);
+    if (stored !== "") {
+      writer?.append(stream, stored);
+    }
   };
   child.stdout?.setEncoding("utf8").on("data", (text: string) => {
     onText("stdout", text);
@@ -39,6 +52,14 @@ export function captureGameOutput(child: ChildProcess, writer: GameLogWriter | n
   });
   const closed = new Promise<void>((resolve) => {
     child.once("close", (code: number | null) => {
+      if (filters !== null) {
+        for (const stream of ["stdout", "stderr"] as const) {
+          const remaining = filters[stream].end();
+          if (remaining !== "") {
+            writer?.append(stream, remaining);
+          }
+        }
+      }
       writer?.finish(code);
       resolve();
     });
