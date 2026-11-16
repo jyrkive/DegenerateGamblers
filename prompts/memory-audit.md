@@ -10,6 +10,7 @@ You see the run state (deck with card text, charms, relics), the game log since 
 - Notes the game log or a card's text contradicts, e.g. advice to act after a card that stands by itself.
 - Static advice about dynamic situations.
 - Seed specific advice (chances of repeating a seed are nil)
+- Notes which clearly assume conditions which may not hold (e.g. having a certain card)
 - Notes that contradict each other, and notes that repeat the primer or the observation.
 - Notes longer than what they say.
 
