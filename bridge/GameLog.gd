@@ -443,7 +443,8 @@ func _diff_values(controller: Node, current: Dictionary, entries: Array[Dictiona
 		# Raising or lowering a foe card's value changes the odds of the foe busting later, so it is a benefit of the card that did it
 		# (the Victim Card, Break Limits, Queen of Wonderland). The foe's flexible cards adjusting themselves and its discard pile do not
 		# count. A face-down card counts too: the card effect rates are a hint at how strong each card is, whatever the agent could see.
-		if not bool(now["is_player"]) and str(now["pile"]) != PILE_DISCARD and not _is_flexible_adjustment(now, after):
+		# A change by a chained effect (_chained_change) is no benefit of the ended cause either.
+		if not bool(now["is_player"]) and str(now["pile"]) != PILE_DISCARD and not _is_flexible_adjustment(now, after) and not _chained_change(now):
 			foe_value_changed = true
 		# A card the agent cannot see has no value to report. The name is empty exactly for those: a face-down or
 		# shrouded card, the foe's hand, and the draw pile under the moon effect. A card that has just been drawn
@@ -565,7 +566,29 @@ func _cause_of(card: Dictionary) -> Dictionary:
 		# running effect the game has can take its place.
 		_cause = {}
 		return {}
+	# A change to a card that may be the next effect in the chain is not this cause's (see _chained_change).
+	if _chained_change(card):
+		return {}
 	return _cause
+
+
+# Whether a change to this card may be the effect of the next card in a chain, which the bridge cannot see. The game runs the
+# effects of a chain one after another, and the next one can run in the same frame in which the cause's effect ends, so the
+# bridge never sees its connection. The cause has ended (it was marked when its connection was gone), the card is not the
+# cause itself, and the card's own effect is of the same kind as the cause's: then the change is reported without a cause. The
+# Misprinted Card's stand round-up after The World XXI's stand was credited to The World this way (2026-11-16).
+func _chained_change(card: Dictionary) -> bool:
+	if _cause.is_empty() or not bool(_cause.get("ended", false)) or card.is_empty():
+		return false
+	if int(card["id"]) == int(_cause["id"]):
+		return false
+	var node: Variant = instance_from_id(int(card["id"]))
+	if not is_instance_valid(node) or not (node is Card) or not node.is_inside_tree() or node.is_queued_for_deletion():
+		return false
+	var resource: Variant = Utilities.get_effective_card_effect_resource(node)
+	if not is_instance_valid(resource):
+		return false
+	return (resource as Object).has_signal(str(_cause["effect_type"]) + "_completed")
 
 
 # Whether the cause is the card that has just landed, and so is the cause of its own play effect. It is so only in
@@ -720,6 +743,11 @@ func _track_causes(controller: Node) -> void:
 	if found.is_empty() or int(found["id"]) != _swept_cause:
 		_swept_cause = 0
 	if found.is_empty():
+		# The effect the game had running has finished and its connection is gone. The cause is kept for CAUSE_FRESH_FRAMES, because
+		# a change can still belong to it, but it is marked as ended so a chained effect can be told apart (_chained_change). A play
+		# effect's cause is not marked: the card that has just landed is the cause of its own play effect.
+		if not _cause.is_empty() and not bool(_cause.get("just_played", false)):
+			_cause["ended"] = true
 		return
 	# A card that has just landed is the cause of its own play effect, and that is known more exactly than the
 	# running effect, so it is kept.
