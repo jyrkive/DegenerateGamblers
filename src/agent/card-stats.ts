@@ -1,16 +1,18 @@
 // Card effect rates for the director (docs/architecture.md section 5.16): how often each card of the run's deck was
-// played, and how many beneficial effects its plays had, over the whole run.
+// played, how many beneficial effects its plays had, and in how many blackjack rounds it was owned, over the whole run.
 //
 // CardStatsTracker reads the card events of each act (ActResult.cardStats, section 3.1). A play is a player card entering
 // the play pile, and a handy card counts only when it was played from the sleeve. A benefit is credited to the latest play
 // of its card instance, and also to the play that created that card and the plays that created its creators, up the chain
 // (a create event links a new card to its creator's latest play). A benefit from an instance whose latest play was not
-// counted is dropped, with no credit up the chain. Each counted play is
-// persisted once its encounter has ended (kind "card_play"), and parseCardPlayRecords rebuilds the totals from those lines.
-// cardStatsReport turns the totals and the deck into the director's table; it is a pure function of its inputs.
+// counted is dropped, with no credit up the chain. A round is owned by each card id of the deck the closing act was taken
+// on (the regular cards count once per round under REGULAR_KEY). Each counted play is persisted once its encounter has
+// ended (kind "card_play"), and each encounter's rounds owned likewise (kind "card_owned"). parseCardRecords rebuilds the
+// totals from those lines. cardStatsReport turns the totals and the deck into the director's table; it is a pure function
+// of its inputs.
 import { z } from "zod";
 import type { CardStatEvent, CardView, Observation } from "../protocol/index.js";
-import type { ActInput } from "./stats.js";
+import { type ActInput, readLog } from "./stats.js";
 
 // The regular cards, as the user listed them (2026-11-13; ids from CardGroups.gd): the values -11 to 13 of spades, clubs,
 // diamonds, hearts and Nothing, and the J/Q/K, but not the aces, halves, pi, 21s or special face cards. The ids are written as
@@ -40,6 +42,8 @@ const REGULAR_IDS: ReadonlySet<string> = new Set(
   }),
 );
 const REGULAR_ROW = "Regular cards";
+// The key of the regular cards in the totals, for the rounds they were owned in. Card ids are three digits, so it cannot collide.
+const REGULAR_KEY = "regular";
 
 // The enablers of the blackjack (CardGroups and section 5.16): each earns 1 for enabling it, whatever its value.
 const ENABLER_IDS: ReadonlySet<string> = new Set(["074", "214", "069", "161", "162"]);
@@ -57,15 +61,28 @@ export const cardPlayRecordSchema = z.object({
 });
 export type CardPlayRecord = z.infer<typeof cardPlayRecordSchema>;
 
+// The rounds in which a card (or the regular cards, under REGULAR_KEY) was owned, counted for an encounter and written when it ends.
+export const cardOwnedRecordSchema = z.object({
+  kind: z.literal("card_owned"),
+  cardId: z.string(),
+  rounds: z.number().int().positive(),
+});
+export type CardOwnedRecord = z.infer<typeof cardOwnedRecordSchema>;
+
+export type CardRecord = CardPlayRecord | CardOwnedRecord;
+
+const cardRecordSchema = z.discriminatedUnion("kind", [cardPlayRecordSchema, cardOwnedRecordSchema]);
+
 export interface CardTotals {
   plays: number;
   benefits: number;
+  rounds: number;
 }
 
 export interface CardStatsOptions {
   // The stored records of earlier encounters, which rebuild the whole-run totals.
-  records?: readonly CardPlayRecord[];
-  persist?: (record: CardPlayRecord) => Promise<void>;
+  records?: readonly CardRecord[];
+  persist?: (record: CardRecord) => Promise<void>;
 }
 
 type CardPlayEvent = Extract<CardStatEvent, { type: "play" }>;
@@ -82,6 +99,12 @@ interface LatestPlay {
   play: OpenPlay | null;
 }
 
+// The rounds owned by a key, in the encounter in progress or in an ended encounter that is not persisted yet.
+interface OwnedRounds {
+  cardId: string;
+  rounds: number;
+}
+
 // Builds the whole-run card totals. Usage:
 //   observe(observation) for each observation the loop reads (it notices when an encounter ends);
 //   await recordAct({ observation, actionId, result }) for each act, with the observation it was taken on;
@@ -91,18 +114,25 @@ export class CardStatsTracker {
   private readonly latest = new Map<number, LatestPlay>();
   // The play that created each card instance, by the created instance: the creator's latest play when the create was seen.
   private readonly origin = new Map<number, OpenPlay>();
-  private readonly persist: ((record: CardPlayRecord) => Promise<void>) | null;
+  private readonly persist: ((record: CardRecord) => Promise<void>) | null;
   // The counted plays of the encounter in progress, and of ended encounters that are not persisted yet.
   private open: OpenPlay[] = [];
   private ended: OpenPlay[] = [];
+  // The rounds owned by each key in the encounter in progress, and those of ended encounters not persisted yet.
+  private readonly owned = new Map<string, number>();
+  private endedOwned: OwnedRounds[] = [];
   private encounter: string | null = null;
 
   constructor(options: CardStatsOptions = {}) {
     this.persist = options.persist ?? null;
     for (const record of options.records ?? []) {
       const total = this.totalOf(record.cardId);
-      total.plays += 1;
-      total.benefits += record.benefits;
+      if (record.kind === "card_play") {
+        total.plays += 1;
+        total.benefits += record.benefits;
+      } else {
+        total.rounds += record.rounds;
+      }
     }
   }
 
@@ -127,6 +157,7 @@ export class CardStatsTracker {
     for (const event of result.cardStats ?? []) {
       this.apply(event);
     }
+    this.ownRounds(before, roundsClosedBy(input));
     this.observe(result.observation);
     await this.flush();
   }
@@ -210,12 +241,24 @@ export class CardStatsTracker {
     }
   }
 
+  // Each round the act closed is owned by the deck's cards as the closing act's observation shows them: once per key, however
+  // many copies of the card the deck holds.
+  private ownRounds(before: Observation, closed: number): void {
+    if (closed === 0) {
+      return;
+    }
+    for (const key of ownedKeysOf(before.run?.deck ?? [])) {
+      this.totalOf(key).rounds += closed;
+      this.owned.set(key, (this.owned.get(key) ?? 0) + closed);
+    }
+  }
+
   private totalOf(cardId: string): CardTotals {
     const existing = this.totals.get(cardId);
     if (existing !== undefined) {
       return existing;
     }
-    const total: CardTotals = { plays: 0, benefits: 0 };
+    const total: CardTotals = { plays: 0, benefits: 0, rounds: 0 };
     this.totals.set(cardId, total);
     return total;
   }
@@ -223,20 +266,43 @@ export class CardStatsTracker {
   private endEncounter(): void {
     this.ended.push(...this.open);
     this.open = [];
+    for (const [cardId, rounds] of this.owned) {
+      this.endedOwned.push({ cardId, rounds });
+    }
+    this.owned.clear();
     this.latest.clear();
     this.origin.clear();
   }
 
   private async flush(): Promise<void> {
     const ended = this.ended;
+    const endedOwned = this.endedOwned;
     this.ended = [];
+    this.endedOwned = [];
     if (this.persist === null) {
       return;
     }
     for (const play of ended) {
       await this.persist({ kind: "card_play", cardId: play.cardId, benefits: play.benefits });
     }
+    for (const owned of endedOwned) {
+      await this.persist({ kind: "card_owned", cardId: owned.cardId, rounds: owned.rounds });
+    }
   }
+}
+
+// The rounds an act closed, counted as RoundStatsTracker counts them: one per round entry in its log, and none when the act
+// was taken outside an encounter.
+function roundsClosedBy(input: ActInput): number {
+  if (input.observation.encounter === null) {
+    return 0;
+  }
+  return readLog(input.result.log).filter((fact) => fact.kind === "round").length;
+}
+
+// The keys a deck owns a round by: each card id, with the regular cards all under REGULAR_KEY. Each key appears once.
+function ownedKeysOf(deck: readonly Pick<CardView, "id">[]): Set<string> {
+  return new Set(deck.map((card) => (REGULAR_IDS.has(card.id) ? REGULAR_KEY : card.id)));
 }
 
 // The benefits of a card's suit in a blackjack: 1 for each of the four suits, 4 for Everything (all_suits_at_once), 0 for
@@ -264,10 +330,10 @@ function encounterKeyOf(observation: Observation): string | null {
   return `${run.floor}:${String(run.encounterCount)}:${encounter.opponent.roomId}`;
 }
 
-// Rebuilds the totals from the stored lines. A line that does not match is skipped.
-export function parseCardPlayRecords(lines: readonly string[]): CardPlayRecord[] {
+// Rebuilds the totals from the stored lines. A line that does not match either kind is skipped.
+export function parseCardRecords(lines: readonly string[]): CardRecord[] {
   return lines.flatMap((line) => {
-    const parsed = cardPlayRecordSchema.safeParse(jsonOrNull(line));
+    const parsed = cardRecordSchema.safeParse(jsonOrNull(line));
     return parsed.success ? [parsed.data] : [];
   });
 }
@@ -296,10 +362,11 @@ export function cardStatsReport(
     names.set(card.id, card.name);
   }
   const rows: { name: string; total: CardTotals }[] = [];
-  const regular: CardTotals = { plays: 0, benefits: 0 };
+  // The regular cards' rounds are counted once per round in which any of them was owned, so they are read, not summed.
+  const regular: CardTotals = { plays: 0, benefits: 0, rounds: totals.get(REGULAR_KEY)?.rounds ?? 0 };
   let hasRegular = false;
   for (const [id, name] of names) {
-    const total = totals.get(id) ?? { plays: 0, benefits: 0 };
+    const total = totals.get(id) ?? { plays: 0, benefits: 0, rounds: 0 };
     if (REGULAR_IDS.has(id)) {
       hasRegular = true;
       regular.plays += total.plays;
@@ -317,9 +384,12 @@ export function cardStatsReport(
   }
   return [
     heading,
-    "| card | plays | beneficial effects | rate |",
-    "| --- | ---: | ---: | ---: |",
-    ...rows.map(({ name, total }) => `| ${name} | ${String(total.plays)} | ${String(total.benefits)} | ${rateText(total)} |`),
+    "| card | rounds owned | plays | beneficial effects | rate |",
+    "| --- | ---: | ---: | ---: | ---: |",
+    ...rows.map(
+      ({ name, total }) =>
+        `| ${name} | ${String(total.rounds)} | ${String(total.plays)} | ${String(total.benefits)} | ${rateText(total)} |`,
+    ),
   ].join("\n");
 }
 

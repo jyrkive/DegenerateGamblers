@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { ActResult, CardStatEvent, CardView, Observation } from "../protocol/index.js";
-import { CardStatsTracker, type CardPlayRecord, cardStatsReport, parseCardPlayRecords } from "./card-stats.js";
+import type { ActResult, CardStatEvent, CardView, LogEntry, Observation } from "../protocol/index.js";
+import { CardStatsTracker, type CardRecord, cardStatsReport, parseCardRecords } from "./card-stats.js";
 import type { ActInput } from "./stats.js";
 import { cardView, encounterState, makeObservation, runState, sideState } from "./test-support.js";
 
@@ -25,6 +25,12 @@ const NO_ENCOUNTER: Observation = makeObservation(2, []);
 function act(before: Observation, cardStats: CardStatEvent[], after: Observation = before): ActInput {
   const result: ActResult = { observation: after, log: [], cardStats };
   return { observation: before, actionId: "hit", result };
+}
+
+// One act that closes a round: its log holds the round entry, as the bridge writes it.
+function closeRound(before: Observation, cardStats: CardStatEvent[] = [], after: Observation = before): ActInput {
+  const log: LogEntry[] = [{ kind: "game", event: "round", text: "round", data: { winner: "you", damage: 0, blackjack: false } }];
+  return { observation: before, actionId: "stand", result: { observation: after, log, cardStats } };
 }
 
 function play(instance: number, cardId: string, from: "hand" | "draw pile" | "play pile" | "created" = "hand", handy = false): CardStatEvent {
@@ -54,15 +60,15 @@ describe("CardStatsTracker plays and benefits", () => {
     await tracker.recordAct(act(obs, [play(1, "152", "draw pile", true), benefit(1, "152")]));
     expect(tracker.counts.get("152")).toBeUndefined();
     await tracker.recordAct(act(obs, [play(2, "152", "hand", true), benefit(2, "152")]));
-    expect(tracker.counts.get("152")).toEqual({ plays: 1, benefits: 1 });
+    expect(tracker.counts.get("152")).toEqual({ plays: 1, benefits: 1, rounds: 0 });
   });
 
   it("credits every benefit event, so the rate can pass 100%", async () => {
     const tracker = new CardStatsTracker();
     const deck = [cardView("152", { name: "Bag" })];
     await tracker.recordAct(act(encounterObs(deck), [play(1, "152"), benefit(1, "152"), benefit(1, "152")]));
-    expect(tracker.counts.get("152")).toEqual({ plays: 1, benefits: 2 });
-    expect(tracker.report(encounterObs(deck))).toContain("| Bag | 1 | 2 | 200.0% |");
+    expect(tracker.counts.get("152")).toEqual({ plays: 1, benefits: 2, rounds: 0 });
+    expect(tracker.report(encounterObs(deck))).toContain("| Bag | 0 | 1 | 2 | 200.0% |");
   });
 
   it("drops a benefit whose instance has no counted play", async () => {
@@ -74,7 +80,7 @@ describe("CardStatsTracker plays and benefits", () => {
   it("counts a foe_stand benefit of the card that forced the foe to stand", async () => {
     const tracker = new CardStatsTracker();
     await tracker.recordAct(act(encounterObs(), [play(1, "129"), { type: "benefit", instance: 1, cardId: "129", kind: "foe_stand" }]));
-    expect(tracker.counts.get("129")).toEqual({ plays: 1, benefits: 1 });
+    expect(tracker.counts.get("129")).toEqual({ plays: 1, benefits: 1, rounds: 0 });
   });
 });
 
@@ -114,12 +120,12 @@ describe("CardStatsTracker blackjack", () => {
     const obs = encounterObs();
     await tracker.recordAct(act(obs, [play(7, "323", "hand")]));
     await tracker.recordAct(act(obs, [blackjack(blackjackCard(7, "323", "diamonds", 5, true))]));
-    expect(tracker.counts.get("323")).toEqual({ plays: 1, benefits: 4 });
+    expect(tracker.counts.get("323")).toEqual({ plays: 1, benefits: 4, rounds: 0 });
 
     const untriggered = new CardStatsTracker();
     await untriggered.recordAct(act(obs, [play(8, "323", "hand")]));
     await untriggered.recordAct(act(obs, [blackjack(blackjackCard(8, "323", "diamonds", 5))]));
-    expect(untriggered.counts.get("323")).toEqual({ plays: 1, benefits: 1 });
+    expect(untriggered.counts.get("323")).toEqual({ plays: 1, benefits: 1, rounds: 0 });
 
     const unplayed = new CardStatsTracker();
     await unplayed.recordAct(act(obs, [blackjack(blackjackCard(9, "323", "diamonds", 5, true))]));
@@ -131,14 +137,14 @@ describe("CardStatsTracker creators", () => {
   it("does not count the creation itself as a benefit of the creator", async () => {
     const tracker = new CardStatsTracker();
     await tracker.recordAct(act(encounterObs(), [play(1, "222"), create(1, "222", 2)]));
-    expect(tracker.counts.get("222")).toEqual({ plays: 1, benefits: 0 });
+    expect(tracker.counts.get("222")).toEqual({ plays: 1, benefits: 0, rounds: 0 });
   });
 
   it("credits a created card's benefit to the card's own play and to the play that created it", async () => {
     const tracker = new CardStatsTracker();
     await tracker.recordAct(act(encounterObs(), [play(1, "222"), create(1, "222", 2), play(2, "002", "created"), benefit(2, "002")]));
-    expect(tracker.counts.get("002")).toEqual({ plays: 1, benefits: 1 });
-    expect(tracker.counts.get("222")).toEqual({ plays: 1, benefits: 1 });
+    expect(tracker.counts.get("002")).toEqual({ plays: 1, benefits: 1, rounds: 0 });
+    expect(tracker.counts.get("222")).toEqual({ plays: 1, benefits: 1, rounds: 0 });
   });
 
   it("credits a blackjack payout of a created card up to its creator", async () => {
@@ -146,8 +152,8 @@ describe("CardStatsTracker creators", () => {
     const obs = encounterObs();
     await tracker.recordAct(act(obs, [play(1, "222"), create(1, "222", 2), play(2, "002", "created")]));
     await tracker.recordAct(act(obs, [blackjack(blackjackCard(2, "002", "all_suits_at_once", 5))]));
-    expect(tracker.counts.get("002")).toEqual({ plays: 1, benefits: 4 });
-    expect(tracker.counts.get("222")).toEqual({ plays: 1, benefits: 4 });
+    expect(tracker.counts.get("002")).toEqual({ plays: 1, benefits: 4, rounds: 0 });
+    expect(tracker.counts.get("222")).toEqual({ plays: 1, benefits: 4, rounds: 0 });
   });
 
   it("credits a benefit up the whole chain of creators", async () => {
@@ -162,16 +168,16 @@ describe("CardStatsTracker creators", () => {
         benefit(3, "004"),
       ]),
     );
-    expect(tracker.counts.get("004")).toEqual({ plays: 1, benefits: 1 });
-    expect(tracker.counts.get("003")).toEqual({ plays: 1, benefits: 1 });
-    expect(tracker.counts.get("002")).toEqual({ plays: 1, benefits: 1 });
+    expect(tracker.counts.get("004")).toEqual({ plays: 1, benefits: 1, rounds: 0 });
+    expect(tracker.counts.get("003")).toEqual({ plays: 1, benefits: 1, rounds: 0 });
+    expect(tracker.counts.get("002")).toEqual({ plays: 1, benefits: 1, rounds: 0 });
   });
 
   it("credits a benefit of a card taken from the foe to the card that took it", async () => {
     const tracker = new CardStatsTracker();
     await tracker.recordAct(act(encounterObs(), [play(1, "174"), create(1, "174", 2), play(2, "002", "play pile"), benefit(2, "002")]));
-    expect(tracker.counts.get("002")).toEqual({ plays: 1, benefits: 1 });
-    expect(tracker.counts.get("174")).toEqual({ plays: 1, benefits: 1 });
+    expect(tracker.counts.get("002")).toEqual({ plays: 1, benefits: 1, rounds: 0 });
+    expect(tracker.counts.get("174")).toEqual({ plays: 1, benefits: 1, rounds: 0 });
   });
 
   it("credits a blackjack payout of a card taken from the foe up to the card that took it", async () => {
@@ -179,8 +185,8 @@ describe("CardStatsTracker creators", () => {
     const obs = encounterObs();
     await tracker.recordAct(act(obs, [play(1, "174"), create(1, "174", 2), play(2, "002", "play pile")]));
     await tracker.recordAct(act(obs, [blackjack(blackjackCard(2, "002", "all_suits_at_once", 5))]));
-    expect(tracker.counts.get("002")).toEqual({ plays: 1, benefits: 4 });
-    expect(tracker.counts.get("174")).toEqual({ plays: 1, benefits: 4 });
+    expect(tracker.counts.get("002")).toEqual({ plays: 1, benefits: 4, rounds: 0 });
+    expect(tracker.counts.get("174")).toEqual({ plays: 1, benefits: 4, rounds: 0 });
   });
 
   it("drops a benefit of a created card whose latest play was not counted, with no credit up the chain", async () => {
@@ -190,18 +196,18 @@ describe("CardStatsTracker creators", () => {
     await tracker.recordAct(act(obs, [create(1, "002", 3), benefit(3, "003")]));
     expect(tracker.counts.get("152")).toBeUndefined();
     expect(tracker.counts.get("003")).toBeUndefined();
-    expect(tracker.counts.get("002")).toEqual({ plays: 1, benefits: 0 });
+    expect(tracker.counts.get("002")).toEqual({ plays: 1, benefits: 0, rounds: 0 });
   });
 
   it("links nothing when the creator has no counted play", async () => {
     const tracker = new CardStatsTracker();
     const obs = encounterObs();
     await tracker.recordAct(act(obs, [create(9, "002", 2), play(2, "003", "created"), benefit(2, "003")]));
-    expect(tracker.counts.get("003")).toEqual({ plays: 1, benefits: 1 });
+    expect(tracker.counts.get("003")).toEqual({ plays: 1, benefits: 1, rounds: 0 });
     expect(tracker.counts.get("002")).toBeUndefined();
 
     await tracker.recordAct(act(obs, [play(4, "152", "draw pile", true), create(4, "152", 5), play(5, "004", "created"), benefit(5, "004")]));
-    expect(tracker.counts.get("004")).toEqual({ plays: 1, benefits: 1 });
+    expect(tracker.counts.get("004")).toEqual({ plays: 1, benefits: 1, rounds: 0 });
     expect(tracker.counts.get("152")).toBeUndefined();
   });
 
@@ -210,12 +216,12 @@ describe("CardStatsTracker creators", () => {
     await tracker.recordAct(
       act(encounterObs(), [play(1, "002"), play(2, "003"), create(2, "003", 1), create(1, "002", 2), benefit(1, "002")]),
     );
-    expect(tracker.counts.get("002")).toEqual({ plays: 1, benefits: 1 });
-    expect(tracker.counts.get("003")).toEqual({ plays: 1, benefits: 1 });
+    expect(tracker.counts.get("002")).toEqual({ plays: 1, benefits: 1, rounds: 0 });
+    expect(tracker.counts.get("003")).toEqual({ plays: 1, benefits: 1, rounds: 0 });
   });
 
   it("persists the creator's play with the benefits its created cards earned", async () => {
-    const saved: CardPlayRecord[] = [];
+    const saved: CardRecord[] = [];
     const tracker = new CardStatsTracker({
       persist: (record) => {
         saved.push(record);
@@ -237,8 +243,8 @@ describe("CardStatsTracker creators", () => {
     await tracker.recordAct(act(obs, [play(1, "002"), create(1, "002", 2)]));
     await tracker.recordAct(act(obs, [], NO_ENCOUNTER));
     await tracker.recordAct(act(obs, [play(2, "003", "created"), benefit(2, "003")]));
-    expect(tracker.counts.get("003")).toEqual({ plays: 1, benefits: 1 });
-    expect(tracker.counts.get("002")).toEqual({ plays: 1, benefits: 0 });
+    expect(tracker.counts.get("003")).toEqual({ plays: 1, benefits: 1, rounds: 0 });
+    expect(tracker.counts.get("002")).toEqual({ plays: 1, benefits: 0, rounds: 0 });
   });
 });
 
@@ -259,18 +265,32 @@ describe("cardStatsReport", () => {
     await tracker.recordAct(
       act(obs, [play(1, "002"), benefit(1, "002"), play(2, "015"), play(3, "152", "hand", true), play(6, "153"), benefit(6, "153"), benefit(6, "153"), play(4, "197"), play(5, "271")]),
     );
+    await tracker.recordAct(closeRound(obs));
     const lines = tracker.report(obs).split("\n");
     expect(lines).toEqual([
       "### Card effect rates",
       "Whole run. Includes blackjack effects. The effects of cards created by another card are attributed to the source card, recursively.",
-      "| card | plays | beneficial effects | rate |",
-      "| --- | ---: | ---: | ---: |",
-      "| Zap | 1 | 2 | 200.0% |",
-      "| Bag | 1 | 0 | 0.0% |",
-      "| Axe | 0 | 0 | not played |",
-      "| Pocket | 0 | 0 | not played |",
-      "| Regular cards | 4 | 1 | 25.0% |",
+      "| card | rounds owned | plays | beneficial effects | rate |",
+      "| --- | ---: | ---: | ---: | ---: |",
+      "| Zap | 1 | 1 | 2 | 200.0% |",
+      "| Bag | 1 | 1 | 0 | 0.0% |",
+      "| Axe | 1 | 0 | 0 | not played |",
+      "| Pocket | 1 | 0 | 0 | not played |",
+      "| Regular cards | 1 | 4 | 1 | 25.0% |",
     ]);
+  });
+
+  it("writes the five-column header and a row in the same format", () => {
+    const totals = new Map([["152", { plays: 2, benefits: 3, rounds: 4 }]]);
+    expect(cardStatsReport(totals, [cardView("152", { name: "Bag" })])).toBe(
+      [
+        "### Card effect rates",
+        "Whole run. Includes blackjack effects. The effects of cards created by another card are attributed to the source card, recursively.",
+        "| card | rounds owned | plays | beneficial effects | rate |",
+        "| --- | ---: | ---: | ---: | ---: |",
+        "| Bag | 4 | 2 | 3 | 150.0% |",
+      ].join("\n"),
+    );
   });
 
   it("says so when the deck has no cards", () => {
@@ -284,9 +304,79 @@ describe("cardStatsReport", () => {
   });
 });
 
+describe("CardStatsTracker rounds owned", () => {
+  it("counts a closed round once for each distinct id in the deck", async () => {
+    const tracker = new CardStatsTracker();
+    await tracker.recordAct(closeRound(encounterObs([cardView("152"), cardView("152"), cardView("310")])));
+    expect(tracker.counts.get("152")?.rounds).toBe(1);
+    expect(tracker.counts.get("310")?.rounds).toBe(1);
+  });
+
+  it("takes the deck from the closing act's observation, so a card added after or removed before the round is not credited", async () => {
+    const tracker = new CardStatsTracker();
+    await tracker.recordAct(act(encounterObs([cardView("152"), cardView("310")]), []));
+    await tracker.recordAct(closeRound(encounterObs([cardView("152")]), [], encounterObs([cardView("152"), cardView("153")])));
+    expect(tracker.counts.get("152")?.rounds).toBe(1);
+    expect(tracker.counts.get("310")?.rounds).toBeUndefined();
+    expect(tracker.counts.get("153")?.rounds).toBeUndefined();
+  });
+
+  it("counts nothing for an act taken outside an encounter", async () => {
+    const tracker = new CardStatsTracker();
+    const outside = makeObservation(3, [], { run: runState("upward", 1, { deck: [cardView("152")] }) });
+    await tracker.recordAct(closeRound(outside));
+    expect(tracker.counts.get("152")).toBeUndefined();
+  });
+
+  it("counts the regular cards once per round, not once for each regular card", async () => {
+    const tracker = new CardStatsTracker();
+    const obs = encounterObs([cardView("002", { name: "Two of spades" }), cardView("003", { name: "Three of spades" }), cardView("152", { name: "Bag" })]);
+    await tracker.recordAct(closeRound(obs));
+    expect(tracker.counts.get("regular")?.rounds).toBe(1);
+    expect(tracker.report(obs)).toContain("| Regular cards | 1 | 0 | 0 | not played |");
+  });
+
+  it("shows a card that was owned but never played with its rounds owned", async () => {
+    const tracker = new CardStatsTracker();
+    const obs = encounterObs([cardView("310", { name: "Pocket" })]);
+    await tracker.recordAct(closeRound(obs));
+    expect(tracker.report(obs)).toContain("| Pocket | 1 | 0 | 0 | not played |");
+  });
+
+  it("persists the rounds owned at encounter end, and rebuilds them from the stored lines, skipping invalid ones", async () => {
+    const saved: CardRecord[] = [];
+    const tracker = new CardStatsTracker({
+      persist: (record) => {
+        saved.push(record);
+        return Promise.resolve();
+      },
+    });
+    const obs = encounterObs([cardView("152"), cardView("002")]);
+    await tracker.recordAct(closeRound(obs, [play(1, "152"), benefit(1, "152")]));
+    await tracker.recordAct(closeRound(obs));
+    await tracker.recordAct(act(obs, [], NO_ENCOUNTER));
+    expect(saved).toEqual([
+      { kind: "card_play", cardId: "152", benefits: 1 },
+      { kind: "card_owned", cardId: "152", rounds: 2 },
+      { kind: "card_owned", cardId: "regular", rounds: 2 },
+    ]);
+
+    const lines = [
+      "not json",
+      JSON.stringify({ kind: "card_owned", cardId: "002", rounds: 0 }),
+      JSON.stringify({ kind: "card_owned", cardId: "002" }),
+      ...saved.map((record) => JSON.stringify(record)),
+    ];
+    const resumed = new CardStatsTracker({ records: parseCardRecords(lines) });
+    expect(resumed.counts.get("regular")?.rounds).toBe(2);
+    expect(resumed.counts.get("152")).toEqual({ plays: 1, benefits: 1, rounds: 2 });
+    expect(resumed.report(obs)).toBe(tracker.report(obs));
+  });
+});
+
 describe("CardStatsTracker persistence", () => {
   it("persists each counted play with its benefits when its encounter ends, and rebuilds the totals from the stored lines", async () => {
-    const saved: CardPlayRecord[] = [];
+    const saved: CardRecord[] = [];
     const tracker = new CardStatsTracker({
       persist: (record) => {
         saved.push(record);
@@ -299,12 +389,12 @@ describe("CardStatsTracker persistence", () => {
     await tracker.recordAct(act(obs, [], NO_ENCOUNTER));
     expect(saved).toEqual([{ kind: "card_play", cardId: "002", benefits: 1 }]);
 
-    const resumed = new CardStatsTracker({ records: parseCardPlayRecords(saved.map((record) => JSON.stringify(record))) });
-    expect(resumed.counts.get("002")).toEqual({ plays: 1, benefits: 1 });
+    const resumed = new CardStatsTracker({ records: parseCardRecords(saved.map((record) => JSON.stringify(record))) });
+    expect(resumed.counts.get("002")).toEqual({ plays: 1, benefits: 1, rounds: 0 });
     expect(resumed.counts.get("152")).toBeUndefined();
   });
 
   it("skips a stored line that does not match", () => {
-    expect(parseCardPlayRecords(["not json", JSON.stringify({ kind: "round" })])).toEqual([]);
+    expect(parseCardRecords(["not json", JSON.stringify({ kind: "round" })])).toEqual([]);
   });
 });

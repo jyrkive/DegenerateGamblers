@@ -123,12 +123,12 @@ const BUCKETS = 10;
 
 // What a game log entry says, read from its data. Entries that are not hp, shield, bust or round, and entries whose
 // data does not match, are left out.
-type LogFact =
+export type LogFact =
   | { kind: "change"; side: Side; from: number; to: number }
   | { kind: "bust"; side: Side }
   | { kind: "round"; result: RoundResult | null };
 
-function readLog(log: readonly LogEntry[]): LogFact[] {
+export function readLog(log: readonly LogEntry[]): LogFact[] {
   const facts: LogFact[] = [];
   for (const entry of log) {
     if (entry.kind !== "game") {
