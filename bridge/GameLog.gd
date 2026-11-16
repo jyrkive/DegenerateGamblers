@@ -62,6 +62,23 @@ const ROUND_DAMAGE_MULTIPLIER_ID := "137"
 # The Treasure Vault (CardEffect323). Its blackjack modification moves the round's diamonds to everything once the card has
 # VAULT_TOKEN_NUMBER tokens, and the tokens are gone by the time damage_determined fires, so they are read before the phase.
 const VAULT_CARD_ID := "323"
+# The moves a card's own effect makes into the discard pile or the draw pile, by the card's id (docs/architecture.md section
+# 5.16). A move counts when the card lands in the named pile on the named side ("any" is either side) and the card's effect
+# made it. Dis-Card (148) and Cue Card (180) move a card the player picked. 134, 285, 211 and 221 move a picked card too
+# (CardEffect134.gd, CardEffect285.gd, CardEffect211.gd, CardEffect221.gd). 216, 250 and 275 sweep cards with no pick
+# (CardEffect216.gd, CardEffect250.gd, CardEffect275.gd): a sweep is one benefit per activation of its effect, however many
+# cards it moves, so "sweep" marks it.
+const CHOSEN_MOVE_BENEFITS := {
+	"148": {"kind": "discard", "pile": PILE_DISCARD, "side": "any"},
+	"180": {"kind": "return_to_draw", "pile": PILE_DRAW, "side": "any"},
+	"134": {"kind": "discard", "pile": PILE_DISCARD, "side": "player"},
+	"285": {"kind": "return_to_draw", "pile": PILE_DRAW, "side": "player"},
+	"211": {"kind": "return_to_draw", "pile": PILE_DRAW, "side": "foe"},
+	"221": {"kind": "return_to_draw", "pile": PILE_DRAW, "side": "foe"},
+	"216": {"kind": "discard", "pile": PILE_DISCARD, "side": "foe", "sweep": true},
+	"250": {"kind": "discard", "pile": PILE_DISCARD, "side": "player", "sweep": true},
+	"275": {"kind": "return_to_draw", "pile": PILE_DRAW, "side": "player", "sweep": true},
+}
 # How long a value change may still be attributed to the effect that caused it, in frames. The game's effect chains
 # run one effect at a time, with awaits between them, so a cause stays the best explanation for a short while. The
 # window is short on purpose: a cause that is too old is a wrong cause, and a wrong cause is worse than none.
@@ -72,7 +89,9 @@ const CAUSE_FRESH_FRAMES := 12
 # not connect to those two. A play effect is found by the card joining the play pile in the frame it lands, and after that by
 # the game's connection, which lasts until the effect is complete. A play effect can create a card and move it, which takes
 # longer than CAUSE_FRESH_FRAMES at normal game speed, so the connection keeps the cause fresh for that whole time. The click
-# effect is found by the bridge's own click. The start-of-encounter and start-of-turn effects are left out: they run when the
+# effect is found by the bridge's own click, and while it runs by the game's connection to clicked_effect_completed (made before
+# the effect is enacted, states/InputPlayPile.gd:23), which lasts for the whole effect, the player's choice included. The
+# start-of-encounter and start-of-turn effects are left out: they run when the
 # encounter begins, long before any card is in play, and a cause from then would be a wrong one.
 const TRACKED_EFFECTS := [
 	"play_effect",
@@ -83,6 +102,7 @@ const TRACKED_EFFECTS := [
 	"discard_effect",
 	"start_of_round_effect",
 	"sleeve_effect",
+	"clicked_effect",
 	"on_heal_effect",
 	"bust_limit_exceeded_effect",
 	"lethal_effect",
@@ -148,6 +168,9 @@ var _game_state: String = ""
 # charm), whose it was, the effect type and the frame it was seen in. The game records no cause of its own, so this
 # is how the bridge knows a card changed value because of the Victim Card.
 var _cause: Dictionary = {}
+# The sweep card whose activation has been credited (CHOSEN_MOVE_BENEFITS "sweep"). It is reset when that card's effect is no
+# longer found, or another card's is, and when the bridge clicks a card, so each activation is credited once.
+var _swept_cause := 0
 # The frame the bridge last saw, so a cause can be aged.
 var _frame := 0
 # The previous frame's card values, by card instance id. A card that is not in it has no baseline, so its first
@@ -298,6 +321,7 @@ func _forget_encounter() -> void:
 	_deck_cards = {}
 	# The cause of a value change belongs to the encounter it happened in, and the cards it named are gone.
 	_cause = {}
+	_swept_cause = 0
 	_values = {}
 
 
@@ -692,6 +716,9 @@ func _track_causes(controller: Node) -> void:
 	var found := _running_effect(player, true)
 	if found.is_empty():
 		found = _running_effect(opponent, false)
+	# A new activation of a sweep starts when its effect is no longer the one found.
+	if found.is_empty() or int(found["id"]) != _swept_cause:
+		_swept_cause = 0
 	if found.is_empty():
 		return
 	# A card that has just landed is the cause of its own play effect, and that is known more exactly than the
@@ -851,7 +878,9 @@ func _attribute_pending() -> void:
 			var exclude := int(pending["exclude"])
 			if exclude != 0 and exclude == int(cause["id"]):
 				continue
-			if kind == "create":
+			if kind == "moved":
+				_credit_chosen_move(pending, int(cause["id"]))
+			elif kind == "create":
 				_credit_create(int(cause["id"]), int(pending["created"]))
 			elif kind == "take":
 				_credit_take(int(cause["id"]), pending)
@@ -865,6 +894,28 @@ func _credit_cause(kind: String, id: int) -> void:
 	if not is_instance_valid(card):
 		return
 	_card_stats.append(_benefit_of(card, kind))
+
+
+# Credits a move to the cause when its table entry names the move: the card landed in the named pile on the named side. A sweep
+# credits its first qualifying move of an activation only (_swept_cause), so a sweep with no qualifying move credits nothing. The
+# discard phase is left out, because the game discards the played cards there itself.
+func _credit_chosen_move(pending: Dictionary, id: int) -> void:
+	if _game_state == DISCARD_STATE:
+		return
+	var card: Object = instance_from_id(id)
+	if not is_instance_valid(card):
+		return
+	var rule: Dictionary = CHOSEN_MOVE_BENEFITS.get(_effect_card_id(card), {})
+	if rule.is_empty() or str(rule["pile"]) != str(pending["pile"]):
+		return
+	var side := str(rule["side"])
+	if side != "any" and (side == "player") != bool(pending["is_player"]):
+		return
+	if bool(rule.get("sweep", false)):
+		if _swept_cause == id:
+			return
+		_swept_cause = id
+	_credit_cause(str(rule["kind"]), id)
 
 
 # A create event: the card that made a new card, and the new card's instance. The creator is the cause's card.
@@ -947,6 +998,18 @@ func _note_card_entry(id: int, now: Dictionary, from_pile: String, appeared: boo
 		_card_stats.append({"type": "play", "instance": id, "cardId": card_id, "from": from_pile, "handy": HANDY_IDS.has(card_id)})
 	elif not appeared and pile == PILE_HAND:
 		_pending.append({"kind": "to_sleeve", "exclude": id})
+
+
+# A card that landed in the discard pile or the draw pile, from any pile, or that changed side within the draw pile (221 sends a
+# card from the player's draw pile to the foe's). It is a benefit only of the card whose effect moved it (CHOSEN_MOVE_BENEFITS),
+# which _attribute_pending checks.
+func _note_chosen_move(id: int, was: Dictionary, now: Dictionary) -> void:
+	var pile := str(now["pile"])
+	if pile != PILE_DISCARD and pile != PILE_DRAW:
+		return
+	if pile == str(was["pile"]) and bool(was["is_player"]) == bool(now["is_player"]):
+		return
+	_pending.append({"kind": "moved", "exclude": id, "pile": pile, "is_player": bool(now["is_player"])})
 
 
 # A card that changed from the foe's side to the player's, in the same instance: the Business Card (174) and The Sun XIX (292) take
@@ -1489,6 +1552,7 @@ func _compare_cards(previous: Dictionary, current: Dictionary, entries: Array[Di
 		# A card that changed sides is noted whether or not its pile changed, so it is checked before the pile branch.
 		if previous.has(id):
 			_note_taken(int(id), previous[id], now)
+			_note_chosen_move(int(id), previous[id], now)
 		if not previous.has(id):
 			entries.append(_entry("card", "%s: %s appears in %s" % [now["who"], _visible_name(now["name"]), now["pile"]]))
 			_note_card_entry(int(id), now, "created", true)
@@ -1645,6 +1709,7 @@ func end_player_stand() -> void:
 # click completion signals, because the game reads their connection count (CardEffect239.gd:54, CardEffect301.gd:43,
 # 48, CardEffect304.gd:26). The bridge knows it did the click, so it records the cause itself.
 func note_own_click(card_or_charm: Object, is_player: bool) -> void:
+	_swept_cause = 0
 	_set_cause(card_or_charm, is_player, "clicked_effect")
 
 
