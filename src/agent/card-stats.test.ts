@@ -261,7 +261,8 @@ describe("cardStatsReport", () => {
     );
     const lines = tracker.report(obs).split("\n");
     expect(lines).toEqual([
-      "### Card effect rates (whole run, includes blackjack effects)",
+      "### Card effect rates",
+      "Whole run. Includes blackjack effects. The effects of cards created by another card are attributed to the source card, recursively.",
       "| card | plays | beneficial effects | rate |",
       "| --- | ---: | ---: | ---: |",
       "| Zap | 1 | 2 | 200.0% |",
@@ -273,7 +274,10 @@ describe("cardStatsReport", () => {
   });
 
   it("says so when the deck has no cards", () => {
-    expect(cardStatsReport(new Map(), [])).toBe("### Card effect rates (whole run, includes blackjack effects)\nNo cards in the deck.");
+    expect(cardStatsReport(new Map(), [])).toBe(`
+  ### Card effect rates
+  Whole run. Includes blackjack effects. The effects of cards created by another card are attributed to the source card, recursively.
+  No cards in the deck.`);
   });
 });
 
