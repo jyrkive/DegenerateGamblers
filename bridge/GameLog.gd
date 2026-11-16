@@ -542,13 +542,14 @@ func _value_entry(before: int, after: int, card: Dictionary) -> Dictionary:
 		return _entry("value", "%s: %s changed value %d -> %d" % [who, target, before, after])
 	var cause_name := _visible_name(_cause_name_now(cause))
 	var cause_is_player: bool = bool(cause["is_player"])
+	var verb: String = "raised" if after > before else "lowered"
 	if int(cause["id"]) == int(card["id"]):
 		# The card changed its own value: its own effect did it.
-		return _entry("value", "%s: %s raised its own value %d -> %d" % [who, cause_name, before, after])
+		return _entry("value", "%s: %s %s its own value %d -> %d" % [who, cause_name, verb, before, after])
 	# The cause is another card. "You" and "Foe" name whose card it was, as everywhere else in the log.
 	var cause_who := YOU if cause_is_player else FOE
 	var target_whose := "your" if bool(card["is_player"]) else "the foe's"
-	return _entry("value", "%s: %s raised the value of %s %s %d -> %d" % [cause_who, cause_name, target_whose, target, before, after])
+	return _entry("value", "%s: %s %s the value of %s %s %d -> %d" % [cause_who, cause_name, verb, target_whose, target, before, after])
 
 
 # Whether a flexible card has landed on one of its two values, which is the game's own adjustment (see _value_entry).

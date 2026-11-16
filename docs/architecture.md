@@ -611,7 +611,7 @@ User report (2026-10-17), after the first full agent run (`output/agent-runs/202
     - `Your 7 of Hearts changed value 3 -> 8` (no cause known)
     - `Foe: Ace of Diamonds changed value 11 -> 1 (flexible card, adjusted to avoid busting)` (no card cause at all)
     The wording is fixed:
-    - The **cause** is named when the bridge can name it, and "You" or "Foe" says whose card it was, as everywhere else in the log. A cause the agent cannot see is named as "a hidden card".
+    - The **cause** is named when the bridge can name it, and "You" or "Foe" says whose card it was, as everywhere else in the log. A cause the agent cannot see is named as "a hidden card". The verb is "raised" when the value went up and "lowered" when it went down, so a card that lowers another reads "Blood Donor lowered the value of your Queen of Hearts 10 -> 9".
     - The **target** is named by its visible view, and "a hidden card" when the target is hidden.
     - The **old and new values** are both given, because the agent cannot see the old one from a single observation: the card art still shows the printed number, and the observation is a snapshot.
   - **Fallbacks when the cause is not known.** A wrong cause is worse than none (the agent would act on it), so:
