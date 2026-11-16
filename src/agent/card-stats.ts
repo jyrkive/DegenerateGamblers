@@ -287,9 +287,10 @@ export function cardStatsReport(
   totals: ReadonlyMap<string, CardTotals>,
   deck: readonly Pick<CardView, "id" | "name">[],
 ): string {
-  const heading = `
-  ### Card effect rates
-  Whole run. Includes blackjack effects. The effects of cards created by another card are attributed to the source card, recursively.`;
+  const heading = [
+    "### Card effect rates",
+    "Whole run. Includes blackjack effects. The effects of cards created by another card are attributed to the source card, recursively.",
+  ].join("\n");
   const names = new Map<string, string>();
   for (const card of deck) {
     names.set(card.id, card.name);

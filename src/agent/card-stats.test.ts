@@ -274,10 +274,13 @@ describe("cardStatsReport", () => {
   });
 
   it("says so when the deck has no cards", () => {
-    expect(cardStatsReport(new Map(), [])).toBe(`
-  ### Card effect rates
-  Whole run. Includes blackjack effects. The effects of cards created by another card are attributed to the source card, recursively.
-  No cards in the deck.`);
+    expect(cardStatsReport(new Map(), [])).toBe(
+      [
+        "### Card effect rates",
+        "Whole run. Includes blackjack effects. The effects of cards created by another card are attributed to the source card, recursively.",
+        "No cards in the deck.",
+      ].join("\n"),
+    );
   });
 });
 
