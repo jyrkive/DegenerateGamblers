@@ -1,6 +1,6 @@
 {
   "backend": "ollama",
-  "model": "mimo-v2.6-flash",
+  "model": "mimo-v2.6-pro",
   "reasoningEffort": "medium",
   "maxOutputTokens": 65536,
   "temperature": null,
