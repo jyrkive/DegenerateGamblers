@@ -73,6 +73,13 @@ const VAULT_CARD_ID := "323"
 # The Fingerprint Card (CardEffect272.gd). Its clicked effect exploits the other cards of its owner's play pile one at a time, and a
 # benefit of an exploited card is also credited to the Fingerprint Card (_exploiter_of).
 const FINGERPRINT_CARD_ID := "272"
+# Four Mana Seven Seven (CardEffect150.gd). On its owner's turn it puts a 7 of Clubs, with origin 150, into the foe's play pile.
+const FOUR_MANA_SEVEN_SEVEN_ID := "150"
+# How many frames after a push by a player card the foe may go over its max score and still be that card's foe_bust benefit. A push
+# is the 7 of Clubs entering the foe's play pile, or the foe's score rising or its max score falling under a player card's cause.
+# Live runs show the 7's score rise 1 or 2 frames after the 7 lands, so this is a margin over that. A foe card that enters its own
+# play pile in between cancels the push (_note_foe_arrivals), so the window does not catch the foe's own draws.
+const FOE_BUST_PUSH_FRAMES := 10
 # The moves a card's own effect makes into the discard pile or the draw pile, by the card's id (docs/architecture.md section
 # 5.16). A move counts when the card lands in the named pile on the named side ("any" is either side) and the card's effect
 # made it. Dis-Card (148) and Cue Card (180) move a card the player picked. 134, 285, 211 and 221 move a picked card too
@@ -205,6 +212,10 @@ var _pending: Array[Dictionary] = []
 var _after_round := false
 # True when a flexible player card was moved to its low or high value this frame: the game's own adjustment, which is no benefit.
 var _flex_adjusted := false
+# The player card that last pushed the foe, by instance id and frame (_note_foe_arrivals, _note_foe_push). The foe going over its
+# max within FOE_BUST_PUSH_FRAMES of it is that card's foe_bust benefit (_credit_foe_bust). It is cleared by a bust, by any other
+# card the foe puts into its play pile (_note_foe_arrivals), and by the encounter ending.
+var _foe_push: Dictionary = {}
 # The Treasure Vault tokens of the player's play pile cards, by instance id, as they were before the after-round phase.
 var _vault_tokens: Dictionary = {}
 
@@ -336,6 +347,7 @@ func _forget_encounter() -> void:
 	_charms = {}
 	_burns = {}
 	_last_player_burn = {}
+	_foe_push = {}
 	_played = {}
 	_pending_burns = []
 	_pending = []
@@ -408,6 +420,7 @@ func _track_encounter(controller: Node, entries: Array[Dictionary], run_deck: Di
 	_collect_burns(player, run_deck)
 	_collect_burns(opponent, _side_deck_ids(opponent))
 	if _encounter_known:
+		_note_foe_arrivals(controller, player, _cards, cards)
 		_compare_side(entries, "you", YOU, _side_values["you"], values["you"])
 		_compare_side(entries, "foe", FOE, _side_values["foe"], values["foe"])
 		_compare_cards(_cards, cards, entries)
@@ -682,6 +695,9 @@ func _compare_side(entries: Array[Dictionary], key: String, who: String, previou
 		_compare_value(entries, key + "|score", "score", word + " score", int(previous["score"]), int(current["score"]), false)
 	_compare_value(entries, key + "|maxscore", "score", word + " max score", int(previous["maxscore"]), int(current["maxscore"]), false)
 	_pend_side_benefits(key, previous, current)
+	if key == "foe":
+		_note_foe_push(previous, current)
+		_credit_foe_bust(previous, current)
 
 
 # One value's change, in the frame it happens. Score and max score tick during animations, so a score that changes
@@ -1114,6 +1130,74 @@ func _unbusted(previous: Dictionary, current: Dictionary) -> bool:
 	if not (previous.has("score") and current.has("score")):
 		return false
 	return int(previous["score"]) > int(previous["maxscore"]) and int(current["score"]) <= int(current["maxscore"]) and int(current.get("cards", 0)) > 0
+
+
+# A card the foe puts into its play pile this frame. The 7 of Clubs that Four Mana Seven Seven puts there on the player's own turn
+# is a push by that card, the card whose start-of-turn effect is running (_start_of_turn_card). The game enacts the start-of-turn
+# effects of the acting side's play pile one at a time and connects the running one's completion signal (states/StartOfTurnActions.gd),
+# so the card is found by that connection. Any other card the foe gets is its own doing, and it cancels a push made before it: the
+# foe's own start-of-turn effects add their cards to its play pile, and a bust after them is the foe's own.
+func _note_foe_arrivals(controller: Node, player: Node, previous: Dictionary, current: Dictionary) -> void:
+	for id in current:
+		var now: Dictionary = current[id]
+		if bool(now["is_player"]) or str(now["pile"]) != PILE_PLAY:
+			continue
+		if previous.has(id) and str(previous[id]["pile"]) == PILE_PLAY:
+			continue
+		var card: Object = instance_from_id(int(id))
+		if is_instance_valid(card) and str(card.get("origin_card_id")) == FOUR_MANA_SEVEN_SEVEN_ID and not _after_round and controller.get("current_player") == player:
+			var owner := _start_of_turn_card(player)
+			if owner != 0:
+				_foe_push = {"id": owner, "frame": _frame}
+				continue
+		# Any other card the foe puts into its play pile is its own doing (its draw, or its own start-of-turn effect), so a push
+		# before it is no longer what busts the foe after it.
+		_foe_push = {}
+
+
+# The instance id of the player's play-pile card whose start-of-turn effect is running, or 0 when none is. Only the running
+# effect's resource has its completion signal connected.
+func _start_of_turn_card(player: Node) -> int:
+	for card in _play_pile(player):
+		if not is_instance_valid(card) or _effect_card_id(card) != FOUR_MANA_SEVEN_SEVEN_ID:
+			continue
+		var resource: Variant = Utilities.get_effective_card_effect_resource(card)
+		if not is_instance_valid(resource):
+			continue
+		var effect: Object = resource
+		if effect.has_signal("start_of_turn_effect_completed") and not effect.get_signal_connection_list("start_of_turn_effect_completed").is_empty():
+			return int(card.get_instance_id())
+	return 0
+
+
+# A player card pushes the foe when the foe's score rises or its max score falls while a player card is the cause. A rise with no
+# player card behind it, such as the foe's own draw, is no push.
+func _note_foe_push(previous: Dictionary, current: Dictionary) -> void:
+	if _after_round:
+		return
+	var cause := _cause_of({})
+	if not _is_benefit_cause(cause):
+		return
+	var rose: bool = previous.has("score") and current.has("score") and int(current["score"]) > int(previous["score"])
+	if rose or int(current["maxscore"]) < int(previous["maxscore"]):
+		_foe_push = {"id": int(cause["id"]), "frame": _frame}
+
+
+# The foe going over its max score within FOE_BUST_PUSH_FRAMES of a push is that card's foe_bust benefit. The bust is the score
+# crossing its max in this frame, which the game's bust rule makes (ScoreCard.update_score assigns the score and emits the bust in one
+# call). A bust with no push in that window is no benefit, and one push is spent by the first bust it explains.
+func _credit_foe_bust(previous: Dictionary, current: Dictionary) -> void:
+	if _after_round or not (previous.has("score") and current.has("score")):
+		return
+	if not (int(previous["score"]) <= int(previous["maxscore"]) and int(current["score"]) > int(current["maxscore"])):
+		return
+	var push := _foe_push
+	_foe_push = {}
+	if push.is_empty() or _frame - int(push["frame"]) > FOE_BUST_PUSH_FRAMES:
+		return
+	var card: Object = instance_from_id(int(push["id"]))
+	if is_instance_valid(card):
+		_card_stats.append(_benefit_of(card, "foe_bust"))
 
 
 # The Treasure Vault's tokens, read in every frame outside the after-round phase. Its blackjack modification removes them in
