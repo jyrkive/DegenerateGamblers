@@ -55,6 +55,11 @@ const UNBUST_BURN_FRAMES := 60
 const OPPOSING_BURNER_IDS := ["155", "190", "230", "240", "279", "282", "283"]
 # The Glitched Card (CardEffect166), which runs the effect of the card it copied.
 const GLITCHED_CARD_ID := "166"
+# The state the game is in while a hit is resolved. Its hit effects run there, and the next card is drawn in the same call stack.
+const INPUT_HIT_STATE := "InputHit"
+# Cards that change their own value when they are hit: The Plate of Escardgot (CardEffect261.gd, lowers itself by 1), Dancing Queen
+# (232, cycles its value) and Non-Fungible Card (255, random decrease). The Glitched Card (166) is resolved through its copy.
+const SELF_CHANGING_HIT_IDS := ["232", "255", "261"]
 # The cards that count as played only from the sleeve: CardGroups.gd HANDY. A handy card drawn into play bounces back to the
 # sleeve by its own effect, which is neither a play nor a benefit (docs/architecture.md section 5.16).
 const HANDY_IDS := ["152", "161", "162", "163", "167", "188", "238", "239", "249", "250", "251", "310"]
@@ -456,8 +461,9 @@ func _diff_values(controller: Node, current: Dictionary, entries: Array[Dictiona
 		# Raising or lowering a foe card's value changes the odds of the foe busting later, so it is a benefit of the card that did it
 		# (the Victim Card, Break Limits, Queen of Wonderland). The foe's flexible cards adjusting themselves and its discard pile do not
 		# count. A face-down card counts too: the card effect rates are a hint at how strong each card is, whatever the agent could see.
-		# A change by a chained effect (_chained_change) is no benefit of the ended cause either.
-		if not bool(now["is_player"]) and str(now["pile"]) != PILE_DISCARD and not _is_flexible_adjustment(now, after) and not _chained_change(now):
+		# A change by a chained effect (_chained_change) is no benefit of the ended cause either, and neither is a foe card
+		# changing its own value on a hit (_changes_itself_on_hit).
+		if not bool(now["is_player"]) and str(now["pile"]) != PILE_DISCARD and not _is_flexible_adjustment(now, after) and not _chained_change(now) and not _changes_itself_on_hit(now):
 			foe_value_changed = true
 		# A card the agent cannot see has no value to report. The name is empty exactly for those: a face-down or
 		# shrouded card, the foe's hand, and the draw pile under the moon effect. A card that has just been drawn
@@ -550,6 +556,11 @@ func _value_entry(before: int, after: int, card: Dictionary) -> Dictionary:
 	# and no card effect sets a flexible card to exactly its low or high value.
 	if after != before and _is_flexible_adjustment(card, after):
 		return _entry("value", "%s: %s changed value %d -> %d (flexible card, adjusted to avoid busting)" % [who, target, before, after])
+	# A card that changes its own value on a hit is named as its own cause. The cause the bridge would find is the card just
+	# drawn, which is still face down.
+	if _changes_itself_on_hit(card):
+		var self_verb: String = "raised" if after > before else "lowered"
+		return _entry("value", "%s: %s %s its own value %d -> %d" % [who, target, self_verb, before, after])
 	var cause := _cause_of(card)
 	if cause.is_empty():
 		return _entry("value", "%s: %s changed value %d -> %d" % [who, target, before, after])
@@ -584,6 +595,18 @@ func _cause_of(card: Dictionary) -> Dictionary:
 	if _chained_change(card):
 		return {}
 	return _cause
+
+
+# Whether this card changes its own value on a hit (see SELF_CHANGING_HIT_IDS). The game runs the hit effects in InputHit, then
+# draws the next card in the same call stack, so the bridge never sees the effect's connection, and the cause it would find is
+# the card just drawn, which is still face down.
+func _changes_itself_on_hit(card: Dictionary) -> bool:
+	if _game_state != INPUT_HIT_STATE or str(card["pile"]) != PILE_PLAY:
+		return false
+	var node: Variant = instance_from_id(int(card["id"]))
+	if not is_instance_valid(node) or not (node is Card) or not node.is_inside_tree() or node.is_queued_for_deletion():
+		return false
+	return SELF_CHANGING_HIT_IDS.has(_effect_card_id(node))
 
 
 # Whether a change to this card may be the effect of the next card in a chain, which the bridge cannot see. The game runs the
