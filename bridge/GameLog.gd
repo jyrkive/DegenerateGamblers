@@ -624,6 +624,7 @@ func _side_snapshot(side: Node) -> Dictionary:
 		"chips": int(side.get("chips")),
 		"advantage": int(side.get("advantage")),
 		"maxscore": int(score_card.get("max_score")) if score_card != null else 0,
+		"cards": _play_pile(side).size(),
 	}
 	# The score is hidden while the side is moon-shrouded, so it is compared only when it is shown in both frames.
 	if side.get("moon_shroud_effect_active") != true:
@@ -1068,11 +1069,12 @@ func _pend_side_benefits(key: String, previous: Dictionary, current: Dictionary)
 		_pend_if(int(current["maxscore"]) < int(previous["maxscore"]), "foe_max_score")
 
 
-# Whether a score came back under its max score this frame, from over it. A score hidden in either frame is not compared.
+# Whether a score came back under its max score this frame, from over it. A score hidden in either frame is not compared. A score
+# that falls to 0 with no card left in the play pile is the round's reset of the play pile, not an unbust. A card such as Get Out of Jail Free (167) can still tie the score to 0 with cards in the play pile, and that is an unbust.
 func _unbusted(previous: Dictionary, current: Dictionary) -> bool:
 	if not (previous.has("score") and current.has("score")):
 		return false
-	return int(previous["score"]) > int(previous["maxscore"]) and int(current["score"]) <= int(current["maxscore"])
+	return int(previous["score"]) > int(previous["maxscore"]) and int(current["score"]) <= int(current["maxscore"]) and int(current.get("cards", 0)) > 0
 
 
 # The Treasure Vault's tokens, read in every frame outside the after-round phase. Its blackjack modification removes them in
