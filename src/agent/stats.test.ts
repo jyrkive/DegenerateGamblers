@@ -77,7 +77,12 @@ function roundEnd(winner: "you" | "foe" | null, extra: { blackjack?: boolean; yo
 
 // One act: the observation it was taken on, the action, and the result (the observation after it is `after`, which
 // defaults to the same state).
-function actInput(before: Observation, actionId: string, log: LogEntry[] = [], extra: { after?: Observation; odds?: HitOdds } = {}): ActInput {
+function actInput(
+  before: Observation,
+  actionId: string,
+  log: LogEntry[] = [],
+  extra: { after?: Observation; odds?: HitOdds; hiddenBusts?: ("you" | "foe")[] } = {},
+): ActInput {
   return {
     observation: before,
     actionId,
@@ -85,6 +90,7 @@ function actInput(before: Observation, actionId: string, log: LogEntry[] = [], e
       observation: extra.after ?? before,
       log,
       ...(extra.odds === undefined ? {} : { odds: extra.odds }),
+      ...(extra.hiddenBusts === undefined ? {} : { hiddenBusts: extra.hiddenBusts }),
     },
   };
 }
@@ -205,6 +211,21 @@ describe("RoundStatsTracker hits and stands", () => {
         sleeveAccess: "none",
       },
     ]);
+  });
+});
+
+describe("RoundStatsTracker hidden busts", () => {
+  it("counts a bust the game hid under a moon shroud as the player's bust, and a hidden foe bust as no bust of the player's", async () => {
+    const tracker = new RoundStatsTracker();
+    const before = encounterObs();
+    await play(tracker, [
+      actInput(before, "hit", [roundEnd("foe")], { odds: odds({ bustCount: 3, drawCount: 10 }), hiddenBusts: ["you"] }),
+      actInput(before, "hit", [roundEnd("you")], { odds: odds({ bustCount: 3, drawCount: 10 }), hiddenBusts: ["foe"] }),
+    ]);
+    const [first, second] = tracker.rounds;
+    expect(first?.hits).toEqual([{ bustChance: 0.3, busted: true, shrouded: false }]);
+    expect(first?.result?.youBusted).toBe(false);
+    expect(second?.hits).toEqual([{ bustChance: 0.3, busted: false, shrouded: false }]);
   });
 });
 

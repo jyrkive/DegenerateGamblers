@@ -417,6 +417,9 @@ func _settle_after_action(id: int, start_seq: int, timeout_ms: int, odds: Varian
 			var card_stats: Array = taken["card_stats"]
 			if not card_stats.is_empty():
 				result["cardStats"] = card_stats
+			var hidden_busts: Array = taken["hidden_busts"]
+			if not hidden_busts.is_empty():
+				result["hiddenBusts"] = hidden_busts
 			if odds != null:
 				result["odds"] = odds
 			return _ok(id, result)

@@ -193,6 +193,9 @@ var _frame := 0
 var _values: Dictionary = {}
 # The card events of the act so far (ActResult.cardStats, docs/architecture.md section 3.1). finish_act takes them.
 var _card_stats: Array[Dictionary] = []
+# The busts the game hid from the player: a side that was moon-shrouded when it busted, before the after-round phase. "you" or
+# "foe". finish_act takes them. They are no log entry; they reach the agent nowhere, only the round statistics (ActResult.hiddenBusts).
+var _hidden_busts: Array[String] = []
 # The benefits and creations waiting for their cause. They are credited once the frame's values are read (_attribute_pending),
 # to the card whose effect is the cause. exclude is the instance a card moved or appeared as, which cannot be its own benefit
 # or its own creator (0 for none). A "create" entry names the instance that appeared in created: it is a link, not a benefit.
@@ -275,8 +278,8 @@ func _section_add_us(section: String, usec: int) -> void:
 
 
 # Ends an act's log: the value entries that ended where they started are dropped, the rest lose their internal fields,
-# and the open values are forgotten, so the next act starts its own entries. Returns {log, card_stats}: the entries, and the
-# act's card events (ActResult.cardStats), which are taken with it.
+# and the open values are forgotten, so the next act starts its own entries. Returns {log, card_stats, hidden_busts}: the
+# entries, the act's card events (ActResult.cardStats) and the busts the game hid (ActResult.hiddenBusts), taken with it.
 func finish_act(act_log: Array[Dictionary]) -> Dictionary:
 	_settle_moves(true)
 	_settle_burns()
@@ -290,7 +293,9 @@ func finish_act(act_log: Array[Dictionary]) -> Dictionary:
 	_played.clear()
 	var card_stats := _card_stats.duplicate()
 	_card_stats = []
-	return {"log": entries, "card_stats": card_stats}
+	var hidden_busts := _hidden_busts.duplicate()
+	_hidden_busts = []
+	return {"log": entries, "card_stats": card_stats, "hidden_busts": hidden_busts}
 
 
 # Writes the text of the burns whose cause was not known when they were seen. The cause is a card the other side
@@ -1976,11 +1981,23 @@ func _result_stood(controller: Variant, key: String) -> bool:
 
 
 func _on_player_busted() -> void:
-	_signalled.append(_entry("bust", "You busted", {"side": "you"}))
+	_bust_signalled(PLAYER_NODE, "you", _entry("bust", "You busted", {"side": "you"}))
 
 
 func _on_opponent_busted() -> void:
-	_signalled.append(_entry("bust", "Foe busted", {"side": "foe"}))
+	_bust_signalled(OPPONENT_NODE, "foe", _entry("bust", "Foe busted", {"side": "foe"}))
+
+
+# A moon-shrouded side's bust is hidden from the player: the game shows neither its score nor its bust while the shroud is on,
+# and it reveals the busts at the round's end (AfterRoundPhase, which the round entry reports). So the bust is no log entry
+# while the shroud is on; it is kept as a hidden bust for the round statistics only.
+func _bust_signalled(side_name: String, side: String, entry: Dictionary) -> void:
+	var controller := _live_controller()
+	var side_node: Node = controller.get_node_or_null(side_name) if controller != null else null
+	if is_instance_valid(side_node) and side_node.get("moon_shroud_effect_active") == true and str(controller.get("current_state")) != AFTER_ROUND_NODE:
+		_hidden_busts.append(side)
+		return
+	_signalled.append(entry)
 
 
 func _on_damage_determined(round_result: Dictionary) -> void:

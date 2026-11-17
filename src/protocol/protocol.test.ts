@@ -439,6 +439,23 @@ describe("protocol schemas", () => {
     expect(actResultSchema.safeParse({ observation, log: [], odds: { ...odds, next: { ...odds.next, busts: 1 } } }).success).toBe(false);
   });
 
+  it("accepts the busts the game hid from the player, as you or foe, and rejects any other side", () => {
+    const observation = {
+      seq: 3,
+      settled: true,
+      phase: "encounter",
+      decision: null,
+      run: null,
+      encounter: null,
+      dialogue: null,
+      realtime: null,
+      eventState: null,
+    };
+    expect(actResultSchema.safeParse({ observation, log: [], hiddenBusts: ["foe"] }).success).toBe(true);
+    expect(actResultSchema.safeParse({ observation, log: [], hiddenBusts: ["you", "foe"] }).success).toBe(true);
+    expect(actResultSchema.safeParse({ observation, log: [], hiddenBusts: ["bob"] }).success).toBe(false);
+  });
+
   it("accepts the card events of an act, with the Treasure Vault flag, and rejects an unknown kind or source", () => {
     const observation = {
       seq: 3,

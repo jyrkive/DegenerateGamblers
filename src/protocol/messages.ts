@@ -155,6 +155,9 @@ export const actResultSchema = z.object({
   log: z.array(logEntrySchema),
   odds: hitOddsSchema.optional(),
   cardStats: z.array(cardStatEventSchema).optional(),
+  // The busts the game hid from the player (a moon-shrouded side, before the round's end). Hindsight for the round
+  // statistics only: the log does not carry them, and the agent never sees them.
+  hiddenBusts: z.array(z.enum(["you", "foe"])).optional(),
 });
 export type ActResult = z.infer<typeof actResultSchema>;
 

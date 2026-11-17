@@ -366,10 +366,12 @@ export class RoundStatsTracker {
       return;
     }
     const facts = readLog(result.log);
-    const youBusted = facts.some(
-      (fact) =>
-        (fact.kind === "bust" && fact.side === "you") || (fact.kind === "round" && fact.result?.youBusted === true),
-    );
+    // A bust hidden by a moon shroud has no log fact; the bridge reports it as a hidden bust for these statistics.
+    const youBusted =
+      facts.some(
+        (fact) =>
+          (fact.kind === "bust" && fact.side === "you") || (fact.kind === "round" && fact.result?.youBusted === true),
+      ) || result.hiddenBusts?.includes("you") === true;
     this.open.where ??= whereOf(before);
     recordDecision(this.open, { before, encounter, actionId, result, youBusted });
 
