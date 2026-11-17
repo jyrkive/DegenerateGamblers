@@ -1,6 +1,6 @@
 {
   "backend": "ollama",
-  "model": "mimo-v2.6-pro",
+  "model": "mimo-v2.6-flash",
   "reasoningEffort": "medium",
   "maxOutputTokens": 65536,
   "temperature": null,
@@ -18,8 +18,19 @@
   "maxConsecutiveRejections": 5,
   "maxDecisions": 3000,
   "stopAfterFloors": null,
-  "maxCostUsdPerRun": 5,
-  "pricing": {},
+  "maxCostUsdPerRun": 3,
+  "pricing": {
+    "mimo-v2.6-flash": {
+      "inputUsdPerMTok": 0.14,
+      "cachedInputUsdPerMTok": 0.0028,
+      "outputUsdPerMTok": 0.28
+    },
+    "mimo-v2.6-pro": {
+      "inputUsdPerMTok": 0.435,
+      "cachedInputUsdPerMTok": 0.0036,
+      "outputUsdPerMTok": 0.87
+    }
+  },
   "requestTimeoutMs": 600000,
   "httpRetries": 5,
   "promptFiles": [
@@ -51,11 +62,11 @@
   },
   "direction": {
     "enabled": true,
-    "model": null,
+    "model": "mimo-v2.6-pro",
     "reasoningEffort": null,
-    "auditModel": null,
+    "auditModel": "mimo-v2.6-flash",
     "auditReasoningEffort": null,
-    "searchModel": null,
+    "searchModel": "mimo-v2.6-flash",
     "promptFiles": [
       "prompts/direction.md",
       "prompts/game-primer.md"
