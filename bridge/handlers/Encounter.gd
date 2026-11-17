@@ -281,6 +281,10 @@ func _can_activate(ctx: Dictionary, card: Variant) -> bool:
 	var views = ctx["views"]
 	if player == null or not is_instance_valid(card) or int(player.advantage) <= 0:
 		return false
+	# A shrouded or face-down card is never offered: the game accepts a click on it, but the player cannot see
+	# what the card is and the action label would name it.
+	if card.get("card_shrouded") == true or card.get("card_facedown") == true:
+		return false
 	var resource = card.get("card_effect_resource")
 	if not is_instance_valid(resource) or not views.has_effect(resource, CLICKED_EFFECT):
 		return false
