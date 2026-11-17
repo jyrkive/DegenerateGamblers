@@ -277,8 +277,14 @@ describe("loadAgentConfig direction", () => {
 });
 
 describe("loadAgentConfig pricing", () => {
-  it("loads the committed config with an empty price table", async () => {
-    expect((await loadAgentConfig(join(REPO_ROOT, "config", "agent.json"))).pricing).toEqual({});
+  it("loads the committed config with a price table whose entries are all nonnegative", async () => {
+    // The committed prices change with the model, so this checks only the shape: every entry is a nonnegative price.
+    const config = await loadAgentConfig(join(REPO_ROOT, "config", "agent.json"));
+    for (const price of Object.values(config.pricing)) {
+      expect(price.inputUsdPerMTok).toBeGreaterThanOrEqual(0);
+      expect(price.cachedInputUsdPerMTok).toBeGreaterThanOrEqual(0);
+      expect(price.outputUsdPerMTok).toBeGreaterThanOrEqual(0);
+    }
   });
 
   it("accepts a price per model with nonnegative token prices", async () => {
