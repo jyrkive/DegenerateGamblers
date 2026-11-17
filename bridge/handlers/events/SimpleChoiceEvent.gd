@@ -42,13 +42,13 @@ const TARGET_ARRAYS := {
 	"EVENT_COUNTERFEITER_INCREASE_DECREASE_CHOICE_TWO_NAME": "standard_card_ids_that_can_be_decreased",
 }
 
-# Layoffs shows, beside each option, the set that option burns (EventLayoffs.gd:137-161): Keep Left burns the right
-# set, Keep Right burns the left set and Mass Layoffs burns both. The option text is unchanged.
+# Layoffs shows, beside each option, the cards its text names: Keep Left keeps the left set, Keep Right keeps the right set
+# and Mass Layoffs removes both (EventLayoffs.gd:137-161). The option text is unchanged.
 const LAYOFFS_EVENT := "EventLayoffs"
 const LAYOFFS_DEAL_SIZE := 6
 const LAYOFFS_OPTION_SETS := {
-	"EVENT_LAYOFFS_CHOICE_ONE_NAME": ["right_set"],
-	"EVENT_LAYOFFS_CHOICE_TWO_NAME": ["left_set"],
+	"EVENT_LAYOFFS_CHOICE_ONE_NAME": ["left_set"],
+	"EVENT_LAYOFFS_CHOICE_TWO_NAME": ["right_set"],
 	"EVENT_LAYOFFS_CHOICE_THREE_NAME": ["left_set", "right_set"],
 }
 

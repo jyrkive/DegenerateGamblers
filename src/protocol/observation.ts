@@ -46,7 +46,7 @@ export const roomViewSchema = z.object({
 });
 export type RoomView = z.infer<typeof roomViewSchema>;
 
-// Layoffs options carry the cards that option burns, shown beside the option text.
+// Layoffs options carry the cards the option's text names: the kept set for Keep Left and Keep Right, both removed sets for Mass Layoffs.
 export const textOptionViewSchema = z.object({
   name: z.string(),
   text: z.string(),

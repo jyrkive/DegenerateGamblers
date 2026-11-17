@@ -246,12 +246,12 @@ describe("protocol schemas", () => {
     expect(decisionSchema.safeParse({ ...base, offers: [{ kind: "card", id: "305" }] }).success).toBe(false);
   });
 
-  it("accepts the cards an option burns and the cards shown above the options", () => {
+  it("accepts the cards an option names and the cards shown above the options", () => {
     const parsed = decisionSchema.safeParse({
       phase: "event",
       prompt: "Choose one.",
       actions: [{ id: "event:1", label: "Keep Left" }],
-      options: [{ name: "Keep Left", text: "Burns the right set.", cards: [card] }],
+      options: [{ name: "Keep Left", text: "Keeps the left set.", cards: [card] }],
       shownCards: [{ label: "Cards at risk", cards: [card, card] }],
     });
     expect(parsed.success).toBe(true);
