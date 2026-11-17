@@ -118,6 +118,7 @@ export const cardBenefitEventSchema = z.object({
   instance: z.number().int(),
   cardId: z.string(),
   kind: z.enum(cardBenefitKinds),
+  exploitedBy: z.number().int().optional(),
 });
 
 export const cardCreateEventSchema = z.object({
@@ -125,6 +126,7 @@ export const cardCreateEventSchema = z.object({
   instance: z.number().int(),
   cardId: z.string(),
   created: z.number().int(),
+  exploitedBy: z.number().int().optional(),
 });
 
 export const blackjackCardSchema = z.object({

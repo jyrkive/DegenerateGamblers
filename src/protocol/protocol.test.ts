@@ -479,6 +479,19 @@ describe("protocol schemas", () => {
     expect(cardStatEventSchema.safeParse({ type: "blackjack", cards: [{ ...blackjack.cards[1], vaultTriggered: "yes" }] }).success).toBe(false);
   });
 
+  it("accepts an exploitedBy integer on a benefit or create event, absent or present, and rejects a string or a non-integer one", () => {
+    const benefit = { type: "benefit", instance: 12, cardId: "154", kind: "chips" };
+    const create = { type: "create", instance: 15, cardId: "310", created: 16 };
+    expect(cardStatEventSchema.safeParse(benefit).success).toBe(true);
+    expect(cardStatEventSchema.safeParse({ ...benefit, exploitedBy: 11 }).success).toBe(true);
+    expect(cardStatEventSchema.safeParse({ ...benefit, exploitedBy: "11" }).success).toBe(false);
+    expect(cardStatEventSchema.safeParse({ ...benefit, exploitedBy: 11.5 }).success).toBe(false);
+    expect(cardStatEventSchema.safeParse(create).success).toBe(true);
+    expect(cardStatEventSchema.safeParse({ ...create, exploitedBy: 11 }).success).toBe(true);
+    expect(cardStatEventSchema.safeParse({ ...create, exploitedBy: "11" }).success).toBe(false);
+    expect(cardStatEventSchema.safeParse({ ...create, exploitedBy: 11.5 }).success).toBe(false);
+  });
+
   it("accepts a whole charm id for dev_add_charm and rejects a non-integral one", () => {
     expect(devAddCharmParamsSchema.safeParse({ id: 51 }).success).toBe(true);
     expect(devAddCharmParamsSchema.safeParse({ id: 51, timeoutMs: 500 }).success).toBe(true);

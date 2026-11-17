@@ -4,8 +4,10 @@
 // CardStatsTracker reads the card events of each act (ActResult.cardStats, section 3.1). A play is a player card entering
 // the play pile, and a handy card counts only when it was played from the sleeve. A benefit is credited to the latest play
 // of its card instance, and also to the play that created that card and the plays that created its creators, up the chain
-// (a create event links a new card to its creator's latest play). A benefit from an instance whose latest play was not
-// counted is dropped, with no credit up the chain. A round is owned by each card id of the deck the closing act was taken
+// (a create event links a new card to its creator's latest play). A benefit caused by an exploit (exploitedBy, section 5.16)
+// is also credited to the latest play of the Fingerprint Card that exploited the card, and up the chains of both cards: a
+// created card made during an exploit links the exploiter too, so its later benefits reach the Fingerprint Card as well. A
+// benefit from an instance whose latest play was not counted is dropped, with no credit at all. A round is owned by each card id of the deck the closing act was taken
 // on (the regular cards count once per round under REGULAR_KEY). Each counted play is persisted once its encounter has
 // ended (kind "card_play"), and each encounter's rounds owned likewise (kind "card_owned"). parseCardRecords rebuilds the
 // totals from those lines. cardStatsReport turns the totals and the deck into the director's table; it is a pure function
@@ -94,6 +96,13 @@ interface OpenPlay {
   benefits: number;
 }
 
+// The link from a created card instance to the play that created it. The exploiter is the latest play of the Fingerprint Card
+// whose exploit made the creation, or null when there was none or that play was not counted.
+interface Origin {
+  creator: OpenPlay;
+  exploiter: OpenPlay | null;
+}
+
 // The latest play of a card instance, or null when that play was not counted.
 interface LatestPlay {
   play: OpenPlay | null;
@@ -112,8 +121,9 @@ interface OwnedRounds {
 export class CardStatsTracker {
   private readonly totals = new Map<string, CardTotals>();
   private readonly latest = new Map<number, LatestPlay>();
-  // The play that created each card instance, by the created instance: the creator's latest play when the create was seen.
-  private readonly origin = new Map<number, OpenPlay>();
+  // The play that created each card instance, by the created instance: the creator's latest play when the create was seen, and
+  // the exploiter's latest play when the create was made during an exploit.
+  private readonly origin = new Map<number, Origin>();
   private readonly persist: ((record: CardRecord) => Promise<void>) | null;
   // The counted plays of the encounter in progress, and of ended encounters that are not persisted yet.
   private open: OpenPlay[] = [];
@@ -173,10 +183,10 @@ export class CardStatsTracker {
         this.play(event);
         return;
       case "benefit":
-        this.credit(event.instance, 1);
+        this.credit(event.instance, 1, event.exploitedBy);
         return;
       case "create":
-        this.link(event.instance, event.created);
+        this.link(event.instance, event.created, event.exploitedBy);
         return;
       case "blackjack":
         for (const card of event.cards) {
@@ -199,14 +209,16 @@ export class CardStatsTracker {
   }
 
   // A card made another card. The new card's benefits are credited to the creator's latest play as well. A creator with no
-  // counted play links nothing, and a new card with no link loses any link an earlier instance of its id had.
-  private link(creator: number, created: number): void {
+  // counted play links nothing, and a new card with no link loses any link an earlier instance of its id had. A creation
+  // made during an exploit (exploitedBy) also links the exploiter's latest play, so the new card's benefits reach it too.
+  private link(creator: number, created: number, exploitedBy?: number): void {
     const play = this.latest.get(creator)?.play ?? null;
     if (play === null) {
       this.origin.delete(created);
       return;
     }
-    this.origin.set(created, play);
+    const exploiter = exploitedBy === undefined ? null : (this.latest.get(exploitedBy)?.play ?? null);
+    this.origin.set(created, { creator: play, exploiter });
   }
 
   // A blackjack pays each card of the play pile: an enabler 1, and a card of value above 0 its suit's benefits (1 for the
@@ -220,22 +232,45 @@ export class CardStatsTracker {
     }
   }
 
-  // Credits a benefit to the latest play of its instance, then to the plays up its chain of creators. The chain stops at a
-  // play with no origin, and at an instance already visited, which guards against a cycle.
-  private credit(instance: number, amount: number): void {
+  // Credits a benefit to the latest play of its instance, then to the plays up its links: each play's creator, and its
+  // exploiter when the creation was made during an exploit. With exploitedBy, the benefit was caused by that Fingerprint Card's
+  // exploit of the instance, so the Fingerprint Card's latest play is credited too, and its own links are walked. Each play is
+  // credited once, and each instance is walked once, which guards against a cycle. A benefit whose instance has no counted
+  // latest play is dropped. An uncounted exploiter gets nothing, and the exploited card is still credited.
+  private credit(instance: number, amount: number, exploitedBy?: number): void {
     const play = this.latest.get(instance)?.play ?? null;
     if (play === null || amount <= 0) {
       return;
     }
-    const chain: OpenPlay[] = [play];
-    const visited = new Set<number>([instance]);
-    let creator = this.origin.get(instance);
-    while (creator !== undefined && !visited.has(creator.instance)) {
-      visited.add(creator.instance);
-      chain.push(creator);
-      creator = this.origin.get(creator.instance);
+    const targets: OpenPlay[] = [];
+    const visited = new Set<number>();
+    const walk: OpenPlay[] = [];
+    const visit = (target: OpenPlay): void => {
+      if (visited.has(target.instance)) {
+        return;
+      }
+      visited.add(target.instance);
+      targets.push(target);
+      walk.push(target);
+    };
+    visit(play);
+    if (exploitedBy !== undefined) {
+      const exploiter = this.latest.get(exploitedBy)?.play ?? null;
+      if (exploiter !== null) {
+        visit(exploiter);
+      }
     }
-    for (const target of chain) {
+    // A for-of loop also visits the plays pushed while it runs, so every link up the chains is walked.
+    for (const current of walk) {
+      const origin = this.origin.get(current.instance);
+      if (origin !== undefined) {
+        visit(origin.creator);
+        if (origin.exploiter !== null) {
+          visit(origin.exploiter);
+        }
+      }
+    }
+    for (const target of targets) {
       target.benefits += amount;
       this.totalOf(target.cardId).benefits += amount;
     }

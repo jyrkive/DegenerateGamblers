@@ -37,12 +37,12 @@ function play(instance: number, cardId: string, from: "hand" | "draw pile" | "pl
   return { type: "play", instance, cardId, from, handy };
 }
 
-function benefit(instance: number, cardId: string): CardStatEvent {
-  return { type: "benefit", instance, cardId, kind: "chips" };
+function benefit(instance: number, cardId: string, exploitedBy?: number): CardStatEvent {
+  return { type: "benefit", instance, cardId, kind: "chips", ...(exploitedBy === undefined ? {} : { exploitedBy }) };
 }
 
-function create(instance: number, cardId: string, created: number): CardStatEvent {
-  return { type: "create", instance, cardId, created };
+function create(instance: number, cardId: string, created: number, exploitedBy?: number): CardStatEvent {
+  return { type: "create", instance, cardId, created, ...(exploitedBy === undefined ? {} : { exploitedBy }) };
 }
 
 function blackjackCard(instance: number, cardId: string, suit: string, value: number, vaultTriggered = false): BlackjackCard {
@@ -245,6 +245,113 @@ describe("CardStatsTracker creators", () => {
     await tracker.recordAct(act(obs, [play(2, "003", "created"), benefit(2, "003")]));
     expect(tracker.counts.get("003")).toEqual({ plays: 1, benefits: 1, rounds: 0 });
     expect(tracker.counts.get("002")).toEqual({ plays: 1, benefits: 0, rounds: 0 });
+  });
+});
+
+describe("CardStatsTracker exploits", () => {
+  // The Fingerprint Card (272) is instance 1, and Dark Flower (154) is instance 2, the card it exploits.
+  const deck = [cardView("272", { name: "Fingerprint" }), cardView("154", { name: "Dark Flower" })];
+
+  it("credits an exploit-caused benefit to the exploited card and to the Fingerprint Card, without counting the Fingerprint's play again", async () => {
+    const tracker = new CardStatsTracker();
+    await tracker.recordAct(act(encounterObs(deck), [play(1, "272"), play(2, "154"), benefit(2, "154", 1)]));
+    expect(tracker.counts.get("154")).toEqual({ plays: 1, benefits: 1, rounds: 0 });
+    expect(tracker.counts.get("272")).toEqual({ plays: 1, benefits: 1, rounds: 0 });
+  });
+
+  it("credits a benefit with no exploitedBy to the card only (regression)", async () => {
+    const tracker = new CardStatsTracker();
+    await tracker.recordAct(act(encounterObs(deck), [play(1, "272"), play(2, "154"), benefit(2, "154")]));
+    expect(tracker.counts.get("154")).toEqual({ plays: 1, benefits: 1, rounds: 0 });
+    expect(tracker.counts.get("272")).toEqual({ plays: 1, benefits: 0, rounds: 0 });
+  });
+
+  it("does not credit a later benefit of the exploited card that the exploit did not cause", async () => {
+    const tracker = new CardStatsTracker();
+    const obs = encounterObs(deck);
+    await tracker.recordAct(act(obs, [play(1, "272"), play(2, "154"), benefit(2, "154", 1)]));
+    await tracker.recordAct(act(obs, [benefit(2, "154")]));
+    expect(tracker.counts.get("154")).toEqual({ plays: 1, benefits: 2, rounds: 0 });
+    expect(tracker.counts.get("272")).toEqual({ plays: 1, benefits: 1, rounds: 0 });
+  });
+
+  it("credits an exploit-caused benefit to the exploited card only when the Fingerprint Card's play was not counted", async () => {
+    const tracker = new CardStatsTracker();
+    await tracker.recordAct(act(encounterObs(deck), [play(1, "272", "draw pile", true), play(2, "154"), benefit(2, "154", 1)]));
+    expect(tracker.counts.get("154")).toEqual({ plays: 1, benefits: 1, rounds: 0 });
+    expect(tracker.counts.get("272")).toBeUndefined();
+  });
+
+  it("credits a card created during an exploit, and its later benefit, to the created card, the exploited creator and the Fingerprint Card", async () => {
+    const tracker = new CardStatsTracker();
+    const obs = encounterObs([...deck, cardView("002", { name: "Two of spades" })]);
+    await tracker.recordAct(act(obs, [play(1, "272"), play(2, "154"), create(2, "154", 3, 1), play(3, "002", "created"), benefit(3, "002")]));
+    expect(tracker.counts.get("002")).toEqual({ plays: 1, benefits: 1, rounds: 0 });
+    expect(tracker.counts.get("154")).toEqual({ plays: 1, benefits: 1, rounds: 0 });
+    expect(tracker.counts.get("272")).toEqual({ plays: 1, benefits: 1, rounds: 0 });
+  });
+
+  it("credits a benefit of a card created by the created card, without an exploit, to the Fingerprint Card too", async () => {
+    const tracker = new CardStatsTracker();
+    const obs = encounterObs([...deck, cardView("002", { name: "Two of spades" }), cardView("003", { name: "Three of spades" })]);
+    await tracker.recordAct(
+      act(obs, [
+        play(1, "272"),
+        play(2, "154"),
+        create(2, "154", 3, 1),
+        play(3, "002", "created"),
+        create(3, "002", 4),
+        play(4, "003", "created"),
+        benefit(4, "003"),
+      ]),
+    );
+    expect(tracker.counts.get("003")).toEqual({ plays: 1, benefits: 1, rounds: 0 });
+    expect(tracker.counts.get("002")).toEqual({ plays: 1, benefits: 1, rounds: 0 });
+    expect(tracker.counts.get("154")).toEqual({ plays: 1, benefits: 1, rounds: 0 });
+    expect(tracker.counts.get("272")).toEqual({ plays: 1, benefits: 1, rounds: 0 });
+  });
+
+  it("passes an exploit's benefits up to the card that created the Fingerprint Card", async () => {
+    const tracker = new CardStatsTracker();
+    const obs = encounterObs([...deck, cardView("222", { name: "Creator" })]);
+    await tracker.recordAct(act(obs, [play(5, "222"), create(5, "222", 1), play(1, "272", "created"), play(2, "154"), benefit(2, "154", 1)]));
+    expect(tracker.counts.get("222")).toEqual({ plays: 1, benefits: 1, rounds: 0 });
+    expect(tracker.counts.get("272")).toEqual({ plays: 1, benefits: 1, rounds: 0 });
+    expect(tracker.counts.get("154")).toEqual({ plays: 1, benefits: 1, rounds: 0 });
+  });
+
+  it("credits each play once when the links loop back, and each instance is walked once", async () => {
+    const tracker = new CardStatsTracker();
+    const obs = encounterObs(deck);
+    await tracker.recordAct(
+      act(obs, [play(1, "272"), play(2, "154"), create(1, "272", 2), create(2, "154", 1, 1), benefit(2, "154", 1)]),
+    );
+    expect(tracker.counts.get("154")).toEqual({ plays: 1, benefits: 1, rounds: 0 });
+    expect(tracker.counts.get("272")).toEqual({ plays: 1, benefits: 1, rounds: 0 });
+  });
+
+  it("drops an exploit-caused benefit of a card whose latest play was not counted, with no credit to the Fingerprint Card", async () => {
+    const tracker = new CardStatsTracker();
+    await tracker.recordAct(act(encounterObs(deck), [play(1, "272"), play(2, "154", "draw pile", true), benefit(2, "154", 1)]));
+    expect(tracker.counts.get("154")).toBeUndefined();
+    expect(tracker.counts.get("272")).toEqual({ plays: 1, benefits: 0, rounds: 0 });
+  });
+
+  it("persists the Fingerprint Card's play with the exploit benefits it earned", async () => {
+    const saved: CardRecord[] = [];
+    const tracker = new CardStatsTracker({
+      persist: (record) => {
+        saved.push(record);
+        return Promise.resolve();
+      },
+    });
+    const obs = encounterObs(deck);
+    await tracker.recordAct(act(obs, [play(1, "272"), play(2, "154"), benefit(2, "154", 1)]));
+    await tracker.recordAct(act(obs, [], NO_ENCOUNTER));
+    expect(saved).toEqual([
+      { kind: "card_play", cardId: "272", benefits: 1 },
+      { kind: "card_play", cardId: "154", benefits: 1 },
+    ]);
   });
 });
 

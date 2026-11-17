@@ -62,6 +62,9 @@ const ROUND_DAMAGE_MULTIPLIER_ID := "137"
 # The Treasure Vault (CardEffect323). Its blackjack modification moves the round's diamonds to everything once the card has
 # VAULT_TOKEN_NUMBER tokens, and the tokens are gone by the time damage_determined fires, so they are read before the phase.
 const VAULT_CARD_ID := "323"
+# The Fingerprint Card (CardEffect272.gd). Its clicked effect exploits the other cards of its owner's play pile one at a time, and a
+# benefit of an exploited card is also credited to the Fingerprint Card (_exploiter_of).
+const FINGERPRINT_CARD_ID := "272"
 # The moves a card's own effect makes into the discard pile or the draw pile, by the card's id (docs/architecture.md section
 # 5.16). A move counts when the card lands in the named pile on the named side ("any" is either side) and the card's effect
 # made it. Dis-Card (148) and Cue Card (180) move a card the player picked. 134, 285, 211 and 221 move a picked card too
@@ -771,9 +774,13 @@ func _is_fresh_cause(found: Dictionary) -> bool:
 
 # The card or charm of a side whose effect is running now, with the effect type. The game connects to the effect's
 # completion signal before it enacts the effect, so the connected signal names the effect that is running.
+#
+# The Fingerprint Card is the last choice. While it exploits a card, both have a connected effect, and the exploited card is the
+# cause of its own benefit. The Fingerprint Card has no benefit of its own, so it is found only when nothing else is.
 func _running_effect(side: Node, is_player: bool) -> Dictionary:
 	if not is_instance_valid(side):
 		return {}
+	var fingerprint: Dictionary = {}
 	for card in _side_cards(side):
 		if not is_instance_valid(card):
 			continue
@@ -783,7 +790,7 @@ func _running_effect(side: Node, is_player: bool) -> Dictionary:
 		var effect_type := _connected_effect(resource)
 		if effect_type == "" or (_after_round and not AFTER_ROUND_EFFECTS.has(effect_type)):
 			continue
-		return {
+		var found: Dictionary = {
 			"id": int(card.get_instance_id()),
 			"is_player": is_player,
 			"is_card": true,
@@ -792,6 +799,10 @@ func _running_effect(side: Node, is_player: bool) -> Dictionary:
 			"frame": _frame,
 			"just_played": false,
 		}
+		if _effect_card_id(card) != FINGERPRINT_CARD_ID:
+			return found
+		if fingerprint.is_empty():
+			fingerprint = found
 	for charm in _charm_list(side):
 		if not is_instance_valid(charm):
 			continue
@@ -807,7 +818,7 @@ func _running_effect(side: Node, is_player: bool) -> Dictionary:
 			"frame": _frame,
 			"just_played": false,
 		}
-	return {}
+	return fingerprint
 
 
 # The effect type whose completion signal the game has connected on this resource, or "" when it has connected
@@ -952,7 +963,11 @@ func _credit_create(id: int, created: int) -> void:
 	var card: Object = instance_from_id(id)
 	if not is_instance_valid(card):
 		return
-	_card_stats.append({"type": "create", "instance": id, "cardId": str(card.get("card_id")), "created": created})
+	var entry: Dictionary = {"type": "create", "instance": id, "cardId": str(card.get("card_id")), "created": created}
+	var exploiter: int = _exploiter_of(card)
+	if exploiter != 0:
+		entry["exploitedBy"] = exploiter
+	_card_stats.append(entry)
 
 
 # A card the player took from the foe (_note_taken). When it landed in the play pile its play is counted, as _note_card_entry
@@ -965,9 +980,39 @@ func _credit_take(taker: int, pending: Dictionary) -> void:
 	_credit_create(taker, taken)
 
 
-# A benefit event for a card: its instance, its card id and the kind of benefit.
+# The instance id of the Fingerprint Card whose exploit is running on this card, or 0 when none is. The Fingerprint Card appends each
+# card it exploits to its exploited_cards before the click, and clears the list when it ends. It stays connected while it runs.
+func _exploiter_of(card: Object) -> int:
+	if not is_instance_valid(card) or not (card is Node) or not _is_card_node(card):
+		return 0
+	var side: Node = (card as Node).get_parent()
+	if not is_instance_valid(side):
+		return 0
+	for candidate in _side_cards(side):
+		if not is_instance_valid(candidate) or candidate == card:
+			continue
+		if _effect_card_id(candidate) != FINGERPRINT_CARD_ID:
+			continue
+		var resource: Variant = Utilities.get_effective_card_effect_resource(candidate)
+		if not is_instance_valid(resource) or _connected_effect(resource) == "":
+			continue
+		var exploited: Variant = resource.get("exploited_cards")
+		if typeof(exploited) != TYPE_ARRAY:
+			continue
+		for exploited_card in exploited:
+			if is_instance_valid(exploited_card) and exploited_card == card:
+				return int(candidate.get_instance_id())
+	return 0
+
+
+# A benefit event for a card: its instance, its card id and the kind of benefit. A benefit caused by an exploit names the
+# Fingerprint Card that made it, as exploitedBy.
 func _benefit_of(card: Object, kind: String) -> Dictionary:
-	return {"type": "benefit", "instance": int(card.get_instance_id()), "cardId": str(card.get("card_id")), "kind": kind}
+	var benefit: Dictionary = {"type": "benefit", "instance": int(card.get_instance_id()), "cardId": str(card.get("card_id")), "kind": kind}
+	var exploiter: int = _exploiter_of(card)
+	if exploiter != 0:
+		benefit["exploitedBy"] = exploiter
+	return benefit
 
 
 # Adds a pending benefit when it occurred. exclude is the instance a card moved, which cannot be its own benefit.

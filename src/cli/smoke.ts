@@ -346,7 +346,14 @@ async function actOnce(run: SmokeRun, observation: Observation, actionId: string
     try {
       const result = await run.client.act(actionId);
       run.countAction(actionId);
-      await run.record({ kind: "result", seq: observation.seq, log: result.log });
+      // The card events are stored only when the act carried some, so records of other acts keep their shape.
+      const cardStats = result.cardStats ?? [];
+      await run.record({
+        kind: "result",
+        seq: observation.seq,
+        log: result.log,
+        ...(cardStats.length > 0 ? { cardStats } : {}),
+      });
       return { kind: "ok", observation: result.observation };
     } catch (error: unknown) {
       if (!(error instanceof BridgeError)) {
