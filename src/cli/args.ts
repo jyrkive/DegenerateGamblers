@@ -39,6 +39,9 @@ export interface EventTestOptions {
   addCards: string[];
   // Lucky charm ids to give the player before the room is entered, after addCards, in the order given.
   addCharms: number[];
+  // The engine's time scale and animation speed for the run. The defaults are the fast test speeds, which the agent never runs at.
+  timeScale: number;
+  animationSpeed: number;
   policy: SmokePolicy;
   seed: number | undefined;
 }
@@ -459,6 +462,8 @@ function parseEventTestOptions(args: readonly string[]): EventTestOptions {
     chips: undefined,
     addCards: [],
     addCharms: [],
+    timeScale: DEFAULT_EVENT_TEST_TIME_SCALE,
+    animationSpeed: DEFAULT_EVENT_TEST_ANIMATION_SPEED,
     policy: DEFAULT_EVENT_TEST_POLICY,
     seed: undefined,
   };
@@ -467,6 +472,14 @@ function parseEventTestOptions(args: readonly string[]): EventTestOptions {
     switch (flag) {
       case "--room":
         options.room = readValue(args, index, flag);
+        index += 1;
+        break;
+      case "--time-scale":
+        options.timeScale = parsePositiveNumber(readValue(args, index, flag), flag);
+        index += 1;
+        break;
+      case "--animation-speed":
+        options.animationSpeed = parsePositiveNumber(readValue(args, index, flag), flag);
         index += 1;
         break;
       case "--chips":

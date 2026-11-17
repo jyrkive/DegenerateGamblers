@@ -146,7 +146,16 @@ describe("parseCliArgs for dev launches and event tests", () => {
   it("parses event-test with its defaults", () => {
     expect(parseCliArgs(["event-test", "--room", "event_sofa_sleeper"])).toEqual({
       kind: "event-test",
-      options: { room: "event_sofa_sleeper", chips: undefined, addCards: [], addCharms: [], policy: "explore", seed: undefined },
+      options: {
+        room: "event_sofa_sleeper",
+        chips: undefined,
+        addCards: [],
+        addCharms: [],
+        timeScale: 4,
+        animationSpeed: 3,
+        policy: "explore",
+        seed: undefined,
+      },
     });
   });
 
@@ -166,6 +175,10 @@ describe("parseCliArgs for dev launches and event tests", () => {
         "51",
         "--add-charm",
         "31",
+        "--time-scale",
+        "1",
+        "--animation-speed",
+        "1.5",
         "--policy",
         "first",
         "--seed",
@@ -178,10 +191,23 @@ describe("parseCliArgs for dev launches and event tests", () => {
         chips: 500,
         addCards: ["305", "305"],
         addCharms: [51, 31],
+        timeScale: 1,
+        animationSpeed: 1.5,
         policy: "first",
         seed: 9,
       },
     });
+  });
+
+  it("runs event-test at real speed when asked to", () => {
+    expect(
+      parseCliArgs(["event-test", "--room", "x", "--time-scale", "1", "--animation-speed", "1"]),
+    ).toMatchObject({ options: { timeScale: 1, animationSpeed: 1 } });
+  });
+
+  it("rejects a non-positive event-test speed", () => {
+    expect(() => parseCliArgs(["event-test", "--room", "x", "--time-scale", "0"])).toThrow(/positive number/);
+    expect(() => parseCliArgs(["event-test", "--room", "x", "--animation-speed", "-1"])).toThrow(/positive number/);
   });
 
   it("rejects an event-test card id that is not three digits", () => {

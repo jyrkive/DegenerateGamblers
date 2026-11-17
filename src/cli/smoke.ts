@@ -5,9 +5,7 @@ import { LOGS_DB_PATH } from "../logs/paths.js";
 import { LogStore } from "../logs/store.js";
 import { observationSchema, type ActResult, type Observation } from "../protocol/index.js";
 import {
-  DEFAULT_EVENT_TEST_ANIMATION_SPEED,
   DEFAULT_EVENT_TEST_PROFILE,
-  DEFAULT_EVENT_TEST_TIME_SCALE,
   EVENT_TEST_MAX_DECISIONS,
   type EventTestOptions,
   type SmokeOptions,
@@ -124,8 +122,8 @@ export async function runEventTest(options: EventTestOptions): Promise<number> {
     profile: DEFAULT_EVENT_TEST_PROFILE,
     fresh: true,
     maxDecisions: EVENT_TEST_MAX_DECISIONS,
-    timeScale: DEFAULT_EVENT_TEST_TIME_SCALE,
-    animationSpeed: DEFAULT_EVENT_TEST_ANIMATION_SPEED,
+    timeScale: options.timeScale,
+    animationSpeed: options.animationSpeed,
     headless: false,
     policy: options.policy,
     seed: options.seed,

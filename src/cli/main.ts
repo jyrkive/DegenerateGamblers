@@ -27,6 +27,7 @@ const USAGE = `usage:
   npm run cli -- smoke [--profile <name>] [--fresh] [--max-decisions <n>] [--time-scale <factor>]
                        [--animation-speed <factor>] [--headless] [--policy first|random|explore] [--seed <n>]
   npm run cli -- event-test --room <id> [--chips <n>] [--add-card <id>]... [--add-charm <id>]...
+                            [--time-scale <factor>] [--animation-speed <factor>]
                             [--policy explore|first|random] [--seed <n>]
   npm run cli -- agent [--config <path>] [--runs <n>] [--profile <name>] [--max-decisions <n>]
                        [--stub-model first|random] [--seed <n>]
