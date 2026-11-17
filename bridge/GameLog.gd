@@ -1254,17 +1254,50 @@ func _damage_source(origin: Vector2, player: Node, opponent: Node) -> Dictionary
 			return {"text": "%s (%s)" % [_views.charm_view(charm, side)["name"], belongs], "card": null, "is_player": mine}
 	if _near(HighStakesUtils.get_modifier_chip_center(), origin):
 		return {"text": "The stake cost", "card": null, "is_player": false}
+	# The origin missed the card's centre while it animated, so name the dealer whose deal_damage_completed connection is live.
+	for side in [player, opponent]:
+		if side == null:
+			continue
+		var dealer: Object = _dealing_card(side)
+		if dealer != null:
+			var mine: bool = _is_player(side)
+			var moon: bool = side.get("moon_shroud_effect_active") == true
+			var shown := _shown_card_name(dealer, mine, PILE_PLAY, moon)
+			return {"text": "%s (%s)" % [shown if shown != "" else HIDDEN_CARD, "yours" if mine else "the foe's"], "card": dealer, "is_player": mine}
 	return {"text": "A card or charm", "card": null, "is_player": false}
 
 
-# The play-pile card whose centre is at the origin, if any.
+# The play-pile or sleeve card whose centre is at the origin, if any.
 func _card_at(origin: Vector2, side: Node) -> Object:
-	for card in _play_pile(side):
-		if not is_instance_valid(card):
+	for pile in [_play_pile(side), _sleeve_pile(side)]:
+		for card in pile:
+			if not is_instance_valid(card):
+				continue
+			var card_node := card as Node2D
+			if card_node == null or not card_node.is_inside_tree() or card_node.is_queued_for_deletion():
+				continue
+			if _near(card_node.global_position + SystemParameters.CARD_CENTRE_OFFSET, origin):
+				return card_node
+	return null
+
+
+# The play-pile or sleeve card whose effect resource the side's deal_damage_completed connection names, or null. The origin of a
+# damage can miss the card's centre by 15 to 33 px while the card animates, so the origin match cannot see it. The card
+# connects its effect to the dealer's signal before it deals, and the game emits the signal only after the taker's damage
+# animation, so the connection is still live while the sword is visible (CardEffect222.gd does this for the Jackhammer).
+# Only the dealer's play pile and sleeve are searched.
+func _dealing_card(side: Node) -> Object:
+	if not is_instance_valid(side) or not side.has_signal("deal_damage_completed"):
+		return null
+	for connection in side.get_signal_connection_list("deal_damage_completed"):
+		var callable: Callable = connection["callable"]
+		var target: Object = callable.get_object()
+		if not is_instance_valid(target) or not (target is Resource):
 			continue
-		var card_node := card as Node2D
-		if card_node != null and _near(card_node.global_position + SystemParameters.CARD_CENTRE_OFFSET, origin):
-			return card_node
+		for pile in [_play_pile(side), _sleeve_pile(side)]:
+			for card in pile:
+				if is_instance_valid(card) and Utilities.get_effective_card_effect_resource(card) == target:
+					return card
 	return null
 
 
@@ -1285,6 +1318,11 @@ func _near(point: Vector2, origin: Vector2) -> bool:
 
 func _play_pile(side: Node) -> Array:
 	var cards: Variant = side.get("play_pile")
+	return cards if typeof(cards) == TYPE_ARRAY else []
+
+
+func _sleeve_pile(side: Node) -> Array:
+	var cards: Variant = side.get("sleeve_pile")
 	return cards if typeof(cards) == TYPE_ARRAY else []
 
 
