@@ -47,6 +47,9 @@ const MOVE_MAX_FRAMES := 30
 # the pile up to this many frames after the burn may be its cause. A card first seen later was played after the burn,
 # so it cannot have caused it.
 const BURN_CAUSE_GRACE_FRAMES := 5
+# The score is recomputed later than the burn that changed it (a live run showed 15 frames), so a burn this many frames
+# before the unbust is still its cause.
+const UNBUST_BURN_FRAMES := 60
 # The card effects that burn a card in the other side's play pile (CardEffect155, 190, 230, 240, 279, 282, 283). Only a
 # card of these can have burned a played card, so the cause is the newest of them rather than the newest card played.
 const OPPOSING_BURNER_IDS := ["155", "190", "230", "240", "279", "282", "283"]
@@ -150,6 +153,10 @@ var _deck_cards: Dictionary = {}
 var _played: Dictionary = {}
 # The burns whose text is still open, until the act ends and every card played in it is known.
 var _pending_burns: Array[Dictionary] = []
+# The most recent burn of a player's card that is not a self-burn: its instance id, card id, exploiter (0 when none, from
+# _exploiter_of at the burn) and frame. The score is recomputed later than the burn, so an unbust is credited to it for
+# UNBUST_BURN_FRAMES after it. It is kept until one unbust takes it, or until the encounter ends or the after-round phase starts.
+var _last_player_burn: Dictionary = {}
 # The card moves whose text is still open, until their card settles at its destination.
 var _moves: Array[Dictionary] = []
 var _encounter_known := false
@@ -219,6 +226,8 @@ func track(ctx: Dictionary) -> Array[Dictionary]:
 	_game_state = state
 	var encounter := _in_encounter(controller)
 	_after_round = state == AFTER_ROUND_NODE
+	if _after_round:
+		_last_player_burn = {}
 	var started := _section_now()
 	_track_run(scene, controller, encounter, entries)
 	_section_add("gl_run", started)
@@ -316,6 +325,7 @@ func _forget_encounter() -> void:
 	_swords = {}
 	_charms = {}
 	_burns = {}
+	_last_player_burn = {}
 	_played = {}
 	_pending_burns = []
 	_pending = []
@@ -905,10 +915,16 @@ func _is_benefit_cause(cause: Dictionary) -> bool:
 
 # Credits this frame's pending benefits and creations to the cause, when the cause can take them. A flexible card's own
 # adjustment is no unbust, and a card that was moved is not its own benefit. A card that appeared is not its own creator.
+# An unbust that follows a recent burn of a player's card is credited to that card instead, whatever the cause is.
 func _attribute_pending() -> void:
 	var cause := _cause_of({})
+	var rest: Array[Dictionary] = []
+	for pending in _pending:
+		if str(pending["kind"]) == "unbust" and not _flex_adjusted and _credit_unbust_to_burn():
+			continue
+		rest.append(pending)
 	if _is_benefit_cause(cause):
-		for pending in _pending:
+		for pending in rest:
 			var kind := str(pending["kind"])
 			if kind == "unbust" and _flex_adjusted:
 				continue
@@ -927,6 +943,23 @@ func _attribute_pending() -> void:
 			else:
 				_credit_cause(kind, int(cause["id"]))
 	_pending.clear()
+
+
+# Credits an unbust to the player's card whose burn was seen no more than UNBUST_BURN_FRAMES ago, and clears that burn, so one
+# burn explains one unbust. The exploiter is named as in _benefit_of. Returns false when there is no such burn, and the unbust
+# then takes the usual path.
+func _credit_unbust_to_burn() -> bool:
+	if _last_player_burn.is_empty() or _after_round:
+		return false
+	if _frame - int(_last_player_burn["frame"]) > UNBUST_BURN_FRAMES:
+		return false
+	var benefit: Dictionary = {"type": "benefit", "instance": int(_last_player_burn["instance"]), "cardId": str(_last_player_burn["card_id"]), "kind": "unbust"}
+	var exploiter: int = int(_last_player_burn["exploiter"])
+	if exploiter != 0:
+		benefit["exploitedBy"] = exploiter
+	_card_stats.append(benefit)
+	_last_player_burn = {}
+	return true
 
 
 func _credit_cause(kind: String, id: int) -> void:
@@ -1665,6 +1698,11 @@ func _compare_cards(previous: Dictionary, current: Dictionary, entries: Array[Di
 				var entry := _entry("card", "")
 				entries.append(entry)
 				_pending_burns.append({"entry": entry, "gone": gone, "burn": burn, "frame": _frame, "in_discard": _game_state == DISCARD_STATE})
+				# A burn of a player's card is the cause an unbust that follows it is credited to (_credit_unbust_to_burn).
+				# Only a burn the other side did not cause: a player card burned by the foe is no benefit of the player.
+				if bool(gone["is_player"]) and not _burns_itself(burn["card"]) and _burn_cause(gone, burn, _frame, _game_state == DISCARD_STATE) == "":
+					var exploiter: int = _exploiter_of(burn["card"]) if is_instance_valid(burn["card"]) else 0
+					_last_player_burn = {"instance": int(id), "card_id": str(gone["id"]), "exploiter": exploiter, "frame": _frame}
 				# The game's own burns of a foe's card (on discard, or a self-burn) have no cause, so only the others are credited.
 				_pend_if(not bool(gone["is_player"]) and not _burns_itself(burn["card"]), "burn_foe_card")
 
