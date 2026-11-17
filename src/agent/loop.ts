@@ -1453,7 +1453,9 @@ class AgentRun {
     if (result.usage.costUsd === null) {
       if (!this.costWarned) {
         this.costWarned = true;
-        this.deps.log("warning: the provider reported no usage.cost; counting requests without it as $0");
+        this.deps.log(
+          "warning: the provider reported no usage.cost and there is no pricing entry for the model; counting requests without a cost as $0",
+        );
       }
       return;
     }

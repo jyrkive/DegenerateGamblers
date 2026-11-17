@@ -8,6 +8,7 @@ import {
   renderMemory,
   sampleMemories,
   searchMemories,
+  searchUserMessage,
   type SearchModel,
   type SearchReply,
 } from "./memory-search.js";
@@ -203,6 +204,22 @@ describe("parsePathArray", () => {
     expect(parsePathArray("[1, 2]")).toBeNull();
     expect(parsePathArray('["a", null]')).toBeNull();
     expect(parsePathArray('["unclosed"')).toBeNull();
+  });
+});
+
+describe("searchUserMessage", () => {
+  it("gives the memories of the chunk, then the criteria", () => {
+    const message = searchUserMessage("mention Hearts", [memory("cards/a")]);
+    expect(message).toBe(["## Memories", renderMemory(memory("cards/a")), "## Criteria", "mention Hearts"].join("\n\n"));
+  });
+
+  it("gives the same text before the criteria for every search of one chunk, so the chunk is a shared prefix", () => {
+    const chunk = [memory("cards/a"), memory("cards/b")];
+    const first = searchUserMessage("mention Hearts", chunk);
+    const second = searchUserMessage("mention Spades", chunk);
+    const prefix = first.slice(0, first.indexOf("## Criteria"));
+    expect(second.startsWith(prefix)).toBe(true);
+    expect(second.slice(prefix.length)).toBe("## Criteria\n\nmention Spades");
   });
 });
 

@@ -12,6 +12,7 @@ import {
   SEARCH_MEMORIES,
   auditMessage,
   directionMessage,
+  directionRequestModel,
   directionSections,
   floorSection,
   keepNewestMoves,
@@ -603,6 +604,103 @@ describe("runDirection with memory on", () => {
     store.close();
     expect(outcome).toEqual({ kind: "given", text: "Go.\n\n- Delete notes/bluff.", directorText: "Go.", notes: [] });
     expect(lastMessage(at(h.requestsOf("direction_review"), 1)).content).toContain(GIVE_MEMORY_AUDIT);
+  });
+});
+
+describe("directionRequestModel", () => {
+  // The player's model and effort, and a direction block whose per-role settings are all set.
+  const player = testConfig({ model: "player/model", reasoningEffort: "high" });
+  const roles: DirectionConfig = {
+    ...ENABLED_DIRECTION_CONFIG,
+    model: "director/model",
+    reasoningEffort: "medium",
+    auditModel: "auditor/model",
+    auditReasoningEffort: "low",
+    searchModel: "search/model",
+    searchReasoningEffort: "minimal",
+  };
+
+  it("gives the director and the memory auditor their own model and effort", () => {
+    const config = testConfig({ model: "player/model", reasoningEffort: "high", direction: roles });
+    expect(directionRequestModel(config, "direction")).toEqual({ model: "director/model", reasoningEffort: "medium" });
+    expect(directionRequestModel(config, "direction_review")).toEqual({ model: "auditor/model", reasoningEffort: "low" });
+  });
+
+  it("gives both kinds of memory search the search model and the search reasoning effort", () => {
+    const config = testConfig({ model: "player/model", reasoningEffort: "high", direction: roles });
+    expect(directionRequestModel(config, "memory_search")).toEqual({ model: "search/model", reasoningEffort: "minimal" });
+    expect(directionRequestModel(config, "audit_search")).toEqual({ model: "search/model", reasoningEffort: "minimal" });
+  });
+
+  it("falls back to the player's model and effort for each null setting, and the search effort always", () => {
+    expect(directionRequestModel(player, "direction")).toEqual({ model: "player/model", reasoningEffort: "high" });
+    expect(directionRequestModel(player, "direction_review")).toEqual({ model: "player/model", reasoningEffort: "high" });
+    expect(directionRequestModel(player, "memory_search")).toEqual({ model: "player/model", reasoningEffort: "low" });
+    expect(directionRequestModel(player, "audit_search")).toEqual({ model: "player/model", reasoningEffort: "low" });
+  });
+
+  it("takes each null setting on its own, the others as set", () => {
+    const config = testConfig({
+      model: "player/model",
+      reasoningEffort: "high",
+      direction: { ...ENABLED_DIRECTION_CONFIG, model: "director/model", auditReasoningEffort: "none", searchModel: "search/model" },
+    });
+    expect(directionRequestModel(config, "direction")).toEqual({ model: "director/model", reasoningEffort: "high" });
+    expect(directionRequestModel(config, "direction_review")).toEqual({ model: "player/model", reasoningEffort: "none" });
+    expect(directionRequestModel(config, "memory_search")).toEqual({ model: "search/model", reasoningEffort: "low" });
+  });
+});
+
+describe("runDirection requests with per-role models", () => {
+  it("sends each request with the model of its kind, and records each turn with the model it was sent with", async () => {
+    const store = memoryStore();
+    const h = harness(
+      {
+        director: [callReply(SEARCH_MEMORIES, { path: "", criteria: "x" }), give("Go.")],
+        directorSearch: [reply("[]")],
+        auditor: [callReply(SEARCH_MEMORIES, { path: "", criteria: "y" }), audit()],
+        auditorSearch: [reply("[]")],
+      },
+      {
+        store,
+        direction: {
+          model: "director/model",
+          reasoningEffort: "medium",
+          auditModel: "auditor/model",
+          auditReasoningEffort: "low",
+          searchModel: "search/model",
+        },
+      },
+    );
+    await runDirection(directionRequest(), h.deps);
+    store.close();
+
+    const modelOf = (kind: Kind): (string | null)[] => h.requestsOf(kind).map((request) => request.model);
+    expect(modelOf("direction")).toEqual(["director/model", "director/model"]);
+    expect(modelOf("direction_review")).toEqual(["auditor/model", "auditor/model"]);
+    expect(modelOf("memory_search")).toEqual(["search/model"]);
+    expect(modelOf("audit_search")).toEqual(["search/model"]);
+    const effortOf = (kind: Kind): (string | null)[] => h.requestsOf(kind).map((request) => request.reasoningEffort);
+    expect(effortOf("direction")).toEqual(["medium", "medium"]);
+    expect(effortOf("direction_review")).toEqual(["low", "low"]);
+    expect(effortOf("memory_search")).toEqual(["low"]);
+
+    expect(h.turnsOf("direction").map((turn) => turn.model)).toEqual(["director/model", "director/model"]);
+    expect(h.turnsOf("direction_review").map((turn) => turn.model)).toEqual(["auditor/model", "auditor/model"]);
+    expect(h.turnsOf("memory_search").map((turn) => turn.model)).toEqual(["search/model"]);
+    expect(h.turnsOf("audit_search").map((turn) => turn.model)).toEqual(["search/model"]);
+  });
+
+  it("sends every request with the player's model when no per-role model is set", async () => {
+    const store = memoryStore();
+    const h = harness(
+      { director: [callReply(SEARCH_MEMORIES, { path: "", criteria: "x" }), give("Go.")], directorSearch: [reply("[]")], auditor: [audit()] },
+      { store },
+    );
+    await runDirection(directionRequest(), h.deps);
+    store.close();
+    expect(new Set(h.requests.map((request) => request.model))).toEqual(new Set(["test/model"]));
+    expect(new Set(h.turns.map((turn) => turn.model))).toEqual(new Set(["test/model"]));
   });
 });
 

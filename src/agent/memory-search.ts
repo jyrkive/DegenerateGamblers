@@ -156,9 +156,11 @@ export function renderMemory(memory: Memory): string {
   return [`### ${memory.path}: ${memory.title}`, `Conditions: ${conditions}`, "", memory.text].join("\n");
 }
 
-// The user message of one request: the criteria, then the memories of the chunk.
+// The user message of one request: the memories of the chunk, then the criteria. The memories come first so that the system
+// prompt and the chunk are the same text in every search of that chunk, a prefix the provider can cache across searches
+// with different criteria.
 export function searchUserMessage(criteria: string, chunk: readonly Memory[]): string {
-  return ["## Criteria", criteria, "## Memories", chunk.map(renderMemory).join(SEPARATOR)].join("\n\n");
+  return ["## Memories", chunk.map(renderMemory).join(SEPARATOR), "## Criteria", criteria].join("\n\n");
 }
 
 // Asks about one chunk. A reply with no JSON array of paths gets one re-ask, which carries the reply and asks for only the

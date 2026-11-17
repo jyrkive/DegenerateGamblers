@@ -11,7 +11,7 @@ import { isAlwaysMemory } from "../memory/conditions.js";
 import type { MemoryStore } from "../memory/store.js";
 import type { Memory } from "../memory/types.js";
 import type { JsonRecord, JsonValue, Observation, Phase } from "../protocol/index.js";
-import type { AgentConfig } from "./config.js";
+import type { AgentConfig, ReasoningEffort } from "./config.js";
 import { mergeDirection } from "./direction-merge.js";
 import type { ActRecord, TurnRecord, TurnUsage } from "./loop.js";
 import { modelObservation } from "./model-view.js";
@@ -88,8 +88,8 @@ export interface RequestMeta {
 }
 
 export interface DirectionDeps {
-  // The run's config: the model, reasoning effort, sampling and routing are the player's; direction holds the rest. The
-  // memory search's requests take direction.searchReasoningEffort instead of the player's reasoning effort.
+  // The run's config: the sampling, routing and stream are the player's, and so are the model and reasoning effort of a
+  // request whose direction setting is null (directionRequestModel). direction holds the rest.
   config: AgentConfig;
   // The system prompts of the director, the memory auditor and the memory search.
   prompts: DirectionPrompts;
@@ -661,10 +661,11 @@ class Conversation<T> {
     const { config } = this.deps;
     this.counter.count += 1;
     const meta: RequestMeta = { seq: this.request.seq, kind, attempt: this.counter.count };
+    const { model, reasoningEffort } = directionRequestModel(config, kind);
     const request: ChatRequest = {
-      model: config.model,
+      model,
       messages,
-      reasoningEffort: kind === this.spec.searchKind ? config.direction.searchReasoningEffort : config.reasoningEffort,
+      reasoningEffort,
       maxOutputTokens: config.direction.maxOutputTokens,
       temperature: config.temperature,
       providerRouting: config.providerRouting,
@@ -676,7 +677,7 @@ class Conversation<T> {
       seq: this.request.seq,
       phase: this.request.phase,
       attempt: meta.attempt,
-      model: config.model,
+      model,
       historyLength: messages.length,
       appended,
       memoryLoaded: [],
@@ -778,6 +779,35 @@ class Conversation<T> {
         return { text: result.content ?? "", usage: result.usage };
       },
     };
+  }
+}
+
+// The model and reasoning effort of one request of the direction agent, by its kind. The director's and the memory auditor's
+// requests take their own model and effort from the direction block, each falling back to the player's when null. The
+// memory search's requests (either kind) take the search model, falling back to the player's model, and the search's own
+// reasoning effort, which is never null.
+export function directionRequestModel(
+  config: AgentConfig,
+  kind: RequestMeta["kind"],
+): { model: string; reasoningEffort: ReasoningEffort } {
+  const { direction } = config;
+  switch (kind) {
+    case "direction":
+      return {
+        model: direction.model ?? config.model,
+        reasoningEffort: direction.reasoningEffort ?? config.reasoningEffort,
+      };
+    case "direction_review":
+      return {
+        model: direction.auditModel ?? config.model,
+        reasoningEffort: direction.auditReasoningEffort ?? config.reasoningEffort,
+      };
+    case "memory_search":
+    case "audit_search":
+      return {
+        model: direction.searchModel ?? config.model,
+        reasoningEffort: direction.searchReasoningEffort,
+      };
   }
 }
 

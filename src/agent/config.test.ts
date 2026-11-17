@@ -201,13 +201,29 @@ describe("loadAgentConfig direction", () => {
       { ...direction, searchReasoningEffort: "extreme" },
       { ...direction, searchReasoningEffort: null },
       { ...direction, digestRounds: 0 },
-      { ...direction, model: "other/model" },
+      { ...direction, model: "" },
+      { ...direction, reasoningEffort: "extreme" },
+      { ...direction, auditModel: "" },
+      { ...direction, auditReasoningEffort: "extreme" },
+      { ...direction, searchModel: 3 },
+      { ...direction, quota: 1 },
     ];
     for (const block of bad) {
       await writeFile(path, JSON.stringify({ ...original, direction: block }));
       await expect(loadAgentConfig(path)).rejects.toThrow(/direction/);
     }
-    for (const key of ["digestRounds", "searchSampleChars", "searchReasoningEffort", "auditPromptFiles", "auditLogChars"]) {
+    for (const key of [
+      "digestRounds",
+      "searchSampleChars",
+      "searchReasoningEffort",
+      "auditPromptFiles",
+      "auditLogChars",
+      "model",
+      "reasoningEffort",
+      "auditModel",
+      "auditReasoningEffort",
+      "searchModel",
+    ]) {
       const withoutKey: Record<string, unknown> = Object.fromEntries(Object.entries(direction).filter(([name]) => name !== key));
       await writeFile(path, JSON.stringify({ ...original, direction: withoutKey }));
       await expect(loadAgentConfig(path)).rejects.toThrow(new RegExp(key));
@@ -224,6 +240,29 @@ describe("loadAgentConfig direction", () => {
     }
   });
 
+  it("accepts null or a model and effort for each per-role setting of the director, the memory auditor and the search", async () => {
+    const original = await committedConfig();
+    const path = join(dir, "agent.json");
+    const direction = { ...(original.direction as Record<string, unknown>) };
+    const roles = { model: "director/model", auditModel: "auditor/model", searchModel: "search/model" };
+    await writeFile(path, JSON.stringify({ ...original, direction: { ...direction, ...roles } }));
+    expect((await loadAgentConfig(path)).direction).toMatchObject(roles);
+    for (const effort of REASONING_EFFORTS) {
+      const keyed = { ...direction, reasoningEffort: effort, auditReasoningEffort: effort };
+      await writeFile(path, JSON.stringify({ ...original, direction: keyed }));
+      expect((await loadAgentConfig(path)).direction).toMatchObject({ reasoningEffort: effort, auditReasoningEffort: effort });
+    }
+    const unset = { ...direction, model: null, reasoningEffort: null, auditModel: null, auditReasoningEffort: null, searchModel: null };
+    await writeFile(path, JSON.stringify({ ...original, direction: unset }));
+    expect((await loadAgentConfig(path)).direction).toMatchObject({
+      model: null,
+      reasoningEffort: null,
+      auditModel: null,
+      auditReasoningEffort: null,
+      searchModel: null,
+    });
+  });
+
   it("accepts thresholds up to 1 and an empty list, and a disabled block", async () => {
     const original = await committedConfig();
     const path = join(dir, "agent.json");
@@ -234,6 +273,34 @@ describe("loadAgentConfig direction", () => {
     expect((await loadAgentConfig(path)).direction).toMatchObject({ enabled: false, thresholds: [] });
     await writeFile(path, JSON.stringify({ ...original, direction: { ...direction, auditPromptFiles: [], enabled: false } }));
     expect((await loadAgentConfig(path)).direction).toMatchObject({ enabled: false, auditPromptFiles: [] });
+  });
+});
+
+describe("loadAgentConfig pricing", () => {
+  it("loads the committed config with an empty price table", async () => {
+    expect((await loadAgentConfig(join(REPO_ROOT, "config", "agent.json"))).pricing).toEqual({});
+  });
+
+  it("accepts a price per model with nonnegative token prices", async () => {
+    const pricing = Object.fromEntries([
+      ["deepseek-flash", { inputUsdPerMTok: 0.14, cachedInputUsdPerMTok: 0.0028, outputUsdPerMTok: 0.28 }],
+      ["free/model", { inputUsdPerMTok: 0, cachedInputUsdPerMTok: 0, outputUsdPerMTok: 0 }],
+    ]);
+    expect((await loadAgentConfig(await configWith({ pricing }))).pricing).toEqual(pricing);
+  });
+
+  it("rejects a negative price, a missing or unknown price field, an unknown key, and a missing table", async () => {
+    const price = { inputUsdPerMTok: 1, cachedInputUsdPerMTok: 0.1, outputUsdPerMTok: 2 };
+    for (const bad of [
+      { ...price, inputUsdPerMTok: -1 },
+      { ...price, outputUsdPerMTok: "2" },
+      { inputUsdPerMTok: 1, outputUsdPerMTok: 2 },
+      { ...price, currency: "EUR" },
+    ]) {
+      const table = Object.fromEntries([["some/model", bad]]);
+      await expect(loadAgentConfig(await configWith({ pricing: table }))).rejects.toThrow(/pricing/);
+    }
+    await expect(loadAgentConfig(await configWith({ pricing: undefined }))).rejects.toThrow(/pricing/);
   });
 });
 

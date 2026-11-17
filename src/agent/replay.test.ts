@@ -721,6 +721,36 @@ describe("parseRunConfigRecord", () => {
     const broken = { ...testConfig(), direction: { ...DISABLED_DIRECTION_CONFIG, thresholds: [2] } };
     expect(() => parseRunConfigRecord({ config: broken, promptFiles: hashes })).toThrow(/config\.direction\.thresholds/);
   });
+
+  it("replays a config from before the price table and the per-role models with an empty table and null models", () => {
+    // The shape a run stored before pricing and the per-role models: no pricing key, and a direction block without the five keys.
+    const older: Record<string, unknown> = { ...testConfig({ direction: ENABLED_DIRECTION_CONFIG }) };
+    delete older.pricing;
+    const newKeys = ["model", "reasoningEffort", "auditModel", "auditReasoningEffort", "searchModel"];
+    older.direction = Object.fromEntries(Object.entries(ENABLED_DIRECTION_CONFIG).filter(([key]) => !newKeys.includes(key)));
+    const parsed = parseRunConfigRecord({ config: older, promptFiles: hashes });
+    expect(parsed.config.pricing).toEqual({});
+    expect(parsed.config.direction).toEqual({
+      ...ENABLED_DIRECTION_CONFIG,
+      model: null,
+      reasoningEffort: null,
+      auditModel: null,
+      auditReasoningEffort: null,
+      searchModel: null,
+    });
+    expect(parsed.config).toEqual(testConfig({ direction: ENABLED_DIRECTION_CONFIG }));
+  });
+
+  it("keeps the per-role models and the price table of a config that has them", () => {
+    const priced = {
+      ...testConfig(),
+      pricing: Object.fromEntries([["some/model", { inputUsdPerMTok: 1, cachedInputUsdPerMTok: 0.1, outputUsdPerMTok: 3 }]]),
+      direction: { ...ENABLED_DIRECTION_CONFIG, model: "director/model", searchModel: "search/model" },
+    };
+    const parsed = parseRunConfigRecord({ config: priced, promptFiles: hashes });
+    expect(parsed.config.pricing).toEqual(priced.pricing);
+    expect(parsed.config.direction).toMatchObject({ model: "director/model", reasoningEffort: null, searchModel: "search/model" });
+  });
 });
 
 describe("replay: direction and memory search turns", () => {

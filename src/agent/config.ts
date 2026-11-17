@@ -3,6 +3,8 @@ import { z } from "zod";
 
 export const REASONING_EFFORTS = ["max", "xhigh", "high", "medium", "low", "minimal", "none"] as const;
 
+export type ReasoningEffort = (typeof REASONING_EFFORTS)[number];
+
 // The live viewer (src/viewer). fps 0 means no game frames are requested; the event stream still runs.
 export const viewerConfigSchema = z
   .object({
@@ -25,18 +27,24 @@ export const memoryConfigSchema = z
 
 export type MemoryConfig = z.infer<typeof memoryConfigSchema>;
 
-// The direction agent (architecture.md section 5.16). It uses the backend and model of the player. thresholds are
+// The direction agent (architecture.md section 5.16). It uses the backend of the player. model and reasoningEffort are the
+// director's, auditModel and auditReasoningEffort the memory auditor's, and searchModel the memory search's (the search's
+// reasoning effort is searchReasoningEffort); null takes the player's model or reasoning effort. thresholds are
 // fractions of summarizeAtTokens at which a direction is due, each in (0,1], strictly ascending. promptFiles is the director's
 // system prompt and auditPromptFiles the memory auditor's, which runs beside the director when memory is on and audits the
 // notes the player is shown; auditLogChars is the most rendered characters of the game log it is shown. searchPromptFile is
 // the system prompt of the memory search subagent. maxToolRounds bounds each conversation's tool rounds before it must give
 // its answer, searchChunkChars is the size of one search request's memory chunk, and digestRounds the number of recent
 // rounds the statistics report lists. A search over every memory (empty path) reads a random sample of at most
-// searchSampleChars rendered characters of them, and searchReasoningEffort is the reasoning effort of the search's
-// requests (the player's reasoningEffort is used by the director's and the memory auditor's).
+// searchSampleChars rendered characters of them.
 export const directionConfigSchema = z
   .object({
     enabled: z.boolean(),
+    model: z.string().min(1).nullable(),
+    reasoningEffort: z.enum(REASONING_EFFORTS).nullable(),
+    auditModel: z.string().min(1).nullable(),
+    auditReasoningEffort: z.enum(REASONING_EFFORTS).nullable(),
+    searchModel: z.string().min(1).nullable(),
     promptFiles: z.array(z.string().min(1)).min(1),
     auditPromptFiles: z.array(z.string().min(1)),
     auditLogChars: z.number().int().positive(),
@@ -65,11 +73,34 @@ export const directionConfigSchema = z
 
 export type DirectionConfig = z.infer<typeof directionConfigSchema>;
 
+// The price of one model's tokens, in USD per million tokens: the prompt tokens not served from the cache, the cached prompt
+// tokens and the completion tokens. The table in agentConfigSchema's pricing key prices the requests of a backend that reports
+// no cost (pricing.ts).
+export const modelPriceSchema = z
+  .object({
+    inputUsdPerMTok: z.number().nonnegative(),
+    cachedInputUsdPerMTok: z.number().nonnegative(),
+    outputUsdPerMTok: z.number().nonnegative(),
+  })
+  .strict();
+
+export type ModelPrice = z.infer<typeof modelPriceSchema>;
+
+// The price table: model name to its price. A model not in the table keeps the cost the provider reported (none, when none).
+export const pricingSchema = z.record(z.string().min(1), modelPriceSchema);
+
+export type Pricing = z.infer<typeof pricingSchema>;
+
 // The direction block replay fills in for a stored config that predates the direction agent: disabled, with the values
 // config/agent.json ships, so the record still validates. The memory auditor's prompt files are empty: a block without the
 // auditor has no audit to read.
 export const DISABLED_DIRECTION_CONFIG: DirectionConfig = {
   enabled: false,
+  model: null,
+  reasoningEffort: null,
+  auditModel: null,
+  auditReasoningEffort: null,
+  searchModel: null,
   promptFiles: ["prompts/direction.md", "prompts/game-primer.md"],
   auditPromptFiles: [],
   auditLogChars: 40000,
@@ -132,6 +163,8 @@ export const agentConfigSchema = z
     // 5.1). Null turns the limit off.
     stopAfterFloors: z.number().int().positive().nullable(),
     maxCostUsdPerRun: z.number().nonnegative(),
+    // The price of each model's tokens, for the backends that report no cost (see Pricing). {} prices nothing.
+    pricing: pricingSchema,
     requestTimeoutMs: z.number().int().positive(),
     httpRetries: z.number().int().nonnegative(),
     promptFiles: z.array(z.string().min(1)).min(1),

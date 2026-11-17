@@ -41,6 +41,7 @@ export function testConfig(overrides: Partial<AgentConfig> = {}): AgentConfig {
     maxDecisions: 100,
     stopAfterFloors: null,
     maxCostUsdPerRun: 5,
+    pricing: {},
     requestTimeoutMs: 1000,
     httpRetries: 0,
     promptFiles: ["prompts/system.md"],

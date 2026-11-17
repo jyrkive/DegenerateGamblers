@@ -19,6 +19,7 @@
   "maxDecisions": 3000,
   "stopAfterFloors": null,
   "maxCostUsdPerRun": 5,
+  "pricing": {},
   "requestTimeoutMs": 600000,
   "httpRetries": 5,
   "promptFiles": [
@@ -50,6 +51,11 @@
   },
   "direction": {
     "enabled": true,
+    "model": null,
+    "reasoningEffort": null,
+    "auditModel": null,
+    "auditReasoningEffort": null,
+    "searchModel": null,
     "promptFiles": [
       "prompts/direction.md",
       "prompts/game-primer.md"

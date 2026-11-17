@@ -220,10 +220,11 @@ const REMOVED_CONFIG_KEYS: readonly string[] = ["answerFormat", "structuredOutpu
 // config from before the direction agent has no direction block and replays with the agent disabled; a direction block from
 // before the memory auditor has no auditor settings and gets the disabled block's, and one from the memory reviewer's time
 // keeps its prompt file list under the new name auditPromptFiles; one from before stopAfterFloors
-// replays with no floor limit.
+// replays with no floor limit; one from before the per-role models gets null for each of their direction keys, and one
+// from before the price table replays with an empty table.
 export function parseRunConfigRecord(value: unknown): StoredRunConfig {
   const parsed = runConfigRecordSchema.safeParse(
-    withFloorLimit(withAuditSettings(withDisabledDirection(withoutRemovedConfigKeys(value)))),
+    withPricing(withFloorLimit(withDirectionModels(withAuditSettings(withDisabledDirection(withoutRemovedConfigKeys(value)))))),
   );
   if (!parsed.success) {
     const issues = parsed.error.issues.map((issue) => `${issue.path.join(".") || "(root)"}: ${issue.message}`).join("; ");
@@ -266,6 +267,41 @@ function withDisabledDirection(value: unknown): unknown {
     return value;
   }
   return { ...value, config: { ...config, direction: DISABLED_DIRECTION_CONFIG } };
+}
+
+// The keys of a direction block that the per-role models added (model, reasoningEffort, auditModel, auditReasoningEffort and
+// searchModel). A block from before them takes null for each one it lacks, which is the player's model or effort.
+const DIRECTION_MODEL_KEYS: readonly string[] = ["model", "reasoningEffort", "auditModel", "auditReasoningEffort", "searchModel"];
+
+// The record with null for each per-role model key its direction block lacks (a block from before the per-role models). A
+// key the block has is kept as it is.
+function withDirectionModels(value: unknown): unknown {
+  if (typeof value !== "object" || value === null || !("config" in value)) {
+    return value;
+  }
+  const { config } = value;
+  if (typeof config !== "object" || config === null || !("direction" in config)) {
+    return value;
+  }
+  const { direction } = config;
+  if (typeof direction !== "object" || direction === null) {
+    return value;
+  }
+  const missing = Object.fromEntries(DIRECTION_MODEL_KEYS.filter((key) => !(key in direction)).map((key) => [key, null]));
+  return { ...value, config: { ...config, direction: { ...missing, ...direction } } };
+}
+
+// The record with pricing set to {} when its config has none (a stored config from before the price table). A config that
+// has the key is returned as it is.
+function withPricing(value: unknown): unknown {
+  if (typeof value !== "object" || value === null || !("config" in value)) {
+    return value;
+  }
+  const { config } = value;
+  if (typeof config !== "object" || config === null || "pricing" in config) {
+    return value;
+  }
+  return { ...value, config: { ...config, pricing: {} } };
 }
 
 // The keys of a direction block that the memory auditor replaced: reviewSectionMaxChars is gone, and reviewPromptFiles
