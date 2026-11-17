@@ -82,6 +82,12 @@ describe("CardStatsTracker plays and benefits", () => {
     await tracker.recordAct(act(encounterObs(), [play(1, "129"), { type: "benefit", instance: 1, cardId: "129", kind: "foe_stand" }]));
     expect(tracker.counts.get("129")).toEqual({ plays: 1, benefits: 1, rounds: 0 });
   });
+
+  it("counts a flex benefit of the negative ace that lowered itself, to that ace's play", async () => {
+    const tracker = new CardStatsTracker();
+    await tracker.recordAct(act(encounterObs(), [play(1, "090"), { type: "benefit", instance: 1, cardId: "090", kind: "flex" }]));
+    expect(tracker.counts.get("090")).toEqual({ plays: 1, benefits: 1, rounds: 0 });
+  });
 });
 
 describe("CardStatsTracker blackjack", () => {

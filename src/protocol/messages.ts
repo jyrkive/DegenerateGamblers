@@ -100,6 +100,8 @@ export const cardBenefitKinds = [
   "foe_card_value",
   "damage_multiplier",
   "foe_stand",
+  "flex",
+  "foe_bust",
   "discard",
   "return_to_draw",
 ] as const;

@@ -484,6 +484,8 @@ describe("protocol schemas", () => {
     const parsed = actResultSchema.safeParse({ observation, log: [], cardStats });
     expect(parsed.success && parsed.data.cardStats).toEqual(cardStats);
     expect(cardStatEventSchema.safeParse({ ...benefit, kind: "foe_stand" }).success).toBe(true);
+    expect(cardStatEventSchema.safeParse({ ...benefit, kind: "flex" }).success).toBe(true);
+    expect(cardStatEventSchema.safeParse({ ...benefit, kind: "foe_bust" }).success).toBe(true);
     expect(cardStatEventSchema.safeParse({ ...benefit, kind: "discard" }).success).toBe(true);
     expect(cardStatEventSchema.safeParse({ ...benefit, kind: "return_to_draw" }).success).toBe(true);
     expect(cardStatEventSchema.safeParse({ ...benefit, kind: "lucky" }).success).toBe(false);

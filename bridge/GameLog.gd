@@ -470,6 +470,10 @@ func _diff_values(controller: Node, current: Dictionary, entries: Array[Dictiona
 		# changing its own value on a hit (_changes_itself_on_hit).
 		if not bool(now["is_player"]) and str(now["pile"]) != PILE_DISCARD and not _is_flexible_adjustment(now, after) and not _chained_change(now) and not _changes_itself_on_hit(now):
 			foe_value_changed = true
+		# A negative flexible card (a Negative Ace, or Ace in the Hole 251) lowering itself to its low value is the game avoiding a bust,
+		# and the lower score is the card's own benefit. A flexible card with a low value of 0 or more (an ace, the Loaded Die) is not.
+		if bool(now["is_player"]) and str(now["pile"]) == PILE_PLAY and _negative_flex_lowered(now, before, after) and not _after_round:
+			_credit_cause("flex", int(id))
 		# A card the agent cannot see has no value to report. The name is empty exactly for those: a face-down or
 		# shrouded card, the foe's hand, and the draw pile under the moon effect. A card that has just been drawn
 		# is face down for the length of its flip animation, and its play effect changes its value in that time, so
@@ -584,6 +588,13 @@ func _value_entry(before: int, after: int, card: Dictionary) -> Dictionary:
 # Whether a flexible card has landed on one of its two values, which is the game's own adjustment (see _value_entry).
 func _is_flexible_adjustment(card: Dictionary, after: int) -> bool:
 	return bool(card["flexible"]) and (after == int(card["flexible_low"]) or after == int(card["flexible_high"]))
+
+
+# Whether a flexible card with a negative low value has just lowered itself to that low value (Negative Aces 079, 090, 101 and 112 go
+# from -1 to -11, Ace in the Hole 251 from 1 to -1). The game does this to avoid a bust (ScoreCard.change_any_other_values).
+func _negative_flex_lowered(card: Dictionary, before: int, after: int) -> bool:
+	var low := int(card["flexible_low"])
+	return bool(card["flexible"]) and low < 0 and after == low and after < before
 
 
 # The effect that most recently ran, if it is still a likely explanation for a value change. The cause is dropped
