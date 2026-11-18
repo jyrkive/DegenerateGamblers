@@ -13,7 +13,7 @@ The harness lets an AI agent play *Dungeons & Degenerate Gamblers* (Godot 4.6.3,
 
 The real game is the only source of truth. There is no replica of the game logic.
 
-Reverse-engineering notes: `E:\DegenerateGamblers\Notes\architecture.md`. Decompiled game: `E:\DegenerateGamblers\Decompiled`. Both are outside the repo, and decompiled game code must never be copied into it.
+Reverse-engineering notes: `E:\DegenerateGamblers\Notes\architecture.md`. Decompiled game: `E:\DegenerateGamblers\Decompiled` (game 2.0.8.1 since 2026-11-18; the 2.0.7 tree is `Decompiled-2026-10-15`, and game line numbers cited before 2026-11-18 refer to it). Both are outside the repo, and decompiled game code must never be copied into it.
 
 ## 1. Repository layout
 
