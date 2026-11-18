@@ -65,9 +65,10 @@
     "enabled": true,
     "model": "mimo-v2.6-pro",
     "reasoningEffort": null,
-    "auditModel": "mimo-v2.6-flash",
+    "auditModel": "mimo-v2.6-pro",
     "auditReasoningEffort": null,
     "searchModel": "mimo-v2.6-flash",
+    "searchReasoningEffort": "low",
     "promptFiles": [
       "prompts/direction.md",
       "prompts/game-primer.md"
@@ -87,7 +88,6 @@
     "maxToolRounds": 8,
     "searchChunkChars": 40000,
     "searchSampleChars": 40000,
-    "searchReasoningEffort": "low",
     "digestRounds": 12
   }
 }
