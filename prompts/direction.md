@@ -28,7 +28,7 @@ Pick the few that matter most now.
 
 ## Tools
 
-- `search_memories {path, criteria}`: finds the notes under `path` that match the criteria, and returns their text. An empty `path` searches only a random sample of all notes; give a path (e.g. `cards`) to search a whole subtree.
+- `search_memories {path, criteria}`: finds the notes under `path` that match the criteria, and returns their text. An empty `path` searches only a random sample of all notes; give a path (e.g. `cards`) to search a whole subtree. You may call it up to 8 times.
 - `read_memories {paths}`: returns the full text of the given notes.
 - `give_direction {direction}`: your final answer. Call it once when you're done.
 
