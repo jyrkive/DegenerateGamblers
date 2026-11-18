@@ -517,6 +517,16 @@ describe("protocol schemas", () => {
     expect(cardStatEventSchema.safeParse({ ...create, exploitedBy: 11.5 }).success).toBe(false);
   });
 
+  it("accepts a transform event with or without exploitedBy, and rejects a missing or non-integer transformed instance", () => {
+    const transform = { type: "transform", instance: 15, cardId: "239", transformed: 16 };
+    expect(cardStatEventSchema.safeParse(transform).success).toBe(true);
+    expect(cardStatEventSchema.safeParse({ ...transform, exploitedBy: 11 }).success).toBe(true);
+    expect(cardStatEventSchema.safeParse({ ...transform, exploitedBy: "11" }).success).toBe(false);
+    expect(cardStatEventSchema.safeParse({ ...transform, transformed: "16" }).success).toBe(false);
+    expect(cardStatEventSchema.safeParse({ ...transform, transformed: undefined }).success).toBe(false);
+    expect(cardStatEventSchema.safeParse({ ...transform, cardId: 239 }).success).toBe(false);
+  });
+
   it("accepts a whole charm id for dev_add_charm and rejects a non-integral one", () => {
     expect(devAddCharmParamsSchema.safeParse({ id: 51 }).success).toBe(true);
     expect(devAddCharmParamsSchema.safeParse({ id: 51, timeoutMs: 500 }).success).toBe(true);

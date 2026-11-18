@@ -50,6 +50,11 @@ function create(instance: number, cardId: string, created: number, exploitedBy?:
   return { type: "create", instance, cardId, created, ...(exploitedBy === undefined ? {} : { exploitedBy }) };
 }
 
+// A transform: the card `instance` (the transformer) turned the card `transformed` into a new id in place.
+function transform(instance: number, cardId: string, transformed: number, exploitedBy?: number): CardStatEvent {
+  return { type: "transform", instance, cardId, transformed, ...(exploitedBy === undefined ? {} : { exploitedBy }) };
+}
+
 function blackjackCard(instance: number, cardId: string, suit: string, value: number, vaultTriggered = false): BlackjackCard {
   return { instance, cardId, suit, value, ...(vaultTriggered ? { vaultTriggered: true } : {}) };
 }
@@ -256,6 +261,74 @@ describe("CardStatsTracker creators", () => {
     await tracker.recordAct(act(obs, [play(2, "003", "created"), benefit(2, "003")]));
     expect(tracker.counts.get("003")).toEqual({ plays: 1, benefits: 1, rounds: 0 });
     expect(tracker.counts.get("002")).toEqual({ plays: 1, benefits: 0, rounds: 0 });
+  });
+});
+
+describe("CardStatsTracker transformed cards", () => {
+  // Kingmaker (239) is instance 2, and the regular card it turns into a king (226) is instance 1.
+  it("keeps a benefit made before the transform on the card, and credits the later benefits and blackjack payout to the transformer", async () => {
+    const tracker = new CardStatsTracker();
+    const obs = encounterObs();
+    await tracker.recordAct(act(obs, [play(1, "002"), benefit(1, "002")]));
+    await tracker.recordAct(act(obs, [play(2, "239"), transform(2, "239", 1), benefit(1, "226")]));
+    await tracker.recordAct(act(obs, [blackjack(blackjackCard(1, "226", "all_suits_at_once", 5))]));
+    expect(tracker.counts.get("002")).toEqual({ plays: 1, benefits: 1, rounds: 0 });
+    expect(tracker.counts.get("239")).toEqual({ plays: 1, benefits: 5, rounds: 0 });
+  });
+
+  it("drops the later benefits of a transformed card whose transformer had no counted play", async () => {
+    const tracker = new CardStatsTracker();
+    const obs = encounterObs();
+    await tracker.recordAct(act(obs, [play(1, "002"), play(2, "239", "draw pile", true), transform(2, "239", 1), benefit(1, "226")]));
+    await tracker.recordAct(act(obs, [blackjack(blackjackCard(1, "226", "spades", 11))]));
+    expect(tracker.counts.get("239")).toBeUndefined();
+    expect(tracker.counts.get("002")).toEqual({ plays: 1, benefits: 0, rounds: 0 });
+  });
+
+  it("credits a transformed card's benefit up the creator chain of a transformer that was itself created", async () => {
+    const tracker = new CardStatsTracker();
+    const obs = encounterObs();
+    await tracker.recordAct(act(obs, [play(1, "002"), create(1, "002", 2), play(2, "239", "created"), play(3, "013")]));
+    await tracker.recordAct(act(obs, [transform(2, "239", 3), benefit(3, "226")]));
+    expect(tracker.counts.get("239")).toEqual({ plays: 1, benefits: 1, rounds: 0 });
+    expect(tracker.counts.get("002")).toEqual({ plays: 1, benefits: 1, rounds: 0 });
+    expect(tracker.counts.get("013")).toEqual({ plays: 1, benefits: 0, rounds: 0 });
+  });
+
+  it("drops the old creator links of a transformed card, which belong to the card it was before", async () => {
+    const tracker = new CardStatsTracker();
+    const obs = encounterObs();
+    await tracker.recordAct(act(obs, [play(5, "174"), create(5, "174", 1), play(2, "239"), play(1, "002", "created")]));
+    await tracker.recordAct(act(obs, [transform(2, "239", 1), benefit(1, "226")]));
+    expect(tracker.counts.get("239")).toEqual({ plays: 1, benefits: 1, rounds: 0 });
+    expect(tracker.counts.get("174")).toEqual({ plays: 1, benefits: 0, rounds: 0 });
+    expect(tracker.counts.get("002")).toEqual({ plays: 1, benefits: 0, rounds: 0 });
+  });
+
+  it("also credits the Fingerprint Card that exploited the transform, and does not count its play again", async () => {
+    const tracker = new CardStatsTracker();
+    const obs = encounterObs([cardView("272", { name: "Fingerprint" })]);
+    await tracker.recordAct(act(obs, [play(4, "272"), play(2, "239"), play(1, "002"), transform(2, "239", 1, 4), benefit(1, "226")]));
+    expect(tracker.counts.get("239")).toEqual({ plays: 1, benefits: 1, rounds: 0 });
+    expect(tracker.counts.get("272")).toEqual({ plays: 1, benefits: 1, rounds: 0 });
+    expect(tracker.counts.get("002")).toEqual({ plays: 1, benefits: 0, rounds: 0 });
+  });
+
+  it("credits the transformer alone when the Fingerprint Card that exploited the transform had no counted play", async () => {
+    const tracker = new CardStatsTracker();
+    await tracker.recordAct(act(encounterObs(), [play(4, "272", "draw pile", true), play(2, "239"), play(1, "002"), transform(2, "239", 1, 4), benefit(1, "226")]));
+    expect(tracker.counts.get("239")).toEqual({ plays: 1, benefits: 1, rounds: 0 });
+    expect(tracker.counts.get("272")).toBeUndefined();
+  });
+
+  it("counts a later play of the transformed instance as an ordinary play of its new id, with no transform links", async () => {
+    const tracker = new CardStatsTracker();
+    const obs = encounterObs();
+    await tracker.recordAct(act(obs, [play(2, "239"), play(1, "002"), transform(2, "239", 1, 4), benefit(1, "226")]));
+    expect(tracker.counts.get("239")).toEqual({ plays: 1, benefits: 1, rounds: 0 });
+    await tracker.recordAct(act(obs, [play(1, "226", "play pile"), benefit(1, "226")]));
+    expect(tracker.counts.get("226")).toEqual({ plays: 1, benefits: 1, rounds: 0 });
+    expect(tracker.counts.get("239")).toEqual({ plays: 1, benefits: 1, rounds: 0 });
   });
 });
 

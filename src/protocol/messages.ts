@@ -85,7 +85,9 @@ export type HitOdds = z.infer<typeof hitOddsSchema>;
 // activation, however many cards it moves); a blackjack is the play pile of a round
 // the player won by blackjack, with the Treasure Vault flagged when its trigger ran. A create links a new card of the player's
 // to the player's card that made it, or that took it from the foe: making a card is no benefit by itself, but the new card's benefits
-// also count for its creator. A play of a foil copy says so (foil: true); a plain copy has no foil field.
+// also count for its creator. A transform says that the player's card `instance` turned the card `transformed` into another id in
+// place (the same instance, so no create): the transformed card's later benefits count for the transformer.
+// A play of a foil copy says so (foil: true); a plain copy has no foil field.
 export const cardBenefitKinds = [
   "damage",
   "heal",
@@ -132,6 +134,14 @@ export const cardCreateEventSchema = z.object({
   exploitedBy: z.number().int().optional(),
 });
 
+export const cardTransformEventSchema = z.object({
+  type: z.literal("transform"),
+  instance: z.number().int(),
+  cardId: z.string(),
+  transformed: z.number().int(),
+  exploitedBy: z.number().int().optional(),
+});
+
 export const blackjackCardSchema = z.object({
   instance: z.number().int(),
   cardId: z.string(),
@@ -149,6 +159,7 @@ export const cardStatEventSchema = z.discriminatedUnion("type", [
   cardPlayEventSchema,
   cardBenefitEventSchema,
   cardCreateEventSchema,
+  cardTransformEventSchema,
   cardBlackjackEventSchema,
 ]);
 export type CardStatEvent = z.infer<typeof cardStatEventSchema>;

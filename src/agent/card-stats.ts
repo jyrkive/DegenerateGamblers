@@ -7,6 +7,8 @@
 // (a create event links a new card to its creator's latest play). A benefit caused by an exploit (exploitedBy, section 5.16)
 // is also credited to the latest play of the Fingerprint Card that exploited the card, and up the chains of both cards: a
 // created card made during an exploit links the exploiter too, so its later benefits reach the Fingerprint Card as well. A
+// card another card transformed in place (a transform event) takes the transformer's latest play from then on, so its later
+// benefits count for the transformer and its creator chain, and for the Fingerprint Card of a transform made in an exploit. A
 // benefit from an instance whose latest play was not counted is dropped, with no credit at all. A round is owned by each key
 // of the deck the closing act was taken on, once per key: a card id, or REGULAR_KEY for the regular cards. Each counted play
 // is persisted once its encounter has ended (kind "card_play"), and each encounter's rounds owned likewise (kind
@@ -120,9 +122,12 @@ interface Origin {
   exploiter: OpenPlay | null;
 }
 
-// The latest play of a card instance, or null when that play was not counted.
+// The latest play of a card instance, or null when that play was not counted. For a card transformed by another card's play,
+// the play is the transformer's, and exploiter is the latest play of the Fingerprint Card that exploited the transform, when it
+// was counted. A play of the instance replaces the whole entry, so the transform's links end with it.
 interface LatestPlay {
   play: OpenPlay | null;
+  exploiter?: OpenPlay;
 }
 
 // The rounds a key was owned in, with the card it stands for, in the encounter in progress or in an ended encounter that is not
@@ -208,6 +213,9 @@ export class CardStatsTracker {
       case "create":
         this.link(event.instance, event.created, event.exploitedBy);
         return;
+      case "transform":
+        this.transform(event.instance, event.transformed, event.exploitedBy);
+        return;
       case "blackjack":
         for (const card of event.cards) {
           this.creditBlackjack(card);
@@ -241,6 +249,22 @@ export class CardStatsTracker {
     this.origin.set(created, { creator: play, exploiter });
   }
 
+  // A card turned another card into a new id in place (Card.transform_card): the same instance, so no create. The transformed
+  // instance's benefits from now on are the transformer's: its latest play becomes the transformer's latest play, so credit walks up
+  // the transformer's chain. Its old creator links belong to the old card, so they go. With exploitedBy the transform was made during
+  // an exploit, and the exploiter's latest play is reached too (LatestPlay.exploiter). A transformer with no counted play leaves the
+  // transformed card with none, so its benefits are dropped. The transformed card's own earlier benefits stay where they were.
+  private transform(transformer: number, transformed: number, exploitedBy?: number): void {
+    const play = this.latest.get(transformer)?.play ?? null;
+    this.origin.delete(transformed);
+    if (play === null) {
+      this.latest.set(transformed, { play: null });
+      return;
+    }
+    const exploiter = exploitedBy === undefined ? null : (this.latest.get(exploitedBy)?.play ?? null);
+    this.latest.set(transformed, exploiter === null ? { play } : { play, exploiter });
+  }
+
   // A blackjack pays each card of the play pile: an enabler 1, and a card of value above 0 its suit's benefits (1 for the
   // four suits, 4 for Everything, 0 for Nothing). The Treasure Vault that triggered earns its bonus on top.
   private creditBlackjack(card: BlackjackCard): void {
@@ -256,9 +280,11 @@ export class CardStatsTracker {
   // exploiter when the creation was made during an exploit. With exploitedBy, the benefit was caused by that Fingerprint Card's
   // exploit of the instance, so the Fingerprint Card's latest play is credited too, and its own links are walked. Each play is
   // credited once, and each instance is walked once, which guards against a cycle. A benefit whose instance has no counted
-  // latest play is dropped. An uncounted exploiter gets nothing, and the exploited card is still credited.
+  // latest play is dropped. An uncounted exploiter gets nothing, and the exploited card is still credited. A transformed card's
+  // transform exploiter (LatestPlay.exploiter) is credited with the benefit as well.
   private credit(instance: number, amount: number, exploitedBy?: number): void {
-    const play = this.latest.get(instance)?.play ?? null;
+    const latest = this.latest.get(instance);
+    const play = latest?.play ?? null;
     if (play === null || amount <= 0) {
       return;
     }
@@ -274,6 +300,10 @@ export class CardStatsTracker {
       walk.push(target);
     };
     visit(play);
+    const transformExploiter = latest?.exploiter;
+    if (transformExploiter !== undefined) {
+      visit(transformExploiter);
+    }
     if (exploitedBy !== undefined) {
       const exploiter = this.latest.get(exploitedBy)?.play ?? null;
       if (exploiter !== null) {

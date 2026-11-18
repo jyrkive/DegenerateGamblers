@@ -245,6 +245,7 @@ var _hidden_busts: Array[String] = []
 # The benefits and creations waiting for their cause. They are credited once the frame's values are read (_attribute_pending),
 # to the card whose effect is the cause. exclude is the instance a card moved or appeared as, which cannot be its own benefit
 # or its own creator (0 for none). A "create" entry names the instance that appeared in created: it is a link, not a benefit.
+# A "transform" entry (_note_transform) names the player's card whose card id changed in place, and links it to the card that did it.
 # Only this frame's entries are here: _track_values reads them (_appeared_this_frame) before _attribute_pending clears them.
 var _pending: Array[Dictionary] = []
 # True in the frame the game is in the after-round phase.
@@ -523,6 +524,10 @@ func _diff_values(controller: Node, current: Dictionary, entries: Array[Dictiona
 			continue
 		var before: int = int(_values[id]["value"])
 		var after: int = int(now["value"])
+		# A foe card that a player card transformed in place (Radiation Detector, 304) is a foe value change whatever its value does:
+		# one foe_card_value per activation, as for any other change (user ruling 2026-11-18).
+		if _foe_transformed(_values[id], now):
+			foe_value_changed = true
 		if before == after:
 			continue
 		# Raising or lowering a foe card's value changes the odds of the foe busting later, so it is a benefit of the card that did it
@@ -548,6 +553,14 @@ func _diff_values(controller: Node, current: Dictionary, entries: Array[Dictiona
 		entries.append(_value_entry(before, after, now))
 	_pend_if(foe_value_changed, "foe_card_value")
 	return causes_us
+
+
+# Whether a foe card that is not in the discard pile has a new card id since the last frame: a card a player card transformed in
+# place, as Radiation Detector (304) turns a card of the foe's play pile into a 304 (CardEffect304.gd). The ids are the raw card_id
+# of the value snapshot, so a face-down card is compared too. Such a change is credited as a foe_card_value (_diff_values), and no
+# transform link is made for a foe card.
+func _foe_transformed(was: Dictionary, now: Dictionary) -> bool:
+	return not bool(now["is_player"]) and str(now["pile"]) != PILE_DISCARD and str(was["card_id"]) != str(now["card_id"])
 
 
 # The cause of a value change by a card's own play effect is that card. The card is found by the pile it has just
@@ -618,6 +631,7 @@ func _collect_values(side: Node, is_player: bool, out: Dictionary) -> void:
 			out[card.get_instance_id()] = {
 				"id": card.get_instance_id(),
 				"value": int(card.get("card_value")),
+				"card_id": str(card.get("card_id")),
 				"name": _shown_card_name(card, is_player, pile_name, moon),
 				"is_player": is_player,
 				"pile": pile_name,
@@ -1162,6 +1176,8 @@ func _attribute_pending() -> void:
 				_credit_create(int(cause["id"]), int(pending["created"]))
 			elif kind == "take":
 				_credit_take(int(cause["id"]), pending)
+			elif kind == "transform":
+				_credit_transform(int(cause["id"]), pending)
 			else:
 				# One foe_card_value per activation: more cards raised by the same activation, or over more frames, earn nothing more.
 				if kind == "foe_card_value":
@@ -1238,6 +1254,20 @@ func _credit_take(taker: int, pending: Dictionary) -> void:
 	if str(pending["to"]) == PILE_PLAY:
 		_card_stats.append(_play_event(taken, str(pending["card_id"]), str(pending["from"]), bool(pending["foil"])))
 	_credit_create(taker, taken)
+
+
+# A transform by the cause (_note_transform): the transformed card is the same instance, so it is a link to the transformer, not a
+# benefit. Its later benefits count for the transformer, as a created card's count for its creator. An exploit of the transformer is
+# named as in _credit_create.
+func _credit_transform(id: int, pending: Dictionary) -> void:
+	var card: Object = instance_from_id(id)
+	if not is_instance_valid(card):
+		return
+	var entry: Dictionary = {"type": "transform", "instance": id, "cardId": str(card.get("card_id")), "transformed": int(pending["transformed"])}
+	var exploiter: int = _exploiter_of(card)
+	if exploiter != 0:
+		entry["exploitedBy"] = exploiter
+	_card_stats.append(entry)
 
 
 # The instance id of the Fingerprint Card whose exploit is running on this card, or 0 when none is. The Fingerprint Card appends each
@@ -1430,6 +1460,15 @@ func _note_taken(id: int, was: Dictionary, now: Dictionary) -> void:
 	if bool(was["is_player"]) or not bool(now["is_player"]):
 		return
 	_pending.append({"kind": "take", "exclude": id, "created": id, "card_id": str(now["id"]), "from": str(was["pile"]), "to": str(now["pile"]), "foil": bool(now.get("foil", false))})
+
+
+# A player's card whose card id changed in the same instance, pile and side: Card.transform_card (Kingmaker 239, 130, 281 and 301)
+# calls set_card_id on the same node. It is a pending transform, which _attribute_pending credits to the card that did it
+# (_credit_transform). A foe card's change is not noted here (_foe_transformed).
+func _note_transform(id: int, was: Dictionary, now: Dictionary) -> void:
+	if not bool(now["is_player"]) or str(was["id"]) == str(now["id"]):
+		return
+	_pending.append({"kind": "transform", "exclude": id, "transformed": id, "card_id": str(now["id"])})
 
 
 # Sword damage to the foe. The player's card that dealt it is credited with the damage, and the play pile's damage multipliers
@@ -2012,6 +2051,7 @@ func _compare_cards(previous: Dictionary, current: Dictionary, entries: Array[Di
 		if previous.has(id):
 			_note_taken(int(id), previous[id], now)
 			_note_chosen_move(int(id), previous[id], now)
+			_note_transform(int(id), previous[id], now)
 		if not previous.has(id):
 			entries.append(_entry("card", "%s: %s appears in %s" % [now["who"], _visible_name(now["name"]), now["pile"]]))
 			_note_card_entry(int(id), now, "created", true)
