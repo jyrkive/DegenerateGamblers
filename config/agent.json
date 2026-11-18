@@ -3,7 +3,7 @@
   "model": "mimo-v2.6-flash",
   "reasoningEffort": "medium",
   "maxOutputTokens": 65536,
-  "temperature": 1.2,
+  "temperature": null,
   "providerRouting": {},
   "apiKeyEnv": "OLLAMA_API_KEY",
   "envFile": ".env",
