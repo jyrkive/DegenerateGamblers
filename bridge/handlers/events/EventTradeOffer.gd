@@ -19,9 +19,11 @@ func phase(_ctx: Dictionary) -> String:
 	return "event"
 
 
-# Swaps become available when the start dialogue clears (EventTradeOffer.gd:147-150) and each one is single-use.
+# The decision is ready only once the deal is over and no swap is still running. The game slides each swap button in
+# after the six cards and plays its `bounce_swap` animation when it lands. A pressed swap plays the button's animation
+# for 0.7 s before the player's card moves, then the deck animation (which the bridge waits on) changes the deck.
 func is_ready(ctx: Dictionary) -> bool:
-	return InteractionState.current_state == InteractionState.States.PLAYING and not _legal_actions(ctx).is_empty()
+	return InteractionState.current_state == InteractionState.States.PLAYING and not _legal_actions(ctx).is_empty() and _dealt(ctx) and not _swap_in_flight(ctx) and not _cards_moving(ctx)
 
 
 func decision(ctx: Dictionary) -> Dictionary:
@@ -123,6 +125,46 @@ func _swap_legal(ctx: Dictionary, swap: Dictionary) -> bool:
 func _leave_legal(ctx: Dictionary) -> bool:
 	var event = _event(ctx)
 	return ctx["views"].is_usable_button(event.get_node_or_null("SkipRewardButton"))
+
+
+# Every existing swap has either been used (its press was disconnected) or has slid in and played bounce_swap.
+func _dealt(ctx: Dictionary) -> bool:
+	var event = _event(ctx)
+	if event == null:
+		return false
+	for swap in SWAPS:
+		var button = _node(ctx, swap["button"])
+		if not is_instance_valid(button) or button.is_queued_for_deletion():
+			continue
+		if not ctx["views"].is_connected_to(button, "pressed", event, swap["method"]):
+			continue
+		var sprite = ctx["views"].valid_object(button, "button_sprite")
+		if not ctx["views"].is_shown(button) or sprite == null or str(sprite.get("animation")) != "bounce_swap":
+			return false
+	return true
+
+
+# A swap was pressed (its button disconnected) while its player's card is still on screen.
+func _swap_in_flight(ctx: Dictionary) -> bool:
+	var event = _event(ctx)
+	if event == null:
+		return false
+	for swap in SWAPS:
+		var button = _node(ctx, swap["button"])
+		if not is_instance_valid(button) or button.is_queued_for_deletion():
+			continue
+		if not ctx["views"].is_connected_to(button, "pressed", event, swap["method"]) and ctx["views"].is_shown(_node(ctx, swap["player"])):
+			return true
+	return false
+
+
+# A trade card of any column that is still sliding in or out.
+func _cards_moving(ctx: Dictionary) -> bool:
+	var views = ctx["views"]
+	for swap in SWAPS:
+		if views.is_card_moving(_node(ctx, swap["player"])) or views.is_card_moving(_node(ctx, swap["collector"])):
+			return true
+	return false
 
 
 func _card_name(ctx: Dictionary, card) -> String:
