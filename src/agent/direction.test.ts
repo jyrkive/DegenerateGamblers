@@ -607,6 +607,100 @@ describe("runDirection with memory on", () => {
   });
 });
 
+// One call of a tool, by its name and its arguments object.
+interface Call {
+  name: string;
+  args: Record<string, unknown>;
+}
+
+// A search of every memory under notes/, for the criteria given.
+function searchCall(criteria: string): Call {
+  return { name: SEARCH_MEMORIES, args: { path: "notes", criteria } };
+}
+
+// A reply with the given calls, in order.
+function callsReply(calls: Call[]): ChatResult {
+  return {
+    ...reply(""),
+    content: null,
+    toolCalls: calls.map((call, index) => ({ id: `call-${String(index + 1)}`, name: call.name, arguments: JSON.stringify(call.args) })),
+    finishReason: "tool_calls",
+  };
+}
+
+// The text of each tool message in a request, in order.
+function toolTexts(request: ChatRequest): string[] {
+  return request.messages.filter((message) => message.role === "tool").map((message) => message.content);
+}
+
+describe("runDirection tool calls per reply", () => {
+  const NOT_RUN = "Not run: at most 8 tool calls run per reply. Search fewer things at a time.";
+  const DUPLICATE = "Skipped: a duplicate of an earlier call in this reply.";
+
+  it("runs the first eight of twelve distinct calls and answers the other four as not run", async () => {
+    const store = memoryStore();
+    const criteria = Array.from({ length: 12 }, (item, index) => `topic ${String(index + 1)}`);
+    const h = harness(
+      {
+        director: [callsReply(criteria.map(searchCall)), give("Go.")],
+        directorSearch: Array.from({ length: 8 }, () => reply("[]")),
+      },
+      { store },
+    );
+    const outcome = await runDirection(directionRequest(), h.deps);
+    store.close();
+    expect(outcome).toEqual({ kind: "given", text: "Go.", directorText: "Go.", notes: [] });
+
+    expect(h.turnsOf("memory_search")).toHaveLength(8);
+    const answers = criteria.slice(0, 8).map((text) => `No memory under "notes" matches "${text}".`);
+    expect(toolTexts(at(h.requestsOf("direction"), 1))).toEqual([...answers, ...Array.from({ length: 4 }, () => NOT_RUN)]);
+  });
+
+  it("runs one of three identical calls and skips the other two as duplicates", async () => {
+    const store = memoryStore();
+    const h = harness(
+      {
+        director: [callsReply([searchCall("x"), searchCall("x"), searchCall("x")]), give("Go.")],
+        directorSearch: [reply("[]")],
+      },
+      { store },
+    );
+    await runDirection(directionRequest(), h.deps);
+    store.close();
+
+    expect(h.turnsOf("memory_search")).toHaveLength(1);
+    expect(toolTexts(at(h.requestsOf("direction"), 1))).toEqual(['No memory under "notes" matches "x".', DUPLICATE, DUPLICATE]);
+  });
+
+  it("gives the direction of a reply that calls the final tool with a search, and runs no search", async () => {
+    const store = memoryStore();
+    const h = harness({ director: [callsReply([searchCall("x"), { name: GIVE_DIRECTION, args: { direction: "Go." } }])] }, { store });
+    const outcome = await runDirection(directionRequest(), h.deps);
+    store.close();
+
+    expect(outcome).toEqual({ kind: "given", text: "Go.", directorText: "Go.", notes: [] });
+    expect(h.turnsOf("memory_search")).toHaveLength(0);
+  });
+
+  it("runs the other calls of a reply whose final tool call is refused, and refuses that call", async () => {
+    const store = memoryStore();
+    const h = harness(
+      {
+        director: [callsReply([searchCall("x"), { name: GIVE_DIRECTION, args: { direction: "  " } }]), give("Go.")],
+        directorSearch: [reply("[]")],
+      },
+      { store },
+    );
+    await runDirection(directionRequest(), h.deps);
+    store.close();
+
+    expect(toolTexts(at(h.requestsOf("direction"), 1))).toEqual([
+      'No memory under "notes" matches "x".',
+      `${GIVE_DIRECTION} needs a direction: a non-empty string. Call it again with the direction.`,
+    ]);
+  });
+});
+
 describe("directionRequestModel", () => {
   // The player's model and effort, and a direction block whose per-role settings are all set.
   const player = testConfig({ model: "player/model", reasoningEffort: "high" });

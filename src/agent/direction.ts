@@ -512,6 +512,10 @@ const AUDIT_REFUSED = `${GIVE_MEMORY_AUDIT} needs items: a list of strings, empt
 const NO_MEMORY_TOOLS = "The memory tools are off in this run.";
 const SEARCH_ARGUMENTS = `${SEARCH_MEMORIES} needs path (text; empty for a random sample of all memories) and criteria (text).`;
 const READ_ARGUMENTS = `${READ_MEMORIES} needs paths: a list of memory paths.`;
+// The most tool calls one reply runs: a backstop against a flood of searches. The most seen in 377 normal replies was 6.
+const MAX_TOOL_CALLS_PER_REPLY = 8;
+const DUPLICATE_CALL = "Skipped: a duplicate of an earlier call in this reply.";
+const NOT_RUN_CALL = `Not run: at most ${String(MAX_TOOL_CALLS_PER_REPLY)} tool calls run per reply. Search fewer things at a time.`;
 
 const SEARCH_TOOL: ToolSpec = {
   name: SEARCH_MEMORIES,
@@ -624,10 +628,7 @@ class Conversation<T> {
         if (give !== undefined && value !== null) {
           return { kind: "given", value };
         }
-        for (const call of calls) {
-          const result = call === give ? final.refused : await this.runTool(call);
-          this.add(toolMessage(call, result));
-        }
+        await this.answerCalls(calls, give);
         if (forced) {
           return failure(party, `gave no ${final.noun} after its last tool round`, false);
         }
@@ -643,6 +644,31 @@ class Conversation<T> {
   private add(message: ChatMessage): void {
     this.messages.push(message);
     this.fresh.push(message);
+  }
+
+  // Answers each call of a reply with one tool message, in order. The final tool's call gets its refusal. A call identical to
+  // an earlier one in the reply is skipped, and after MAX_TOOL_CALLS_PER_REPLY calls run, the rest are not run.
+  private async answerCalls(calls: readonly ToolCall[], give: ToolCall | undefined): Promise<void> {
+    const seen = new Set<string>();
+    let ran = 0;
+    for (const call of calls) {
+      if (call === give) {
+        this.add(toolMessage(call, this.spec.final.refused));
+        continue;
+      }
+      const key = JSON.stringify([call.name, call.arguments]);
+      if (seen.has(key)) {
+        this.add(toolMessage(call, DUPLICATE_CALL));
+        continue;
+      }
+      seen.add(key);
+      if (ran === MAX_TOOL_CALLS_PER_REPLY) {
+        this.add(toolMessage(call, NOT_RUN_CALL));
+        continue;
+      }
+      ran += 1;
+      this.add(toolMessage(call, await this.runTool(call)));
+    }
   }
 
   // One request of this conversation over the whole conversation so far.
