@@ -1153,10 +1153,13 @@ func _is_benefit_cause(cause: Dictionary) -> bool:
 
 # Credits this frame's pending benefits and creations to the cause, when the cause can take them. A flexible card's own
 # adjustment is no unbust, and a card that was moved is not its own benefit. A card that appeared is not its own creator.
-# An unbust that follows a recent burn of a player's card is credited to that card instead, whatever the cause is.
+# An unbust that follows a recent burn of a player's card is credited to that card instead, whatever the cause is. A shred
+# by a SHRED_BENEFIT_IDS card is the exception: the unbust is that shredder's (_credit_burn_to_shredder).
 # A foe_card_value is credited once per activation of the cause (_foe_value_activation), however many frames it spans.
 func _attribute_pending() -> void:
 	var cause := _cause_of({})
+	if _is_benefit_cause(cause) and _shredder(int(cause["id"])) != null:
+		_credit_burn_to_shredder(cause)
 	var rest: Array[Dictionary] = []
 	for pending in _pending:
 		if str(pending["kind"]) == "unbust" and not _flex_adjusted and _credit_unbust_to_burn():
@@ -1196,7 +1199,7 @@ func _attribute_pending() -> void:
 
 # Credits an unbust to the player's card whose burn was seen no more than UNBUST_BURN_FRAMES ago, and clears that burn, so one
 # burn explains one unbust. The exploiter is named as in _benefit_of. Returns false when there is no such burn, and the unbust
-# then takes the usual path.
+# then takes the usual path. A burn that _credit_burn_to_shredder repointed names the shredder instead.
 func _credit_unbust_to_burn() -> bool:
 	if _last_player_burn.is_empty() or _after_round:
 		return false
@@ -1221,12 +1224,35 @@ func _credit_cause(kind: String, id: int) -> void:
 # Credits a shred of a player's card to the cause only when the cause's effect is one that shreds a picked card (SHRED_BENEFIT_IDS).
 # A Glitched Card that copies one of them counts too (_effect_card_id).
 func _credit_shred(id: int) -> void:
-	var card: Object = instance_from_id(id)
-	if not is_instance_valid(card):
-		return
-	if not SHRED_BENEFIT_IDS.has(_effect_card_id(card)):
+	if _shredder(id) == null:
 		return
 	_credit_cause("shred", id)
+
+
+# The card with this instance id when it is valid and one that shreds a picked card (SHRED_BENEFIT_IDS), else null.
+func _shredder(id: int) -> Object:
+	var card: Object = instance_from_id(id)
+	if not is_instance_valid(card) or not SHRED_BENEFIT_IDS.has(_effect_card_id(card)):
+		return null
+	return card
+
+
+# An unbust after a shred of a player's card by a SHRED_BENEFIT_IDS card is that card's, not the shredded card's
+# (docs/architecture.md section 5.16). The shred is pending with the shredded card as its exclude, so it is matched by
+# that id, and the burn is repointed to the shredder. The frame is kept, so the unbust window does not move.
+func _credit_burn_to_shredder(cause: Dictionary) -> void:
+	if _last_player_burn.is_empty():
+		return
+	var shredder: Object = _shredder(int(cause["id"]))
+	if shredder == null:
+		return
+	var shredded: int = int(_last_player_burn.get("instance", 0))
+	for pending in _pending:
+		if str(pending["kind"]) == "shred" and int(pending["exclude"]) == shredded:
+			_last_player_burn["instance"] = int(cause["id"])
+			_last_player_burn["card_id"] = str(shredder.get("card_id"))
+			_last_player_burn["exploiter"] = _exploiter_of(shredder)
+			return
 
 
 # Credits a move to the cause when its table entry names the move: the card landed in the named pile on the named side. A sweep
@@ -2108,13 +2134,15 @@ func _compare_cards(previous: Dictionary, current: Dictionary, entries: Array[Di
 				_pending_burns.append({"entry": entry, "gone": gone, "burn": burn, "frame": _frame, "in_discard": _game_state == DISCARD_STATE})
 				# A burn of a player's card is the cause an unbust that follows it is credited to (_credit_unbust_to_burn).
 				# Only a burn the other side did not cause: a player card burned by the foe is no benefit of the player.
-				if bool(gone["is_player"]) and not _burns_itself(burn["card"]) and _burn_cause(gone, burn, _frame, _game_state == DISCARD_STATE) == "":
+				if bool(gone["is_player"]) and (not _burns_itself(burn["card"]) or bool(burn.get("shredded", false))) and _burn_cause(gone, burn, _frame, _game_state == DISCARD_STATE) == "":
 					var exploiter: int = _exploiter_of(burn["card"]) if is_instance_valid(burn["card"]) else 0
 					_last_player_burn = {"instance": int(id), "card_id": str(gone["id"]), "exploiter": exploiter, "frame": _frame}
 				# The game's own burns of a foe's card (on discard, or a self-burn) have no cause, so only the others are credited.
 				_pend_if(not bool(gone["is_player"]) and not _burns_itself(burn["card"]), "burn_foe_card")
 				# A shred of a player's card is a benefit of the card whose effect shredded it (SHRED_BENEFIT_IDS).
-				_pend_if(bool(gone["is_player"]) and bool(burn.get("shredded", false)) and not _burns_itself(burn["card"]), "shred", int(id))
+				# A card that burns itself on discard can still be shredded by another card. A self-shred is its own cause, which
+				# exclude already skips, so the shred is pended whatever _burns_itself says.
+				_pend_if(bool(gone["is_player"]) and bool(burn.get("shredded", false)), "shred", int(id))
 
 
 # Error bubbles are found by polling: a Card's own label, and the labels Utilities.show_custom_error adds to a parent (in
