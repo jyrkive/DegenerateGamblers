@@ -27,7 +27,7 @@ CLI (`src/cli/main.ts`; each command launches the real game unless noted):
 ```
 npm run cli -- launch [--profile <name>] [--fresh] [--dev] ...   # game + interactive REPL (observe/act/wait/...)
 npm run cli -- smoke [--policy first|random|explore] [--seed <n>] [--max-decisions <n>]
-npm run cli -- event-test --room <id> [--chips <n>] [--add-card <id>]... [--seed <n>]   # jump to one room (dev methods)
+npm run cli -- event-test --room <id> [--chips <n>] [--add-card <id>]... [--seed <n>] [--time-scale <n>] [--animation-speed <n>]   # jump to one room (dev methods; default speed 4 and 3, the agent plays at 1)
 npm run cli -- agent [--config <path>] [--runs <n>] [--stub-model first|random]       # the real agent run (config/agent.json = Ollama Cloud)
 npm run cli -- agent --config config/agent.openrouter.json                            # the OpenRouter backend
 npm run cli -- agent --config config/agent.memtest.json                               # the DeepSeek backend, scratch profile
