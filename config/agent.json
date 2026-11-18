@@ -83,7 +83,7 @@
       0.625,
       0.875
     ],
-    "maxOutputTokens": 16384,
+    "maxOutputTokens": 32768,
     "maxToolRounds": 8,
     "searchChunkChars": 40000,
     "searchSampleChars": 40000,

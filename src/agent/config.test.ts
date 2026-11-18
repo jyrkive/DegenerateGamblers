@@ -159,7 +159,7 @@ describe("loadAgentConfig direction", () => {
     expect(config.direction.auditLogChars).toBe(40000);
     expect(config.direction.searchPromptFile).toBe("prompts/memory-search.md");
     expect(config.direction.thresholds).toEqual([0.375, 0.625, 0.875]);
-    expect(config.direction.maxOutputTokens).toBe(16384);
+    expect(config.direction.maxOutputTokens).toBe(32768);
     expect(config.direction.maxToolRounds).toBe(8);
     expect(config.direction.searchChunkChars).toBe(40000);
     expect(config.direction.searchSampleChars).toBe(40000);
