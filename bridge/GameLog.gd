@@ -32,6 +32,8 @@ const LUCKY_CHARM_CONTROLLER_NODE := "LuckyCharmController"
 const SPIRAL_BACK_NODE := "SpiralBack"
 const DISCARD_STATE := "DiscardPhase"
 const CHARM_IDLE := "default"
+# The card marking the Loaded Die lucky charm gives the face card it makes flexible (LuckyCharmParameters.ORIGIN_LOADED_DIE).
+const LOADED_DIE_MARKING: String = "origin_loaded_die"
 # The Chariot (card 129), and the signal its forced stand connects to before forcing (CardEffect129.gd:30).
 const CHARIOT_CARD_ID := "129"
 const CHARIOT_EFFECT_SCRIPT := "res://card_effect_resources/CardEffect129.gd"
@@ -484,9 +486,9 @@ func _diff_values(controller: Node, current: Dictionary, entries: Array[Dictiona
 		# changing its own value on a hit (_changes_itself_on_hit).
 		if not bool(now["is_player"]) and str(now["pile"]) != PILE_DISCARD and not _is_flexible_adjustment(now, after) and not _chained_change(now) and not _changes_itself_on_hit(now):
 			foe_value_changed = true
-		# A negative flexible card (a Negative Ace, or Ace in the Hole 251) lowering itself to its low value is the game avoiding a bust,
-		# and the lower score is the card's own benefit. A flexible card with a low value of 0 or more (an ace, the Loaded Die) is not.
-		if bool(now["is_player"]) and str(now["pile"]) == PILE_PLAY and _negative_flex_lowered(now, before, after) and not _after_round:
+		# A flexible player card in the play pile dropping to its low value is the game avoiding a bust (ScoreCard.change_any_other_values),
+		# and the lower score is the card's own benefit (an ace 11 -> 1, a Negative Ace -1 -> -11). Not a card the Loaded Die made flexible: that drop is the charm's.
+		if bool(now["is_player"]) and str(now["pile"]) == PILE_PLAY and _flex_lowered(now, before, after) and not _after_round:
 			_credit_cause("flex", int(id))
 		# A card the agent cannot see has no value to report. The name is empty exactly for those: a face-down or
 		# shrouded card, the foe's hand, and the draw pile under the moon effect. A card that has just been drawn
@@ -551,6 +553,9 @@ func _collect_values(side: Node, is_player: bool, out: Dictionary) -> void:
 				continue
 			if not card.is_inside_tree() or card.is_queued_for_deletion():
 				continue
+			# The Loaded Die marks the card it makes flexible, and that card's drop to its low value is the charm's doing (see _flex_lowered).
+			var markings: Variant = card.get("card_markings")
+			var loaded_die: bool = typeof(markings) == TYPE_ARRAY and (markings as Array).has(LOADED_DIE_MARKING)
 			out[card.get_instance_id()] = {
 				"id": card.get_instance_id(),
 				"value": int(card.get("card_value")),
@@ -560,6 +565,7 @@ func _collect_values(side: Node, is_player: bool, out: Dictionary) -> void:
 				"flexible": card.get("is_flexible") == true,
 				"flexible_low": int(card.get("flexible_low_value")),
 				"flexible_high": int(card.get("flexible_high_value")),
+				"loaded_die": loaded_die,
 			}
 
 
@@ -604,11 +610,11 @@ func _is_flexible_adjustment(card: Dictionary, after: int) -> bool:
 	return bool(card["flexible"]) and (after == int(card["flexible_low"]) or after == int(card["flexible_high"]))
 
 
-# Whether a flexible card with a negative low value has just lowered itself to that low value (Negative Aces 079, 090, 101 and 112 go
-# from -1 to -11, Ace in the Hole 251 from 1 to -1). The game does this to avoid a bust (ScoreCard.change_any_other_values).
-func _negative_flex_lowered(card: Dictionary, before: int, after: int) -> bool:
-	var low := int(card["flexible_low"])
-	return bool(card["flexible"]) and low < 0 and after == low and after < before
+# Whether a flexible card has just dropped to its low value, which the game does to avoid a bust (ScoreCard.change_any_other_values).
+# Regular aces 11 -> 1, Big Two 12 -> 2, the Negative Aces -1 -> -11 and Ace in the Hole 1 -> -1 all count. A card made flexible by the
+# Loaded Die does not: its drop is the charm's doing (loaded_die, from _collect_values).
+func _flex_lowered(card: Dictionary, before: int, after: int) -> bool:
+	return bool(card["flexible"]) and after == int(card["flexible_low"]) and after < before and not bool(card["loaded_die"])
 
 
 # The effect that most recently ran, if it is still a likely explanation for a value change. The cause is dropped
