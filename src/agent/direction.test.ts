@@ -249,7 +249,7 @@ describe("runDirection with memory off", () => {
     expect(at(first?.messages ?? [], 0).content).toBe("DIRECTOR SYSTEM");
     expect(at(first?.messages ?? [], 1).content.startsWith(DIRECTION_REQUEST_HEADING)).toBe(true);
 
-    expect(h.metas).toEqual([{ seq: 7, kind: "direction", attempt: 1 }]);
+    expect(h.metas).toEqual([{ seq: 7, phase: "encounter", kind: "direction", attempt: 1 }]);
     expect(h.turns.map((turn) => turn.kind)).toEqual(["direction"]);
     expect(h.turns[0]?.appended).toHaveLength(2);
     expect(h.turns[0]?.historyLength).toBe(2);
@@ -428,8 +428,8 @@ describe("runDirection with memory on", () => {
     const running = runDirection(directionRequest(), h.deps);
     await flush();
     expect(h.metas).toEqual([
-      { seq: 7, kind: "direction_review", attempt: 1 },
-      { seq: 7, kind: "direction", attempt: 2 },
+      { seq: 7, phase: "encounter", kind: "direction_review", attempt: 1 },
+      { seq: 7, phase: "encounter", kind: "direction", attempt: 2 },
     ]);
     expect(h.turnsOf("direction")).toHaveLength(1);
     expect(h.turnsOf("direction_review")).toHaveLength(0);

@@ -44,6 +44,8 @@ const SYSTEM = "SYSTEM PROMPT";
 const SUMMARY_PROMPT = "SUMMARIZE NOW";
 const SUMMARY_MEMORY_PROMPT = "WRITE MEMORY FIRST";
 const DIRECTION_PROMPTS = { system: "DIRECTOR SYSTEM", audit: "AUDIT SYSTEM", search: "SEARCH SYSTEM" };
+// Reasoning that repeats itself past the guard's first window, so a reply that streams it is discarded.
+const LOOP_TEXT = "— hmm!!! ".repeat(400);
 
 interface Script {
   waits: (Observation | Error)[];
@@ -737,6 +739,27 @@ describe("runAgentRun: direction", () => {
     expect(out.viewer.events.some((event) => event.type === "direction_waiting")).toBe(false);
   });
 
+  it("discards a director reply that repeats itself, records it as a turn of its own, and asks the director again", async () => {
+    const looping = {
+      result: { ...callReply(GIVE_DIRECTION, { direction: "Loop." }), reasoning: LOOP_TEXT },
+      deltas: [{ reasoning: LOOP_TEXT }],
+    };
+    const out = await run({
+      config: { ...enabled, repetitionRetries: 1 },
+      waits: [makeObservation(1, ["a", "b"])],
+      replies: [toolReply("a", { promptTokens: 320 }), looping, callReply(GIVE_DIRECTION, { direction: "Play safer." }), toolReply("a")],
+      acts: [actOk(makeObservation(2, ["a", "b"])), actOk(terminal(3, "run_won"))],
+    });
+    expect(out.summary.outcome).toBe("won");
+    expect(out.recorder.turns.map((turn) => turn.kind)).toEqual(["move", "direction", "direction", "move"]);
+    expect(out.recorder.turns.map((turn) => turn.repetition !== undefined)).toEqual([false, true, false, false]);
+    // The discarded request appended nothing: the answered request, the same send, records what was appended.
+    expect(out.recorder.turns[1]?.appended).toEqual([]);
+    expect(out.recorder.turns[2]?.appended).toHaveLength(2);
+    expect(requestAt(out.model, 2)).toEqual(requestAt(out.model, 1));
+    expect(directionEvents(out)).toEqual([{ type: "direction", seq: 1, text: "Play safer." }]);
+  });
+
   it("asks again at each threshold the prompt tokens reach, and each direction joins the move after it", async () => {
     const out = await run({
       config: enabled,
@@ -1380,6 +1403,55 @@ describe("runAgentRun: streamed replies", () => {
       [1, "move", 1],
       [1, "move", 2],
     ]);
+  });
+
+  it("discards a move reply that repeats itself, sends the identical request again and acts on the reply that does not", async () => {
+    const out = await run({
+      config: { repetitionRetries: 1 },
+      waits: [makeObservation(1, ["a", "b"])],
+      replies: [
+        { result: toolReply("a", { reasoning: LOOP_TEXT, costUsd: 0.5 }), deltas: [{ reasoning: LOOP_TEXT }] },
+        toolReply("b", { reasoning: "clean", costUsd: 0.25 }),
+      ],
+      acts: [actOk(terminal(2, "run_won"))],
+    });
+    expect(out.summary.outcome).toBe("won");
+    expect(out.bridge.acts).toEqual(["b"]);
+    expect(requestAt(out.model, 1)).toEqual(requestAt(out.model, 0));
+    // The discarded attempt counts as a request and its cost, and its turn is marked as discarded.
+    expect(out.summary.requests).toBe(2);
+    expect(out.summary.costUsd).toBeCloseTo(0.75);
+    expect(out.recorder.turns.map((turn) => [turn.attempt, turn.repetition?.stream ?? null, turn.chosenActionId])).toEqual([
+      [1, "reasoning", null],
+      [1, null, "b"],
+    ]);
+    expect(out.logs).toContain("a move reply for decision #1 repeated its reasoning; it was discarded");
+    expect(out.viewer.events.flatMap((event) => (event.type === "reply" ? [event.discarded === true] : []))).toEqual([true, false]);
+  });
+
+  it("stops with agent_error once every allowed attempt of a move repeats itself, after recording each discarded one", async () => {
+    const looping = { result: toolReply("a", { reasoning: LOOP_TEXT }), deltas: [{ reasoning: LOOP_TEXT }] };
+    const out = await run({
+      config: { repetitionRetries: 1 },
+      waits: [makeObservation(1, ["a", "b"])],
+      replies: [looping, looping],
+    });
+    expect(out.summary.outcome).toBe("agent_error");
+    expect(out.summary.message).toContain("the reply repeated itself on 2 attempts in a row");
+    expect(out.bridge.acts).toEqual([]);
+    expect(out.recorder.turns.map((turn) => turn.repetition !== undefined)).toEqual([true, true, false]);
+    expect(out.recorder.turns.at(-1)?.modelError).toContain("the reply repeated itself on 2 attempts in a row");
+  });
+
+  it("does not guard the replies when repetitionRetries is null", async () => {
+    const out = await run({
+      config: { repetitionRetries: null },
+      waits: [makeObservation(1, ["a", "b"])],
+      replies: [{ result: toolReply("a", { reasoning: LOOP_TEXT }), deltas: [{ reasoning: LOOP_TEXT }] }],
+      acts: [actOk(terminal(2, "run_won"))],
+    });
+    expect(out.bridge.acts).toEqual(["a"]);
+    expect(out.recorder.turns.some((turn) => turn.repetition !== undefined)).toBe(false);
   });
 });
 

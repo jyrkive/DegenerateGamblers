@@ -402,6 +402,22 @@ describe("loadAgentConfig startingDeck and unlockAll", () => {
   });
 });
 
+describe("loadAgentConfig repetitionRetries", () => {
+  it("loads the committed configs with 3 re-sends, and accepts null (off) and a nonnegative integer", async () => {
+    expect((await loadAgentConfig(join(REPO_ROOT, "config", "agent.json"))).repetitionRetries).toBe(3);
+    expect((await loadAgentConfig(await configWith({ repetitionRetries: null }))).repetitionRetries).toBeNull();
+    expect((await loadAgentConfig(await configWith({ repetitionRetries: 0 }))).repetitionRetries).toBe(0);
+    expect((await loadAgentConfig(await configWith({ repetitionRetries: 5 }))).repetitionRetries).toBe(5);
+  });
+
+  it("rejects a negative or fractional number, a string, and a config without the key", async () => {
+    for (const value of [-1, 1.5, "3"]) {
+      await expect(loadAgentConfig(await configWith({ repetitionRetries: value }))).rejects.toThrow(/repetitionRetries/);
+    }
+    await expect(loadAgentConfig(await configWith({ repetitionRetries: undefined }))).rejects.toThrow(/repetitionRetries/);
+  });
+});
+
 describe("loadAgentConfig stopAfterFloors", () => {
   it("accepts null (off) and a positive integer", async () => {
     expect((await loadAgentConfig(await configWith({ stopAfterFloors: null }))).stopAfterFloors).toBeNull();

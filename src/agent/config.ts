@@ -157,6 +157,9 @@ export const agentConfigSchema = z
     stream: z.boolean(),
     includeReasoningInHistory: z.boolean(),
     maxInvalidRetries: z.number().int().nonnegative(),
+    // The re-sends of a reply that repeated itself (architecture.md section 5.11), each a discarded attempt. Null turns the
+    // repetition guard off.
+    repetitionRetries: z.number().int().nonnegative().nullable(),
     maxConsecutiveRejections: z.number().int().positive(),
     maxDecisions: z.number().int().positive(),
     // The maximum number of floors the run may enter, the starting Tavern counting as the first (architecture.md section

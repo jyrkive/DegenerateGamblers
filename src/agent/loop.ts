@@ -1,5 +1,6 @@
 import { BridgeError } from "../bridge-client/index.js";
-import type { ChatDelta, ChatMessage, ChatModel, ChatRequest, ChatResult, ToolCall, ToolSpec } from "../chat/types.js";
+import { completeGuarded, type DiscardedReply } from "../chat/repetition.js";
+import type { ChatDelta, ChatMessage, ChatModel, ChatRequest, ChatResult, ChatUsage, ToolCall, ToolSpec } from "../chat/types.js";
 import type { ActResult, Decision, Observation, Phase, RunState } from "../protocol/index.js";
 import {
   noopViewerSink,
@@ -17,6 +18,7 @@ import type { ChoicePick } from "../logs/store.js";
 import { choiceHistorySection } from "../choices/prompt.js";
 import { parseToolAnswer, type ToolAnswerParse, type ViewRequest } from "./answer.js";
 import type { AgentConfig } from "./config.js";
+import { estimateDiscardedUsage } from "./pricing.js";
 import {
   DirectionTrigger,
   keepNewestMoves,
@@ -116,6 +118,9 @@ export interface TurnRecord {
   memoryOps: MemoryOpLog[];
   // The memories auto-loaded before the move, by path. Set on the move's first request only.
   memoryLoaded: string[];
+  // Set on a reply the repetition guard threw away (architecture.md section 5.11), with the stream that repeated itself. Such
+  // a turn counts for its cost only: its text is never replayed or sent back to the model.
+  repetition?: { stream: "reasoning" | "content" };
 }
 
 // Where the loop writes its artifacts. RunArtifacts satisfies it.
@@ -1276,9 +1281,27 @@ class AgentRun {
         content: delta.content,
       });
     };
-    const result = await this.deps.model.complete(request, this.deps.signal, onDelta);
+    // A director request's discarded reply is recorded without the appended messages, which the answered turn records.
+    const base: RequestBase = {
+      kind: meta.kind,
+      seq: meta.seq,
+      phase: meta.phase,
+      attempt: meta.attempt,
+      model: request.model,
+      historyLength: request.messages.length,
+      appended: [],
+      memoryLoaded: [],
+    };
+    const result = await completeGuarded(
+      this.deps.model,
+      request,
+      this.deps.signal,
+      onDelta,
+      this.deps.config.repetitionRetries,
+      (discarded) => this.discardReply(base, request, discarded),
+    );
     this.requests += 1;
-    this.addUsage(result);
+    this.addUsage(result.usage);
     this.emit({
       type: "reply",
       seq: meta.seq,
@@ -1286,7 +1309,7 @@ class AgentRun {
       attempt: meta.attempt,
       reasoning: result.reasoning,
       content: result.content,
-      usage: toReplyUsage(result),
+      usage: toReplyUsage(result.usage),
       latencyMs: result.latencyMs,
       provider: result.provider,
     });
@@ -1309,9 +1332,16 @@ class AgentRun {
       });
     };
     try {
-      const result = await this.deps.model.complete(request, this.deps.signal, onDelta);
+      const result = await completeGuarded(
+        this.deps.model,
+        request,
+        this.deps.signal,
+        onDelta,
+        this.deps.config.repetitionRetries,
+        (discarded) => this.discardReply(base, request, discarded),
+      );
       this.requests += 1;
-      this.addUsage(result);
+      this.addUsage(result.usage);
       this.emit({
         type: "reply",
         seq: base.seq,
@@ -1319,7 +1349,7 @@ class AgentRun {
         attempt: base.attempt,
         reasoning: result.reasoning,
         content: result.content,
-        usage: toReplyUsage(result),
+        usage: toReplyUsage(result.usage),
         latencyMs: result.latencyMs,
         provider: result.provider,
       });
@@ -1445,12 +1475,35 @@ class AgentRun {
     }
   }
 
-  private addUsage(result: ChatResult): void {
-    this.tokens.prompt += result.usage.promptTokens;
-    this.tokens.completion += result.usage.completionTokens;
-    this.tokens.reasoning += result.usage.reasoningTokens;
-    this.tokens.cached += result.usage.cachedTokens;
-    if (result.usage.costUsd === null) {
+  // A reply the repetition guard threw away (architecture.md section 5.11). It is one request, counted in the requests, the
+  // tokens and the cost, and shown to the viewer as a discarded reply. It is recorded as a turn with its repetition marker.
+  // The text is never sent back to the model: the caller sends the same request again.
+  private async discardReply(base: RequestBase, request: ChatRequest, discarded: DiscardedReply): Promise<void> {
+    const usage = estimateDiscardedUsage(request, discarded, this.deps.config.pricing);
+    this.requests += 1;
+    this.addUsage(usage);
+    this.emit({
+      type: "reply",
+      seq: base.seq,
+      kind: base.kind,
+      attempt: base.attempt,
+      reasoning: discarded.reasoning,
+      content: discarded.content,
+      usage: toReplyUsage(usage),
+      latencyMs: discarded.latencyMs,
+      provider: null,
+      discarded: true,
+    });
+    await this.deps.artifacts.appendTurn(discardedTurn(base, discarded, usage));
+    this.notice(`a ${base.kind} reply for decision #${String(base.seq)} repeated its ${discarded.stream}; it was discarded`, base.seq);
+  }
+
+  private addUsage(usage: ChatUsage): void {
+    this.tokens.prompt += usage.promptTokens;
+    this.tokens.completion += usage.completionTokens;
+    this.tokens.reasoning += usage.reasoningTokens;
+    this.tokens.cached += usage.cachedTokens;
+    if (usage.costUsd === null) {
       if (!this.costWarned) {
         this.costWarned = true;
         this.deps.log(
@@ -1459,7 +1512,7 @@ class AgentRun {
       }
       return;
     }
-    this.costUsd += result.usage.costUsd;
+    this.costUsd += usage.costUsd;
   }
 
   private overBudget(): boolean {
@@ -1576,7 +1629,7 @@ function answeredTurn(
     content: result.content,
     reasoning: result.reasoning,
     finishReason: result.finishReason,
-    usage: toTurnUsage(result),
+    usage: toTurnUsage(result.usage),
     latencyMs: result.latencyMs,
     provider: result.provider,
     generationId: result.generationId,
@@ -1623,6 +1676,27 @@ function refOf(entry: Memory): MemoryRef {
   return { path: entry.path, title: entry.title };
 }
 
+// The turn of a reply the repetition guard threw away. It loads no memories: the same request that is sent again does.
+function discardedTurn(base: RequestBase, discarded: DiscardedReply, usage: ChatUsage): TurnRecord {
+  return {
+    ...base,
+    memoryLoaded: [],
+    content: discarded.content,
+    reasoning: discarded.reasoning,
+    finishReason: discarded.finishReason,
+    usage: toTurnUsage(usage),
+    latencyMs: discarded.latencyMs,
+    provider: null,
+    generationId: null,
+    chosenActionId: null,
+    parseError: null,
+    modelError: null,
+    act: NOT_ATTEMPTED,
+    memoryOps: [],
+    repetition: { stream: discarded.stream },
+  };
+}
+
 function failedTurn(base: RequestBase, modelError: string): TurnRecord {
   return {
     ...base,
@@ -1658,22 +1732,22 @@ function floorStop(limit: number): Stop {
   return { outcome: "floor_complete", message: `entered ${String(limit)} floors: stopAfterFloors` };
 }
 
-function toReplyUsage(result: ChatResult): ReplyUsage {
+function toReplyUsage(usage: ChatUsage): ReplyUsage {
   return {
-    promptTokens: result.usage.promptTokens,
-    completionTokens: result.usage.completionTokens,
-    reasoningTokens: result.usage.reasoningTokens,
-    cachedTokens: result.usage.cachedTokens,
+    promptTokens: usage.promptTokens,
+    completionTokens: usage.completionTokens,
+    reasoningTokens: usage.reasoningTokens,
+    cachedTokens: usage.cachedTokens,
   };
 }
 
-function toTurnUsage(result: ChatResult): TurnUsage {
+function toTurnUsage(usage: ChatUsage): TurnUsage {
   return {
-    promptTokens: result.usage.promptTokens,
-    completionTokens: result.usage.completionTokens,
-    reasoningTokens: result.usage.reasoningTokens,
-    cachedTokens: result.usage.cachedTokens,
-    costUsd: result.usage.costUsd,
+    promptTokens: usage.promptTokens,
+    completionTokens: usage.completionTokens,
+    reasoningTokens: usage.reasoningTokens,
+    cachedTokens: usage.cachedTokens,
+    costUsd: usage.costUsd,
   };
 }
 

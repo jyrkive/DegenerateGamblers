@@ -37,6 +37,7 @@ export function testConfig(overrides: Partial<AgentConfig> = {}): AgentConfig {
     stream: true,
     includeReasoningInHistory: false,
     maxInvalidRetries: 3,
+    repetitionRetries: null,
     maxConsecutiveRejections: 5,
     maxDecisions: 100,
     stopAfterFloors: null,

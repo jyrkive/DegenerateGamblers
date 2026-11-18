@@ -83,6 +83,8 @@ export type DirectionOutcome =
 // direction (all kinds share one count, so the viewer keys stay unique within a decision).
 export interface RequestMeta {
   seq: number;
+  // The phase the decision was made in, as the request's turn record shows it.
+  phase: Phase;
   kind: "direction" | "direction_review" | "memory_search" | "audit_search";
   attempt: number;
 }
@@ -660,7 +662,7 @@ class Conversation<T> {
   ): Promise<ChatResult> {
     const { config } = this.deps;
     this.counter.count += 1;
-    const meta: RequestMeta = { seq: this.request.seq, kind, attempt: this.counter.count };
+    const meta: RequestMeta = { seq: this.request.seq, phase: this.request.phase, kind, attempt: this.counter.count };
     const { model, reasoningEffort } = directionRequestModel(config, kind);
     const request: ChatRequest = {
       model,

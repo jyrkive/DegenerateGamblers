@@ -741,6 +741,13 @@ describe("parseRunConfigRecord", () => {
     expect(parsed.config).toEqual(testConfig({ direction: ENABLED_DIRECTION_CONFIG }));
   });
 
+  it("replays a config from before the repetition guard with repetitionRetries null", () => {
+    const older: Record<string, unknown> = { ...testConfig() };
+    delete older.repetitionRetries;
+    const parsed = parseRunConfigRecord({ config: older, promptFiles: hashes });
+    expect(parsed.config.repetitionRetries).toBeNull();
+  });
+
   it("keeps the per-role models and the price table of a config that has them", () => {
     const priced = {
       ...testConfig(),
@@ -766,6 +773,15 @@ describe("replay: direction and memory search turns", () => {
       "memory_search",
       "direction_review",
       "audit_search",
+    ]);
+  });
+
+  it("skips a reply the repetition guard discarded, whose text never reached the model", () => {
+    const discarded: TurnRecord = { ...moveRecord(3, ["a"]), repetition: { stream: "reasoning" } };
+    const lines = [JSON.stringify(moveRecord(3, ["a"])), JSON.stringify(discarded), JSON.stringify(moveRecord(4, ["b"]))];
+    expect(parseTurnRecords(lines).map((turn) => [turn.seq, turn.repetition])).toEqual([
+      [3, undefined],
+      [4, undefined],
     ]);
   });
 

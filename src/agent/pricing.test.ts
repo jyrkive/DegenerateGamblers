@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
+import type { DiscardedReply } from "../chat/repetition.js";
 import type { ChatRequest, ChatResult, ChatUsage } from "../chat/types.js";
 import type { Pricing } from "./config.js";
-import { usageCostUsd, withPricing } from "./pricing.js";
+import { estimateDiscardedUsage, priceFor, usageCostUsd, withPricing } from "./pricing.js";
 import { reply, ScriptedModel } from "./test-support.js";
 
 const PRICE = { inputUsdPerMTok: 0.5, cachedInputUsdPerMTok: 0.05, outputUsdPerMTok: 2 };
@@ -124,5 +125,39 @@ describe("withPricing", () => {
   it("rejects when the inner model rejects", async () => {
     const inner = new ScriptedModel([new Error("connection reset")]);
     await expect(withPricing(inner, TABLE).complete(request("priced/model"))).rejects.toThrow("connection reset");
+  });
+});
+
+describe("estimateDiscardedUsage", () => {
+  // A reply with 400 characters of reasoning and 200 of content, aborted mid-stream unless given usage.
+  function discardedWith(usage: ChatUsage | null): DiscardedReply {
+    return { stream: "reasoning", reasoning: "r".repeat(400), content: "c".repeat(200), usage, finishReason: null, latencyMs: 9 };
+  }
+
+  it("keeps the provider usage of a reply that completed", () => {
+    expect(estimateDiscardedUsage(request("priced/model"), discardedWith(USAGE), TABLE)).toBe(USAGE);
+  });
+
+  it("estimates the tokens of a reply aborted mid-stream, at four characters a token, and prices them from the table", () => {
+    const sent = request("priced/model");
+    const promptChars = sent.messages.reduce((total, message) => total + message.content.length, 0);
+    const expected: ChatUsage = {
+      promptTokens: Math.ceil(promptChars / 4),
+      completionTokens: 150,
+      reasoningTokens: 100,
+      cachedTokens: 0,
+      costUsd: null,
+    };
+    expected.costUsd = usageCostUsd(expected, PRICE);
+    expect(estimateDiscardedUsage(sent, discardedWith(null), TABLE)).toEqual(expected);
+  });
+
+  it("leaves the cost null for a model the table does not price", () => {
+    expect(estimateDiscardedUsage(request("unpriced/model"), discardedWith(null), TABLE).costUsd).toBeNull();
+  });
+
+  it("finds a model's price in the table only by its own key", () => {
+    expect(priceFor(TABLE, "priced/model")).toEqual(PRICE);
+    expect(priceFor(TABLE, "toString")).toBeUndefined();
   });
 });

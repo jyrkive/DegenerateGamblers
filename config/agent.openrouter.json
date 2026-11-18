@@ -20,6 +20,7 @@
   "stream": true,
   "includeReasoningInHistory": true,
   "maxInvalidRetries": 3,
+  "repetitionRetries": 3,
   "maxConsecutiveRejections": 5,
   "maxDecisions": 3000,
   "stopAfterFloors": null,

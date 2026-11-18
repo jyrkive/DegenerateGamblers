@@ -221,10 +221,12 @@ const REMOVED_CONFIG_KEYS: readonly string[] = ["answerFormat", "structuredOutpu
 // before the memory auditor has no auditor settings and gets the disabled block's, and one from the memory reviewer's time
 // keeps its prompt file list under the new name auditPromptFiles; one from before stopAfterFloors
 // replays with no floor limit; one from before the per-role models gets null for each of their direction keys, and one
-// from before the price table replays with an empty table.
+// from before the price table replays with an empty table, and one from before the repetition guard gets null for it.
 export function parseRunConfigRecord(value: unknown): StoredRunConfig {
   const parsed = runConfigRecordSchema.safeParse(
-    withPricing(withFloorLimit(withDirectionModels(withAuditSettings(withDisabledDirection(withoutRemovedConfigKeys(value)))))),
+    withRepetitionRetries(
+      withPricing(withFloorLimit(withDirectionModels(withAuditSettings(withDisabledDirection(withoutRemovedConfigKeys(value)))))),
+    ),
   );
   if (!parsed.success) {
     const issues = parsed.error.issues.map((issue) => `${issue.path.join(".") || "(root)"}: ${issue.message}`).join("; ");
@@ -349,6 +351,19 @@ function withFloorLimit(value: unknown): unknown {
   return { ...value, config: { ...config, stopAfterFloors: null } };
 }
 
+// The record with repetitionRetries set to null when its config has none (a stored config from before the repetition
+// guard). A config that has the key is returned as it is.
+function withRepetitionRetries(value: unknown): unknown {
+  if (typeof value !== "object" || value === null || !("config" in value)) {
+    return value;
+  }
+  const { config } = value;
+  if (typeof config !== "object" || config === null || "repetitionRetries" in config) {
+    return value;
+  }
+  return { ...value, config: { ...config, repetitionRetries: null } };
+}
+
 function isTurnKind(value: unknown): value is TurnKind {
   return TURN_KINDS.some((kind) => kind === value);
 }
@@ -371,7 +386,8 @@ export function parseTurnRecords(lines: readonly string[]): TurnRecord[] {
     } catch {
       continue;
     }
-    if (isTurnRecord(value)) {
+    // A reply the repetition guard threw away is skipped: its text never reached the model, so it is not replayed.
+    if (isTurnRecord(value) && value.repetition === undefined) {
       records.push(value);
     }
   }
