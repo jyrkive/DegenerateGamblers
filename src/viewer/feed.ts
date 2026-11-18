@@ -437,6 +437,11 @@ function replied(state: FeedState, event: Extract<ViewerEvent, { type: "reply" }
     cachedTokens: state.totals.cachedTokens + (usage?.cachedTokens ?? 0),
     lastPromptTokens: usage === null || auxiliary ? state.totals.lastPromptTokens : usage.promptTokens,
   };
+  // A discarded reply counts for its usage and time only. The same request is sent again, and its streamed text is keyed by
+  // the next HTTP attempt, so the cards keep what they show until the reply that replaces it.
+  if (event.discarded === true) {
+    return { ...state, totals, touched: [] };
+  }
   if (isAuditorKind(event.kind)) {
     // The auditor runs beside the director, so its reply costs time and tokens but changes nothing else.
     return { ...state, totals, touched: [] };

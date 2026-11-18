@@ -395,6 +395,22 @@ describe("streamed text", () => {
     expect(currentDecision(retried)).toMatchObject({ reasoning: "fresh", streamKey: "1/2" });
   });
 
+  it("counts a discarded reply's usage and time, and keeps its streamed text until the reply that replaces it", () => {
+    const state = run(emptyFeed(), [
+      started(),
+      observation(1, 1100),
+      requestStarted(1, "move", 1200),
+      streamDelta({ reasoning: "loop loop" }),
+      reply(1, 1300, { discarded: true, reasoning: "loop loop", content: null, latencyMs: 300 }),
+    ]);
+    expect(state.totals.promptTokens).toBe(usage.promptTokens);
+    expect(state.totals.thinkingMs).toBe(300);
+    expect(currentDecision(state)).toMatchObject({ reasoning: "loop loop", streamKey: "1/1" });
+
+    const retried = run(state, [streamDelta({ httpAttempt: 2, reasoning: "clean" })]);
+    expect(currentDecision(retried)).toMatchObject({ reasoning: "clean", streamKey: "1/2" });
+  });
+
   it("ends the streaming when the reply arrives, keeping the shown text when the reply has no reasoning", () => {
     const streaming = run(emptyFeed(), [
       started(),

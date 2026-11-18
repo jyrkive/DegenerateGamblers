@@ -51,6 +51,9 @@ export interface ReplyEvent {
   usage: ReplyUsage | null;
   latencyMs: number | null;
   provider: string | null;
+  // true for a reply the repetition guard threw away: its usage and time count, but its text is not shown, since the same
+  // request is sent again and its reply replaces the text. Absent on every other reply.
+  discarded?: boolean;
 }
 
 // Text streamed for a request as it arrives. Live only: it goes to the page and is never written to events.jsonl.
