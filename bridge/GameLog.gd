@@ -77,9 +77,10 @@ const FINGERPRINT_CARD_ID := "272"
 const FOUR_MANA_SEVEN_SEVEN_ID := "150"
 # How many frames after a push by a player card the foe may go over its max score and still be that card's foe_bust benefit. A push
 # is the 7 of Clubs entering the foe's play pile, or the foe's score rising or its max score falling under a player card's cause.
-# Live runs show the 7's score rise 1 or 2 frames after the 7 lands, so this is a margin over that. A foe card that enters its own
-# play pile in between cancels the push (_note_foe_arrivals), so the window does not catch the foe's own draws.
-const FOE_BUST_PUSH_FRAMES := 10
+# The window has to cover the player's turn at real speed (time scale 1), where the agent's decision takes seconds before the foe
+# acts. It is wide for that reason; the foe's own draws do not fall in it, because any other foe card entering its play pile
+# cancels the push (_note_foe_arrivals).
+const FOE_BUST_PUSH_FRAMES := 120
 # The moves a card's own effect makes into the discard pile or the draw pile, by the card's id (docs/architecture.md section
 # 5.16). A move counts when the card lands in the named pile on the named side ("any" is either side) and the card's effect
 # made it. Dis-Card (148) and Cue Card (180) move a card the player picked. 134, 285, 211 and 221 move a picked card too
