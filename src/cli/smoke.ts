@@ -278,6 +278,11 @@ async function playEvent(run: SmokeRun, options: EventTestOptions): Promise<Stop
     await run.record({ kind: "dev_add_card", cardId });
     console.log(`added card ${cardId} to the deck`);
   }
+  for (const cardId of options.addFoilCards) {
+    await run.client.devAddCard(cardId, { foil: true });
+    await run.record({ kind: "dev_add_card", cardId, foil: true });
+    console.log(`added foil card ${cardId} to the deck`);
+  }
   for (const charmId of options.addCharms) {
     const added = await run.client.devAddCharm(charmId);
     await run.record({ kind: "dev_add_charm", charmId, skippedEffect: added.skippedEffect ?? false, observation: added });

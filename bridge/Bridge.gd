@@ -574,13 +574,17 @@ func _index_past_end(empty: Array) -> Variant:
 
 
 # Adds a card to the run deck through the game's own logical add, as the event card printer does. The card is built
-# from the CARD scene and only needs its id; it is freed at once because the deck keeps ids, not nodes.
+# from the CARD scene and only needs its id; it is freed at once because the deck keeps ids, not nodes. With foil, the
+# copy is a foil one: is_foil is set before the add, and the game's add copies it into the deck's foil cards.
 func _dev_add_card(id: int, params: Dictionary) -> Dictionary:
 	var card_id: Variant = params.get("id", null)
 	if typeof(card_id) != TYPE_STRING or str(card_id).is_empty():
 		return _error(id, "bad_params", "id must be a non-empty string")
 	if not CardList.CARD_DICTIONARY.has(card_id):
 		return _error(id, "bad_params", "unknown card: " + str(card_id))
+	var foil: Variant = params.get("foil", false)
+	if typeof(foil) != TYPE_BOOL:
+		return _error(id, "bad_params", "foil must be a boolean")
 	var before := _compute_frame()
 	if not _is_settled(before):
 		return _error(id, "illegal_action", "decision is not settled", _observation(before))
@@ -592,6 +596,8 @@ func _dev_add_card(id: int, params: Dictionary) -> Dictionary:
 	var card = Scenes.get_packed_scene(Scenes.SceneTypes.CARD).instantiate()
 	macro.add_child(card)
 	card.set_card_id(card_id)
+	if bool(foil):
+		card.is_foil = true
 	macro.logically_add_card_to_deck(card)
 	card.queue_free()
 	_discard_settled()

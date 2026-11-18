@@ -85,7 +85,7 @@ export type HitOdds = z.infer<typeof hitOddsSchema>;
 // activation, however many cards it moves); a blackjack is the play pile of a round
 // the player won by blackjack, with the Treasure Vault flagged when its trigger ran. A create links a new card of the player's
 // to the player's card that made it, or that took it from the foe: making a card is no benefit by itself, but the new card's benefits
-// also count for its creator.
+// also count for its creator. A play of a foil copy says so (foil: true); a plain copy has no foil field.
 export const cardBenefitKinds = [
   "damage",
   "heal",
@@ -113,6 +113,7 @@ export const cardPlayEventSchema = z.object({
   cardId: z.string(),
   from: z.enum(["draw pile", "hand", "discard pile", "play pile", "created"]),
   handy: z.boolean(),
+  foil: z.boolean().optional(),
 });
 
 export const cardBenefitEventSchema = z.object({
@@ -184,6 +185,7 @@ export type DevSetChipsParams = z.infer<typeof devSetChipsParamsSchema>;
 
 export const devAddCardParamsSchema = z.object({
   id: z.string().min(1),
+  foil: z.boolean().optional(),
   timeoutMs: z.number().optional(),
 });
 export type DevAddCardParams = z.infer<typeof devAddCardParamsSchema>;

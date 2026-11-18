@@ -7,11 +7,16 @@
 // (a create event links a new card to its creator's latest play). A benefit caused by an exploit (exploitedBy, section 5.16)
 // is also credited to the latest play of the Fingerprint Card that exploited the card, and up the chains of both cards: a
 // created card made during an exploit links the exploiter too, so its later benefits reach the Fingerprint Card as well. A
-// benefit from an instance whose latest play was not counted is dropped, with no credit at all. A round is owned by each card id of the deck the closing act was taken
-// on (the regular cards count once per round under REGULAR_KEY). Each counted play is persisted once its encounter has
-// ended (kind "card_play"), and each encounter's rounds owned likewise (kind "card_owned"). parseCardRecords rebuilds the
-// totals from those lines. cardStatsReport turns the totals and the deck into the director's table; it is a pure function
-// of its inputs.
+// benefit from an instance whose latest play was not counted is dropped, with no credit at all. A round is owned by each key
+// of the deck the closing act was taken on, once per key: a card id, or REGULAR_KEY for the regular cards. Each counted play
+// is persisted once its encounter has ended (kind "card_play"), and each encounter's rounds owned likewise (kind
+// "card_owned"). parseCardRecords rebuilds the totals from those lines. cardStatsReport turns the totals and the deck into
+// the director's table; it is a pure function of its inputs.
+//
+// Foil: a foil copy is tracked apart from the non-foil copies of its id. Its key is the id with FOIL_SUFFIX appended, its
+// records carry foil: true (a non-foil record has no foil field), and its table row is named "<name> (foil)". The regular
+// cards split the same way, REGULAR_KEY for the non-foil ones and REGULAR_KEY with FOIL_SUFFIX for the foil ones, each as its
+// own merged row. Card ids are three digits, so the suffix cannot collide with an id.
 import { z } from "zod";
 import type { CardStatEvent, CardView, Observation } from "../protocol/index.js";
 import { type ActInput, readLog } from "./stats.js";
@@ -44,8 +49,11 @@ const REGULAR_IDS: ReadonlySet<string> = new Set(
   }),
 );
 const REGULAR_ROW = "Regular cards";
+const REGULAR_FOIL_ROW = "Regular cards (foil)";
 // The key of the regular cards in the totals, for the rounds they were owned in. Card ids are three digits, so it cannot collide.
 const REGULAR_KEY = "regular";
+// The suffix that marks a foil copy's key (and the foil regular cards' key). Card ids are three digits, so it cannot collide.
+const FOIL_SUFFIX = ":foil";
 
 // The enablers of the blackjack (CardGroups and section 5.16): each earns 1 for enabling it, whatever its value.
 const ENABLER_IDS: ReadonlySet<string> = new Set(["074", "214", "069", "161", "162"]);
@@ -60,6 +68,8 @@ export const cardPlayRecordSchema = z.object({
   kind: z.literal("card_play"),
   cardId: z.string(),
   benefits: z.number().int(),
+  // True only for a foil copy; a record without it is a non-foil one.
+  foil: z.boolean().optional(),
 });
 export type CardPlayRecord = z.infer<typeof cardPlayRecordSchema>;
 
@@ -68,6 +78,8 @@ export const cardOwnedRecordSchema = z.object({
   kind: z.literal("card_owned"),
   cardId: z.string(),
   rounds: z.number().int().positive(),
+  // True only for a foil copy (or the foil regular cards); a record without it is a non-foil one.
+  foil: z.boolean().optional(),
 });
 export type CardOwnedRecord = z.infer<typeof cardOwnedRecordSchema>;
 
@@ -90,9 +102,14 @@ export interface CardStatsOptions {
 type CardPlayEvent = Extract<CardStatEvent, { type: "play" }>;
 type BlackjackCard = Extract<CardStatEvent, { type: "blackjack" }>["cards"][number];
 
-interface OpenPlay {
-  instance: number;
+// A card as the totals tell it apart: its id, and whether the copy is foil. Its totals key is keyOf(card).
+interface CardKey {
   cardId: string;
+  foil: boolean;
+}
+
+interface OpenPlay extends CardKey {
+  instance: number;
   benefits: number;
 }
 
@@ -108,9 +125,10 @@ interface LatestPlay {
   play: OpenPlay | null;
 }
 
-// The rounds owned by a key, in the encounter in progress or in an ended encounter that is not persisted yet.
+// The rounds a key was owned in, with the card it stands for, in the encounter in progress or in an ended encounter that is not
+// persisted yet.
 interface OwnedRounds {
-  cardId: string;
+  card: CardKey;
   rounds: number;
 }
 
@@ -119,6 +137,8 @@ interface OwnedRounds {
 //   await recordAct({ observation, actionId, result }) for each act, with the observation it was taken on;
 //   report(current) for the director's text, with the deck read from the observation it is given.
 export class CardStatsTracker {
+  // The whole-run totals by key (keyOf): a card id, the id with FOIL_SUFFIX for a foil copy, or REGULAR_KEY for the regular cards'
+  // rounds.
   private readonly totals = new Map<string, CardTotals>();
   private readonly latest = new Map<number, LatestPlay>();
   // The play that created each card instance, by the created instance: the creator's latest play when the create was seen, and
@@ -129,14 +149,14 @@ export class CardStatsTracker {
   private open: OpenPlay[] = [];
   private ended: OpenPlay[] = [];
   // The rounds owned by each key in the encounter in progress, and those of ended encounters not persisted yet.
-  private readonly owned = new Map<string, number>();
+  private readonly owned = new Map<string, OwnedRounds>();
   private endedOwned: OwnedRounds[] = [];
   private encounter: string | null = null;
 
   constructor(options: CardStatsOptions = {}) {
     this.persist = options.persist ?? null;
     for (const record of options.records ?? []) {
-      const total = this.totalOf(record.cardId);
+      const total = this.totalOf(keyOf({ cardId: record.cardId, foil: record.foil === true }));
       if (record.kind === "card_play") {
         total.plays += 1;
         total.benefits += record.benefits;
@@ -146,7 +166,7 @@ export class CardStatsTracker {
     }
   }
 
-  // The whole-run totals by card id.
+  // The whole-run totals by key (see keyOf).
   get counts(): ReadonlyMap<string, CardTotals> {
     return this.totals;
   }
@@ -202,9 +222,9 @@ export class CardStatsTracker {
       this.latest.set(event.instance, { play: null });
       return;
     }
-    const play: OpenPlay = { instance: event.instance, cardId: event.cardId, benefits: 0 };
+    const play: OpenPlay = { instance: event.instance, cardId: event.cardId, foil: event.foil === true, benefits: 0 };
     this.open.push(play);
-    this.totalOf(event.cardId).plays += 1;
+    this.totalOf(keyOf(play)).plays += 1;
     this.latest.set(event.instance, { play });
   }
 
@@ -272,38 +292,36 @@ export class CardStatsTracker {
     }
     for (const target of targets) {
       target.benefits += amount;
-      this.totalOf(target.cardId).benefits += amount;
+      this.totalOf(keyOf(target)).benefits += amount;
     }
   }
 
   // Each round the act closed is owned by the deck's cards as the closing act's observation shows them: once per key, however
-  // many copies of the card the deck holds.
+  // many copies of the card the deck holds. A foil copy owns its own key, so a card and its foil copy both own the round.
   private ownRounds(before: Observation, closed: number): void {
     if (closed === 0) {
       return;
     }
-    for (const key of ownedKeysOf(before.run?.deck ?? [])) {
+    for (const [key, card] of ownedKeysOf(before.run?.deck ?? [])) {
       this.totalOf(key).rounds += closed;
-      this.owned.set(key, (this.owned.get(key) ?? 0) + closed);
+      this.owned.set(key, { card, rounds: (this.owned.get(key)?.rounds ?? 0) + closed });
     }
   }
 
-  private totalOf(cardId: string): CardTotals {
-    const existing = this.totals.get(cardId);
+  private totalOf(key: string): CardTotals {
+    const existing = this.totals.get(key);
     if (existing !== undefined) {
       return existing;
     }
     const total: CardTotals = { plays: 0, benefits: 0, rounds: 0 };
-    this.totals.set(cardId, total);
+    this.totals.set(key, total);
     return total;
   }
 
   private endEncounter(): void {
     this.ended.push(...this.open);
     this.open = [];
-    for (const [cardId, rounds] of this.owned) {
-      this.endedOwned.push({ cardId, rounds });
-    }
+    this.endedOwned.push(...this.owned.values());
     this.owned.clear();
     this.latest.clear();
     this.origin.clear();
@@ -318,10 +336,10 @@ export class CardStatsTracker {
       return;
     }
     for (const play of ended) {
-      await this.persist({ kind: "card_play", cardId: play.cardId, benefits: play.benefits });
+      await this.persist({ kind: "card_play", cardId: play.cardId, benefits: play.benefits, ...foilFlag(play.foil) });
     }
     for (const owned of endedOwned) {
-      await this.persist({ kind: "card_owned", cardId: owned.cardId, rounds: owned.rounds });
+      await this.persist({ kind: "card_owned", cardId: owned.card.cardId, rounds: owned.rounds, ...foilFlag(owned.card.foil) });
     }
   }
 }
@@ -335,9 +353,26 @@ function roundsClosedBy(input: ActInput): number {
   return readLog(input.result.log).filter((fact) => fact.kind === "round").length;
 }
 
-// The keys a deck owns a round by: each card id, with the regular cards all under REGULAR_KEY. Each key appears once.
-function ownedKeysOf(deck: readonly Pick<CardView, "id">[]): Set<string> {
-  return new Set(deck.map((card) => (REGULAR_IDS.has(card.id) ? REGULAR_KEY : card.id)));
+// The key of a card in the totals: its id, or its id with FOIL_SUFFIX for a foil copy. The regular cards are keyed by REGULAR_KEY
+// in place of their id, as the rounds they were owned in are.
+function keyOf(card: CardKey): string {
+  return card.foil ? `${card.cardId}${FOIL_SUFFIX}` : card.cardId;
+}
+
+// The keys a deck owns a round by, each with the card it stands for: each card id, with the regular cards all under REGULAR_KEY,
+// and a foil copy under its own key. Each key appears once, so a deck holding a card and its foil copy owns both.
+function ownedKeysOf(deck: readonly Pick<CardView, "id" | "foil">[]): Map<string, CardKey> {
+  const keys = new Map<string, CardKey>();
+  for (const card of deck) {
+    const owned: CardKey = { cardId: REGULAR_IDS.has(card.id) ? REGULAR_KEY : card.id, foil: card.foil };
+    keys.set(keyOf(owned), owned);
+  }
+  return keys;
+}
+
+// The foil field of a record: written only for a foil copy, so a non-foil record keeps its shape.
+function foilFlag(foil: boolean): { foil?: true } {
+  return foil ? { foil: true } : {};
 }
 
 // The benefits of a card's suit in a blackjack: 1 for each of the four suits, 4 for Everything (all_suits_at_once), 0 for
@@ -381,38 +416,49 @@ function jsonOrNull(text: string): unknown {
   }
 }
 
-// The table for the director: one row per distinct card of the deck, sorted by rate from high to low (equal rates by name), then the
-// cards that were never played (by name), and the regular cards merged into one row last. The rate is beneficial effects
-// per play, so it can exceed 100%; a card that was never played has no rate.
+// The table for the director: one row per distinct card of the deck, a foil copy apart from its non-foil copies and named
+// "<name> (foil)". The rows are sorted by rate from high to low (equal rates by name), then the cards that were never played (by
+// name). The regular cards are merged into two rows last, the foil one above the non-foil one, each only when the deck has such
+// a card. The rate is beneficial effects per play, so it can exceed 100%; a card that was never played has no rate.
 export function cardStatsReport(
   totals: ReadonlyMap<string, CardTotals>,
-  deck: readonly Pick<CardView, "id" | "name">[],
+  deck: readonly Pick<CardView, "id" | "name" | "foil">[],
 ): string {
   const heading = [
     "### Card effect rates",
     "Whole run. Includes blackjack effects. The effects of cards created by another card are attributed to the source card, recursively.",
   ].join("\n");
-  const names = new Map<string, string>();
+  const cards = new Map<string, CardKey & { name: string }>();
   for (const card of deck) {
-    names.set(card.id, card.name);
+    const key: CardKey = { cardId: card.id, foil: card.foil };
+    cards.set(keyOf(key), { ...key, name: card.foil ? `${card.name} (foil)` : card.name });
   }
   const rows: { name: string; total: CardTotals }[] = [];
-  // The regular cards' rounds are counted once per round in which any of them was owned, so they are read, not summed.
-  const regular: CardTotals = { plays: 0, benefits: 0, rounds: totals.get(REGULAR_KEY)?.rounds ?? 0 };
-  let hasRegular = false;
-  for (const [id, name] of names) {
-    const total = totals.get(id) ?? { plays: 0, benefits: 0, rounds: 0 };
-    if (REGULAR_IDS.has(id)) {
-      hasRegular = true;
-      regular.plays += total.plays;
-      regular.benefits += total.benefits;
-    } else {
-      rows.push({ name, total });
+  // The merged regular rows, one for the non-foil regular cards and one for the foil ones. Their rounds are counted once per round
+  // in which any of them was owned, so they are read, not summed; only their plays and benefits are summed.
+  const regular: Record<"plain" | "foil", CardTotals | null> = { plain: null, foil: null };
+  for (const card of cards.values()) {
+    const total = totals.get(keyOf(card)) ?? { plays: 0, benefits: 0, rounds: 0 };
+    if (!REGULAR_IDS.has(card.cardId)) {
+      rows.push({ name: card.name, total });
+      continue;
     }
+    const kind = card.foil ? "foil" : "plain";
+    const merged = regular[kind] ?? {
+      plays: 0,
+      benefits: 0,
+      rounds: totals.get(keyOf({ cardId: REGULAR_KEY, foil: card.foil }))?.rounds ?? 0,
+    };
+    merged.plays += total.plays;
+    merged.benefits += total.benefits;
+    regular[kind] = merged;
   }
   rows.sort((a, b) => playedRank(a.total, b.total) || a.name.localeCompare(b.name));
-  if (hasRegular) {
-    rows.push({ name: REGULAR_ROW, total: regular });
+  if (regular.foil !== null) {
+    rows.push({ name: REGULAR_FOIL_ROW, total: regular.foil });
+  }
+  if (regular.plain !== null) {
+    rows.push({ name: REGULAR_ROW, total: regular.plain });
   }
   if (rows.length === 0) {
     return [heading, "No cards in the deck."].join("\n");

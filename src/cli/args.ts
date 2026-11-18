@@ -37,6 +37,8 @@ export interface EventTestOptions {
   chips: number | undefined;
   // Card ids to add to the run deck before the room is entered, in the order given. Empty keeps the deck.
   addCards: string[];
+  // Card ids to add as foil copies before the room is entered, after addCards, in the order given.
+  addFoilCards: string[];
   // Lucky charm ids to give the player before the room is entered, after addCards, in the order given.
   addCharms: number[];
   // The engine's time scale and animation speed for the run. The defaults are the fast test speeds, which the agent never runs at.
@@ -461,6 +463,7 @@ function parseEventTestOptions(args: readonly string[]): EventTestOptions {
     room: "",
     chips: undefined,
     addCards: [],
+    addFoilCards: [],
     addCharms: [],
     timeScale: DEFAULT_EVENT_TEST_TIME_SCALE,
     animationSpeed: DEFAULT_EVENT_TEST_ANIMATION_SPEED,
@@ -488,6 +491,10 @@ function parseEventTestOptions(args: readonly string[]): EventTestOptions {
         break;
       case "--add-card":
         options.addCards.push(parseCardId(readValue(args, index, flag), flag));
+        index += 1;
+        break;
+      case "--add-foil-card":
+        options.addFoilCards.push(parseCardId(readValue(args, index, flag), flag));
         index += 1;
         break;
       case "--add-charm":

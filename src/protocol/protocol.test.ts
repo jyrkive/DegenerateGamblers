@@ -456,6 +456,12 @@ describe("protocol schemas", () => {
     expect(actResultSchema.safeParse({ observation, log: [], hiddenBusts: ["bob"] }).success).toBe(false);
   });
 
+  it("accepts a play of a foil copy, and rejects a foil flag that is not a boolean", () => {
+    const play = { type: "play", instance: 11, cardId: "152", from: "hand", handy: true, foil: true };
+    expect(cardStatEventSchema.safeParse(play).success).toBe(true);
+    expect(cardStatEventSchema.safeParse({ ...play, foil: "yes" }).success).toBe(false);
+  });
+
   it("accepts the card events of an act, with the Treasure Vault flag, and rejects an unknown kind or source", () => {
     const observation = {
       seq: 3,

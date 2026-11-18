@@ -150,6 +150,7 @@ describe("parseCliArgs for dev launches and event tests", () => {
         room: "event_sofa_sleeper",
         chips: undefined,
         addCards: [],
+        addFoilCards: [],
         addCharms: [],
         timeScale: 4,
         animationSpeed: 3,
@@ -171,6 +172,8 @@ describe("parseCliArgs for dev launches and event tests", () => {
         "305",
         "--add-card",
         "305",
+        "--add-foil-card",
+        "152",
         "--add-charm",
         "51",
         "--add-charm",
@@ -190,6 +193,7 @@ describe("parseCliArgs for dev launches and event tests", () => {
         room: "event_card_printer",
         chips: 500,
         addCards: ["305", "305"],
+        addFoilCards: ["152"],
         addCharms: [51, 31],
         timeScale: 1,
         animationSpeed: 1.5,
@@ -212,6 +216,7 @@ describe("parseCliArgs for dev launches and event tests", () => {
 
   it("rejects an event-test card id that is not three digits", () => {
     expect(() => parseCliArgs(["event-test", "--room", "x", "--add-card", "RSVP"])).toThrow(/three-digit card id/);
+    expect(() => parseCliArgs(["event-test", "--room", "x", "--add-foil-card", "RSVP"])).toThrow(/three-digit card id/);
   });
 
   it("rejects an event-test charm id that is not a whole number", () => {

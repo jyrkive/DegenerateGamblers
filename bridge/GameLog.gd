@@ -1074,8 +1074,7 @@ func _credit_create(id: int, created: int) -> void:
 func _credit_take(taker: int, pending: Dictionary) -> void:
 	var taken := int(pending["created"])
 	if str(pending["to"]) == PILE_PLAY:
-		var card_id := str(pending["card_id"])
-		_card_stats.append({"type": "play", "instance": taken, "cardId": card_id, "from": str(pending["from"]), "handy": HANDY_IDS.has(card_id)})
+		_card_stats.append(_play_event(taken, str(pending["card_id"]), str(pending["from"]), bool(pending["foil"])))
 	_credit_create(taker, taken)
 
 
@@ -1237,10 +1236,17 @@ func _note_card_entry(id: int, now: Dictionary, from_pile: String, appeared: boo
 	if appeared:
 		_pending.append({"kind": "create", "exclude": id, "created": id})
 	if pile == PILE_PLAY:
-		var card_id := str(now["id"])
-		_card_stats.append({"type": "play", "instance": id, "cardId": card_id, "from": from_pile, "handy": HANDY_IDS.has(card_id)})
+		_card_stats.append(_play_event(id, str(now["id"]), from_pile, bool(now.get("foil", false))))
 	elif not appeared and pile == PILE_HAND:
 		_pending.append({"kind": "to_sleeve", "exclude": id})
+
+
+# A play event for the card-stat tracker (CardStatEvent "play"). A foil copy adds "foil": true; a plain copy has no such field.
+func _play_event(instance: int, card_id: String, from_pile: String, foil: bool) -> Dictionary:
+	var entry: Dictionary = {"type": "play", "instance": instance, "cardId": card_id, "from": from_pile, "handy": HANDY_IDS.has(card_id)}
+	if foil:
+		entry["foil"] = true
+	return entry
 
 
 # A card that landed in the discard pile or the draw pile, from any pile, or that changed side within the draw pile (221 sends a
@@ -1261,7 +1267,7 @@ func _note_chosen_move(id: int, was: Dictionary, now: Dictionary) -> void:
 func _note_taken(id: int, was: Dictionary, now: Dictionary) -> void:
 	if bool(was["is_player"]) or not bool(now["is_player"]):
 		return
-	_pending.append({"kind": "take", "exclude": id, "created": id, "card_id": str(now["id"]), "from": str(was["pile"]), "to": str(now["pile"])})
+	_pending.append({"kind": "take", "exclude": id, "created": id, "card_id": str(now["id"]), "from": str(was["pile"]), "to": str(now["pile"]), "foil": bool(now.get("foil", false))})
 
 
 # Sword damage to the foe. The player's card that dealt it is credited with the damage, and the play pile's damage multipliers
@@ -1546,6 +1552,7 @@ func _collect_cards(side: Node, is_player: bool, out: Dictionary) -> void:
 				"moon": moon,
 				"locked": card.get("card_locked") == true,
 				"marked": card.get("yellow_carded") == true,
+				"foil": card.get("is_foil") == true,
 			}
 
 

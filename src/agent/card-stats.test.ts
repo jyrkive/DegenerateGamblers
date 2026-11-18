@@ -37,6 +37,11 @@ function play(instance: number, cardId: string, from: "hand" | "draw pile" | "pl
   return { type: "play", instance, cardId, from, handy };
 }
 
+// A play of a foil copy, as the bridge reports it: the same as play, with foil true.
+function foilPlay(instance: number, cardId: string, from: "hand" | "draw pile" | "play pile" | "created" = "hand", handy = false): CardStatEvent {
+  return { type: "play", instance, cardId, from, handy, foil: true };
+}
+
 function benefit(instance: number, cardId: string, exploitedBy?: number): CardStatEvent {
   return { type: "benefit", instance, cardId, kind: "chips", ...(exploitedBy === undefined ? {} : { exploitedBy }) };
 }
@@ -357,6 +362,108 @@ describe("CardStatsTracker exploits", () => {
     expect(saved).toEqual([
       { kind: "card_play", cardId: "272", benefits: 1 },
       { kind: "card_play", cardId: "154", benefits: 1 },
+    ]);
+  });
+});
+
+describe("CardStatsTracker foil copies", () => {
+  it("tracks a foil copy apart from the non-foil copy of its id", async () => {
+    const tracker = new CardStatsTracker();
+    const obs = encounterObs();
+    await tracker.recordAct(act(obs, [play(1, "002"), benefit(1, "002"), foilPlay(2, "002"), benefit(2, "002"), benefit(2, "002")]));
+    await tracker.recordAct(act(obs, [blackjack(blackjackCard(2, "002", "hearts", 5))]));
+    expect(tracker.counts.get("002")).toEqual({ plays: 1, benefits: 1, rounds: 0 });
+    expect(tracker.counts.get("002:foil")).toEqual({ plays: 1, benefits: 3, rounds: 0 });
+  });
+
+  it("credits a benefit up the creator chain to each play's own key, whether the creator or the created card is foil", async () => {
+    const tracker = new CardStatsTracker();
+    const obs = encounterObs();
+    await tracker.recordAct(act(obs, [foilPlay(1, "222"), create(1, "222", 2), play(2, "002", "created"), benefit(2, "002")]));
+    await tracker.recordAct(act(obs, [play(3, "003"), create(3, "003", 4), foilPlay(4, "004", "created"), benefit(4, "004")]));
+    expect(tracker.counts.get("222:foil")).toEqual({ plays: 1, benefits: 1, rounds: 0 });
+    expect(tracker.counts.get("222")).toBeUndefined();
+    expect(tracker.counts.get("002")).toEqual({ plays: 1, benefits: 1, rounds: 0 });
+    expect(tracker.counts.get("003")).toEqual({ plays: 1, benefits: 1, rounds: 0 });
+    expect(tracker.counts.get("004:foil")).toEqual({ plays: 1, benefits: 1, rounds: 0 });
+    expect(tracker.counts.get("004")).toBeUndefined();
+  });
+
+  it("credits an exploit by a foil Fingerprint Card to its own foil key", async () => {
+    const tracker = new CardStatsTracker();
+    await tracker.recordAct(act(encounterObs(), [foilPlay(1, "272"), play(2, "154"), benefit(2, "154", 1)]));
+    expect(tracker.counts.get("272:foil")).toEqual({ plays: 1, benefits: 1, rounds: 0 });
+    expect(tracker.counts.get("272")).toBeUndefined();
+    expect(tracker.counts.get("154")).toEqual({ plays: 1, benefits: 1, rounds: 0 });
+  });
+
+  it("owns a round with a card and its foil copy both, and a foil regular card under regular:foil only", async () => {
+    const tracker = new CardStatsTracker();
+    const obs = encounterObs([
+      cardView("152", { name: "Bag" }),
+      cardView("152", { name: "Bag", foil: true }),
+      cardView("002", { name: "Two of spades" }),
+      cardView("003", { name: "Three of spades", foil: true }),
+    ]);
+    await tracker.recordAct(closeRound(obs));
+    expect(tracker.counts.get("152")?.rounds).toBe(1);
+    expect(tracker.counts.get("152:foil")?.rounds).toBe(1);
+    expect(tracker.counts.get("regular")?.rounds).toBe(1);
+    expect(tracker.counts.get("regular:foil")?.rounds).toBe(1);
+    expect(tracker.counts.get("003")).toBeUndefined();
+    expect(tracker.counts.get("003:foil")).toBeUndefined();
+  });
+
+  it("writes foil: true only on a foil record, and rebuilds the foil keys of both kinds from the stored lines", async () => {
+    const saved: CardRecord[] = [];
+    const tracker = new CardStatsTracker({
+      persist: (record) => {
+        saved.push(record);
+        return Promise.resolve();
+      },
+    });
+    const obs = encounterObs([
+      cardView("152", { name: "Bag" }),
+      cardView("152", { name: "Bag", foil: true }),
+      cardView("003", { name: "Three of spades", foil: true }),
+    ]);
+    await tracker.recordAct(closeRound(obs, [play(1, "152"), benefit(1, "152"), foilPlay(2, "152"), benefit(2, "152")]));
+    await tracker.recordAct(act(obs, [], NO_ENCOUNTER));
+    expect(saved).toStrictEqual([
+      { kind: "card_play", cardId: "152", benefits: 1 },
+      { kind: "card_play", cardId: "152", benefits: 1, foil: true },
+      { kind: "card_owned", cardId: "152", rounds: 1 },
+      { kind: "card_owned", cardId: "152", rounds: 1, foil: true },
+      { kind: "card_owned", cardId: "regular", rounds: 1, foil: true },
+    ]);
+
+    const resumed = new CardStatsTracker({ records: parseCardRecords(saved.map((record) => JSON.stringify(record))) });
+    expect(resumed.counts.get("152")).toEqual({ plays: 1, benefits: 1, rounds: 1 });
+    expect(resumed.counts.get("152:foil")).toEqual({ plays: 1, benefits: 1, rounds: 1 });
+    expect(resumed.counts.get("regular:foil")).toEqual({ plays: 0, benefits: 0, rounds: 1 });
+    expect(resumed.counts.get("regular")).toBeUndefined();
+    expect(resumed.report(obs)).toBe(tracker.report(obs));
+  });
+
+  it("shows a foil copy as its own row named with (foil), and the foil regular cards as a row above the regular cards, last", async () => {
+    const tracker = new CardStatsTracker();
+    const obs = encounterObs([
+      cardView("152", { name: "Bag" }),
+      cardView("152", { name: "Bag", foil: true }),
+      cardView("002", { name: "Two of spades" }),
+      cardView("003", { name: "Three of spades", foil: true }),
+    ]);
+    await tracker.recordAct(
+      act(obs, [play(1, "152"), foilPlay(2, "152"), benefit(2, "152"), play(3, "002"), benefit(3, "002"), foilPlay(4, "003")]),
+    );
+    await tracker.recordAct(closeRound(obs));
+    expect(tracker.report(obs).split("\n").slice(2)).toEqual([
+      "| card | rounds owned | plays | beneficial effects | rate |",
+      "| --- | ---: | ---: | ---: | ---: |",
+      "| Bag (foil) | 1 | 1 | 1 | 100.0% |",
+      "| Bag | 1 | 1 | 0 | 0.0% |",
+      "| Regular cards (foil) | 1 | 1 | 0 | 0.0% |",
+      "| Regular cards | 1 | 1 | 1 | 100.0% |",
     ]);
   });
 });
