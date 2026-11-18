@@ -1429,6 +1429,29 @@ describe("runAgentRun: streamed replies", () => {
     expect(out.viewer.events.flatMap((event) => (event.type === "reply" ? [event.discarded === true] : []))).toEqual([true, false]);
   });
 
+  it("discards a move reply whose tool calls repeat themselves, records it as a tool_calls discard, and acts on the reply that does not", async () => {
+    // About 300 choose_action calls alternating between two actions: a flood, not a choice.
+    const flood: ToolCall[] = Array.from({ length: 300 }, (item, index) => ({
+      id: `call-${String(index + 1)}`,
+      name: "choose_action",
+      arguments: JSON.stringify({ actionId: index % 2 === 0 ? "a" : "b" }),
+    }));
+    const out = await run({
+      config: { repetitionRetries: 1 },
+      waits: [makeObservation(1, ["a", "b"])],
+      replies: [{ ...toolReply("a"), toolCalls: flood }, toolReply("b")],
+      acts: [actOk(terminal(2, "run_won"))],
+    });
+    expect(out.summary.outcome).toBe("won");
+    expect(out.bridge.acts).toEqual(["b"]);
+    expect(requestAt(out.model, 1)).toEqual(requestAt(out.model, 0));
+    expect(out.recorder.turns.map((turn) => [turn.attempt, turn.repetition?.stream ?? null, turn.chosenActionId])).toEqual([
+      [1, "tool_calls", null],
+      [1, null, "b"],
+    ]);
+    expect(out.logs).toContain("a move reply for decision #1 repeated its tool calls; it was discarded");
+  });
+
   it("stops with agent_error once every allowed attempt of a move repeats itself, after recording each discarded one", async () => {
     const looping = { result: toolReply("a", { reasoning: LOOP_TEXT }), deltas: [{ reasoning: LOOP_TEXT }] };
     const out = await run({

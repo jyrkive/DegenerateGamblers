@@ -5,9 +5,10 @@ import {
   repeatsAtEnd,
   RepetitionDetector,
   RepetitionError,
+  serializeToolCalls,
   type DiscardedReply,
 } from "./repetition.js";
-import type { ChatDelta, ChatModel, ChatRequest, ChatResult, ChatUsage } from "./types.js";
+import type { ChatDelta, ChatModel, ChatRequest, ChatResult, ChatUsage, ToolCall } from "./types.js";
 
 const LOOP = "— hmm!!! ";
 
@@ -354,5 +355,81 @@ describe("completeGuarded", () => {
     const result = await completeGuarded(model, request(), undefined, undefined, 1, onDiscard);
     expect(result.content).toBe("ok");
     expect(discards).toHaveLength(1);
+  });
+});
+
+// Searches of each criteria, as the provider returns them: whole calls with their ids.
+function searchCalls(criteria: string[]): ToolCall[] {
+  return criteria.map((text, index) => ({
+    id: `call-${String(index + 1)}`,
+    name: "search_memories",
+    arguments: JSON.stringify({ path: "", criteria: text }),
+  }));
+}
+
+// About 300 searches alternating between two criteria, the way the looping director reply did.
+function loopingCalls(): ToolCall[] {
+  return searchCalls(Array.from({ length: 300 }, (item, index) => (index % 2 === 0 ? "XVIII The Moon" : "Fingerprint Card")));
+}
+
+// A completed reply with no text and the given tool calls.
+function callingReply(calls: ToolCall[]): ChatResult {
+  return { ...completed(""), content: null, toolCalls: calls, finishReason: "tool_calls" };
+}
+
+describe("completeGuarded: tool calls", () => {
+  it("discards a completed reply whose tool calls repeat themselves, and returns the normal reply sent for the identical request", async () => {
+    const req = request();
+    const model = new AttemptModel([
+      { result: callingReply(loopingCalls()) },
+      { result: callingReply(searchCalls(["Fingerprint Card", "XVIII The Moon"])) },
+    ]);
+    const { discards, onDiscard } = collector();
+    const result = await completeGuarded(model, req, undefined, undefined, 1, onDiscard);
+
+    expect(result.toolCalls.map((call) => call.arguments)).toEqual([
+      JSON.stringify({ path: "", criteria: "Fingerprint Card" }),
+      JSON.stringify({ path: "", criteria: "XVIII The Moon" }),
+    ]);
+    expect(model.requests).toHaveLength(2);
+    expect(model.requests[0]).toBe(req);
+    expect(model.requests[1]).toBe(req);
+    expect(discards).toEqual([
+      { stream: "tool_calls", reasoning: "", content: "", usage: USAGE, finishReason: "tool_calls", latencyMs: 42 },
+    ]);
+  });
+
+  it("does not discard a reply of six distinct searches", async () => {
+    const calls = searchCalls(Array.from({ length: 6 }, (item, index) => prose(400, index + 100)));
+    const model = new AttemptModel([{ result: callingReply(calls) }]);
+    const { discards, onDiscard } = collector();
+    const result = await completeGuarded(model, request(), undefined, undefined, 2, onDiscard);
+
+    expect(result.toolCalls).toHaveLength(6);
+    expect(discards).toHaveLength(0);
+    expect(model.requests).toHaveLength(1);
+  });
+
+  it("throws RepetitionError when every attempt's tool calls repeat themselves", async () => {
+    const model = new AttemptModel([{ result: callingReply(loopingCalls()) }, { result: callingReply(loopingCalls()) }]);
+    const { discards, onDiscard } = collector();
+    await expect(completeGuarded(model, request(), undefined, undefined, 1, onDiscard)).rejects.toBeInstanceOf(RepetitionError);
+    expect(discards.map((discarded) => discarded.stream)).toEqual(["tool_calls", "tool_calls"]);
+    expect(model.requests).toHaveLength(2);
+  });
+});
+
+describe("serializeToolCalls", () => {
+  it("writes each call as its name and its arguments, one call a line", () => {
+    expect(
+      serializeToolCalls([
+        { name: "search_memories", arguments: '{"path":"","criteria":"x"}' },
+        { name: "read_memories", arguments: '{"paths":["a"]}' },
+      ]),
+    ).toBe('search_memories({"path":"","criteria":"x"})\nread_memories({"paths":["a"]})');
+  });
+
+  it("is empty for a reply with no calls", () => {
+    expect(serializeToolCalls([])).toBe("");
   });
 });

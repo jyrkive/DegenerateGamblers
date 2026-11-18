@@ -121,7 +121,7 @@ export interface TurnRecord {
   memoryLoaded: string[];
   // Set on a reply the repetition guard threw away (architecture.md section 5.11), with the stream that repeated itself. Such
   // a turn counts for its cost only: its text is never replayed or sent back to the model.
-  repetition?: { stream: "reasoning" | "content" };
+  repetition?: { stream: DiscardedReply["stream"] };
 }
 
 // Where the loop writes its artifacts. RunArtifacts satisfies it.
@@ -1484,7 +1484,8 @@ class AgentRun {
       discarded: true,
     });
     await this.deps.artifacts.appendTurn(discardedTurn(base, discarded, usage));
-    this.notice(`a ${base.kind} reply for decision #${String(base.seq)} repeated its ${discarded.stream}; it was discarded`, base.seq);
+    const repeated = repeatedLabel(discarded.stream);
+    this.notice(`a ${base.kind} reply for decision #${String(base.seq)} repeated its ${repeated}; it was discarded`, base.seq);
   }
 
   private addUsage(usage: ChatUsage): void {
@@ -1663,6 +1664,18 @@ function memoryLogOf(outcome: MemoryOpOutcome): MemoryOpLog {
 
 function refOf(entry: Memory): MemoryRef {
   return { path: entry.path, title: entry.title };
+}
+
+// How the notice names the stream that repeated itself.
+function repeatedLabel(stream: DiscardedReply["stream"]): string {
+  switch (stream) {
+    case "reasoning":
+      return "reasoning";
+    case "content":
+      return "content";
+    case "tool_calls":
+      return "tool calls";
+  }
 }
 
 // The turn of a reply the repetition guard threw away. It loads no memories: the same request that is sent again does.

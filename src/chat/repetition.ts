@@ -1,4 +1,4 @@
-import type { ChatDelta, ChatModel, ChatRequest, ChatResult, ChatUsage } from "./types.js";
+import type { ChatDelta, ChatModel, ChatRequest, ChatResult, ChatUsage, ToolCall } from "./types.js";
 
 // The repetition guard (architecture.md section 5.11). A reply that repeats itself, in its reasoning or its content, is
 // aborted mid-stream, thrown away and sent again as the identical request, because the providers ignore every
@@ -17,6 +17,11 @@ export const CHECK_EVERY_CHARS = 256;
 
 // The most text a detector keeps: the longest window.
 const KEEP_CHARS = Math.max(...WINDOW_LENGTHS);
+
+// The text of a reply's tool calls, one call a line as name(arguments). A loop of calls repeats its shingles as text does.
+export function serializeToolCalls(calls: readonly Pick<ToolCall, "name" | "arguments">[]): string {
+  return calls.map((call) => `${call.name}(${call.arguments})`).join("\n");
+}
 
 // The share of distinct shingles in a text, which must be at least SHINGLE_LENGTH characters long.
 function distinctShare(text: string): number {
@@ -80,7 +85,7 @@ export function repeatsAtEnd(text: string): boolean {
 // before the discard. usage and finishReason are the provider's when the reply had completed, and null when it was aborted
 // mid-stream (providers report usage only at the end).
 export interface DiscardedReply {
-  stream: "reasoning" | "content";
+  stream: "reasoning" | "content" | "tool_calls";
   reasoning: string;
   content: string;
   usage: ChatUsage | null;
@@ -215,12 +220,16 @@ async function attemptOnce(
   return { kind: "done", result };
 }
 
-// The stream whose end repeats itself in a complete reply, reasoning first, or null when neither does.
+// The stream whose end repeats itself in a complete reply, reasoning first, or null when none does. Tool calls arrive whole,
+// not as deltas, so they are checked only here, on the completed reply.
 function streamRepeatingAtEnd(result: ChatResult): Stream | null {
   if (repeatsAtEnd(result.reasoning ?? "")) {
     return "reasoning";
   }
-  return repeatsAtEnd(result.content ?? "") ? "content" : null;
+  if (repeatsAtEnd(result.content ?? "")) {
+    return "content";
+  }
+  return repeatsAtEnd(serializeToolCalls(result.toolCalls)) ? "tool_calls" : null;
 }
 
 // Sends the request through the model with the repetition guard. With retries null the guard is off and the call is the
