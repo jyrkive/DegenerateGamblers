@@ -1968,12 +1968,21 @@ func _move_settled(move: Dictionary) -> bool:
 
 
 # The move's text: the card's view at its destination, or the view it had in its source pile when the destination hides it.
+# A card that changed sides reads as a switch, with the side of each end: "your" for the player's, "the foe's" for the foe's.
 func _resolve_move(move: Dictionary) -> void:
 	var node := _move_card(move)
 	var now := ""
 	if node != null:
 		now = _shown_card_name(node, move["is_player"], move["to"], move["moon"])
-	move["entry"]["text"] = "%s: %s %s -> %s" % [move["who"], _moved_name(move["from_name"], now), move["from"], move["to"]]
+	var moved := _moved_name(move["from_name"], now)
+	if bool(move["from_is_player"]) != bool(move["is_player"]):
+		var from_side: String = "your" if bool(move["from_is_player"]) else "the foe's"
+		var to_side: String = "your" if bool(move["is_player"]) else "the foe's"
+		# The name starts the sentence, so its first letter is upper-cased ("A hidden card").
+		var sentence := moved.substr(0, 1).to_upper() + moved.substr(1)
+		move["entry"]["text"] = "%s switched sides: %s %s -> %s %s" % [sentence, from_side, move["from"], to_side, move["to"]]
+		return
+	move["entry"]["text"] = "%s: %s %s -> %s" % [move["who"], moved, move["from"], move["to"]]
 
 
 func _visible_name(shown_name: String) -> String:
@@ -2097,21 +2106,25 @@ func _compare_cards(previous: Dictionary, current: Dictionary, entries: Array[Di
 		if not previous.has(id):
 			entries.append(_entry("card", "%s: %s appears in %s" % [now["who"], _visible_name(now["name"]), now["pile"]]))
 			_note_card_entry(int(id), now, "created", true)
-		elif previous[id]["pile"] != now["pile"]:
-			# Named once the card has settled, so a card turned up on arrival reads by the face it shows then.
+		elif previous[id]["pile"] != now["pile"] or bool(previous[id]["is_player"]) != bool(now["is_player"]):
+			# A move to another pile, or to the other side in the same pile (a switch). It is named once the card has settled,
+			# so a card turned up on arrival reads by the face it shows then.
 			var entry := _entry("card", "")
 			entries.append(entry)
 			_moves.append({
 				"entry": entry, "card_id": int(id), "is_player": now["is_player"], "moon": now["moon"],
 				"who": now["who"], "from": previous[id]["pile"], "to": now["pile"],
-				"from_name": previous[id]["name"], "frames": 0, "position": Vector2.ZERO,
+				"from_name": previous[id]["name"], "from_is_player": previous[id]["is_player"], "frames": 0, "position": Vector2.ZERO,
 			})
-			_note_card_entry(int(id), now, str(previous[id]["pile"]), false)
+			# Only a change of pile is a card entry and a play. A same-pile switch adds nothing to the card stats or to _played.
+			var pile_changed: bool = previous[id]["pile"] != now["pile"]
+			if pile_changed:
+				_note_card_entry(int(id), now, str(previous[id]["pile"]), false)
 			# A card played into a play pile is the only sound guess at the cause of a burn in the same act. It is
 			# kept per side: a card of one side is burned by a card the other side played. The card's name is not
 			# known yet (a card drawn from the draw pile is still face down), so the instance is kept and the name
 			# is read when the burn is reported, by which time the card has turned face up.
-			if now["pile"] == PILE_PLAY:
+			if pile_changed and now["pile"] == PILE_PLAY:
 				if not _played.has(now["who"]):
 					_played[now["who"]] = []
 				var played_cards: Array = _played[now["who"]]

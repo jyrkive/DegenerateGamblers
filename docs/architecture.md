@@ -767,6 +767,34 @@ User report (2026-10-17), after the first full agent run (`output/agent-runs/202
     - Seed 2: `swap:2`'s result carries "Deck: removed Jack of Hearts (14 -> 13 cards)" and "Deck: added Bat Credit Card", the next observation offers columns 1 and 3, and `leave` reaches the room choice.
     - Seed 8: `swap:3` then `swap:1` back to back. Each result carries its own deck change and each next observation drops the used column. It behaves the same again at the default speeds (time scale 4, animation speed 3).
     - Seeds 3 to 6 and 9 and the `first` policy reach the room choice with no rejected actions.
+- **T. A card switching sides was not logged (user report, 2026-11-18: MiMo V2.6 Flash kept misreading Jumping Jack).** In run `20261118T161038Z-1` the player's Jumping Jack jumped to the foe's play pile on the player's hit at seq 296, and the only trace was "Foe score 6 -> 16". At seq 309 it jumped back on the foe's hit and busted the player, again with no line. `_compare_cards` keys cards by instance and logs a move only when the pile name changes. So a move to the same pile on the other side logged nothing, and a move that also changed pile was logged under the new side only: the player's +2 Card read "Foe: +2 Card play pile -> discard pile".
+  - **What the game does** (reverse-engineer, 2026-11-18, read from the code, not run).
+    - Every cross-side move goes through `DeckController.move_card_to_new_pile` (`DeckController.gd:1935`), with the destinations `other_play_pile`, `other_discard_pile` and `other_draw_pile`.
+    - It moves the same Card node and reparents it to the other DeckController. It erases the card from the source pile and appends it to the destination in one call with no await. A per-frame diff therefore sees one switch, never a "leaves" and an "appears". The pile arrays are final while the card is still flying.
+    - **Play pile to play pile:**
+      - Jumping Jack 223: on its holder's hit (before the draw) or an exploit. It keeps switching back and forth.
+      - Queen of Chess 228: exploit, then it locks.
+      - Throwing Card 262: on play, after its damage.
+      - 0 The Fool 144: swaps both play piles, then both discard piles a few frames later.
+      - Business Card 174.
+      - King of Space and Time 238.
+      - Blockbreaker Card 313.
+    - **Into the other side's draw pile:** The Sun XIX 292, Library Card 213, Transit Card 221, Green Card 211 and the White Elephant charm.
+    - **Own play pile to the foe's discard pile:** +2 Card 77, Charred Lizard 153, Communist Party Card 254 and Steam Trading Card 324.
+    - A switch lasts for the encounter only. The run deck is rebuilt from the player's own `deck_storage`, which no switch touches.
+    - The Fool 0 (295) is not a switch: it creates a new copy.
+  - **Ruling.** A card whose side changed gives one `card` entry, whether or not its pile changed: "Jumping Jack switched sides: your play pile -> the foe's play pile", "+2 Card switched sides: your play pile -> the foe's discard pile".
+    - The card is named like any move: by its view at the destination, else at the source. It is "A hidden card" when hidden at both ends.
+    - The entry replaces the plain move line of a switch that changes pile.
+    - Several cards switching in one frame (0 The Fool) give one line each.
+    - No cause is named.
+    - The burn-cause and card-stat paths are unchanged. A same-pile switch is still no play and adds nothing to `_played`, and a switch that changes pile counts as it did before.
+  - **Checked live** (2026-11-18, `event-test`, `underground_casino_encounter_biggest_fan`, random policy, seeds 1 to 4; 6 of 223, 3 each of 262, 144 and 077, and 2 of 228 added). All four runs had no rejected actions and no `SCRIPT ERROR`.
+    - Jumping Jack switched both ways ("the foe's play pile -> your play pile", then back on the next hit). Its later moves still read "Foe: Jumping Jack play pile -> discard pile".
+    - The +2 Card read "+2 Card switched sides: your play pile -> the foe's discard pile". Other lines seen: "Throwing Card switched sides: your play pile -> the foe's play pile", and 0 The Fool's own switch.
+    - A Fool play that swapped the discard piles gave one line per card: 27 discard-pile lines in seed 1 seq 65, with a padded deck.
+    - No switched card read as "leaves" or "appears".
+    - Not seen: a hidden card switching sides, and Queen of Chess switching (the random policy's exploits did not reach one in play).
 - **Testing.** Bridge changes are checked live with the reverse-engineer's seqs as the cases: an encounter where HP changes (run HP equals encounter HP), Card Removal, Sofa Sleeper, the Unchosen shop, Go Fish, the 4-card and 8-card shops (dev room jumps through `event-test`). The game log is checked live on an encounter with a stand, a bust, damage and an RSVP blocked bubble if one can be arranged. Unit tests cover the new `game` entries in the `## Result` rendering and the feed, the `frame_idle` line in `BridgeClient`, the hub's idle event and decision-frame rule, and the page's no-signal reset. No SCRIPT ERROR in the game log.
   - **A live run is the only gate that catches every parse error.** A syntax-only GDScript parse check (gdtoolkit's `gdparse`) exits 0 on a file with a **duplicate function** and on one that calls an **undefined method** — both are parse errors the engine reports, and either one stops the whole bridge from loading. The launcher fails the handshake on the `SCRIPT ERROR` in the game log, so the live run is what catches them. A duplicate function and a call to a helper that lives on another object (`Views._prop` called as if it were the caller's own) both reached the game this way while a parse check passed.
 
