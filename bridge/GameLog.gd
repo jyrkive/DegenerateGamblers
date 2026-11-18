@@ -227,6 +227,11 @@ var _chosen: Dictionary = {}
 # The sweep card whose activation has been credited (CHOSEN_MOVE_BENEFITS "sweep"). It is reset when that card's effect is no
 # longer found, or another card's is, and when the bridge clicks a card, so each activation is credited once.
 var _swept_cause := 0
+# The serial of the latest activation of a cause, which only counts up. An activation is one play, one click, or one effect that
+# keeps running as the same card (_track_causes). Each activation earns its foe_card_value benefit once (_foe_value_activation).
+var _activation := 0
+# The activation that has earned its foe_card_value benefit, or 0 for none. It is cleared with the encounter (_forget_encounter).
+var _foe_value_activation := 0
 # The frame the bridge last saw, so a cause can be aged.
 var _frame := 0
 # The previous frame's card values, by card instance id. A card that is not in it has no baseline, so its first
@@ -396,6 +401,7 @@ func _forget_encounter() -> void:
 	_cause = {}
 	_chosen = {}
 	_swept_cause = 0
+	_foe_value_activation = 0
 	_values = {}
 
 
@@ -508,7 +514,8 @@ func _diff_values(controller: Node, current: Dictionary, entries: Array[Dictiona
 	_track_causes(controller)
 	var causes_us := _section_now() - causes_started
 	_section_add_us("gl_causes", causes_us)
-	# Whether a foe card's value changed this frame, which is one benefit of the cause however many cards changed.
+	# Whether a foe card's value changed this frame. It is one benefit per activation of the cause, however many cards or frames
+	# changed it (_foe_value_activation), because the Victim Card raises one card per timer tick (user decision 2026-11-18).
 	var foe_value_changed := false
 	for id in current:
 		var now: Dictionary = current[id]
@@ -977,6 +984,13 @@ func _track_causes(controller: Node) -> void:
 	# while the same effect is fresh.
 	if _is_fresh_cause(found):
 		found["is_player"] = _cause["is_player"]
+	# The activation goes on while the same effect is fresh and has not ended. Any other effect starts a new activation.
+	var continues: bool = _is_fresh_cause(found) and not bool(_cause.get("ended", false)) and int(_cause.get("activation", 0)) != 0
+	if continues:
+		found["activation"] = int(_cause["activation"])
+	else:
+		_activation += 1
+		found["activation"] = _activation
 	_cause = found
 
 
@@ -1054,6 +1068,7 @@ func _connected_effect(resource: Object) -> String:
 func _set_cause(card_or_charm: Object, is_player: bool, effect_type: String) -> void:
 	if not is_instance_valid(card_or_charm):
 		return
+	_activation += 1
 	_cause = {
 		"id": int(card_or_charm.get_instance_id()),
 		"is_player": is_player,
@@ -1062,6 +1077,7 @@ func _set_cause(card_or_charm: Object, is_player: bool, effect_type: String) -> 
 		"effect_type": effect_type,
 		"frame": _frame,
 		"just_played": false,
+		"activation": _activation,
 	}
 
 
@@ -1121,6 +1137,7 @@ func _is_benefit_cause(cause: Dictionary) -> bool:
 # Credits this frame's pending benefits and creations to the cause, when the cause can take them. A flexible card's own
 # adjustment is no unbust, and a card that was moved is not its own benefit. A card that appeared is not its own creator.
 # An unbust that follows a recent burn of a player's card is credited to that card instead, whatever the cause is.
+# A foe_card_value is credited once per activation of the cause (_foe_value_activation), however many frames it spans.
 func _attribute_pending() -> void:
 	var cause := _cause_of({})
 	var rest: Array[Dictionary] = []
@@ -1146,6 +1163,12 @@ func _attribute_pending() -> void:
 			elif kind == "take":
 				_credit_take(int(cause["id"]), pending)
 			else:
+				# One foe_card_value per activation: more cards raised by the same activation, or over more frames, earn nothing more.
+				if kind == "foe_card_value":
+					var activation: int = int(cause.get("activation", 0))
+					if activation != 0 and activation == _foe_value_activation:
+						continue
+					_foe_value_activation = activation
 				_credit_cause(kind, int(cause["id"]))
 	_pending.clear()
 
