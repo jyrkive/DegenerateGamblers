@@ -1,12 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { ChatMessage, ChatModel, ChatRequest, ChatResult, ToolCall } from "../chat/types.js";
 import type { ActResult, HitOdds, Observation, RunState } from "../protocol/index.js";
+import { estimatePromptTokens } from "../chat/tokens.js";
 import type { AgentConfig } from "./config.js";
 import { GIVE_DIRECTION, GIVE_MEMORY_AUDIT, SEARCH_MEMORIES } from "./direction.js";
 import { SUMMARY_TOOL_NOTE, SUMMARY_TOOL_RETRY_NOTE } from "./prompt.js";
 import { chooseActionTool, viewCardsTool } from "./tool.js";
 import {
-  estimatePromptTokens,
   MAX_SETUP_ACTIONS_IN_A_ROW,
   promptTokensOf,
   runAgentRun,

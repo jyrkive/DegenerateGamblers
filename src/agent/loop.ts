@@ -1,5 +1,6 @@
 import { BridgeError } from "../bridge-client/index.js";
 import { completeGuarded, type DiscardedReply } from "../chat/repetition.js";
+import { estimatePromptTokens } from "../chat/tokens.js";
 import type { ChatDelta, ChatMessage, ChatModel, ChatRequest, ChatResult, ChatUsage, ToolCall, ToolSpec } from "../chat/types.js";
 import type { ActResult, Decision, Observation, Phase, RunState } from "../protocol/index.js";
 import {
@@ -209,18 +210,6 @@ export function runAgentRun(deps: AgentLoopDeps): Promise<RunSummary> {
 // Prompt tokens as the loop uses them: the provider's count, or when it reports none, the history's characters / 4.
 export function promptTokensOf(result: ChatResult, messages: readonly ChatMessage[]): number {
   return result.usage.promptTokens > 0 ? result.usage.promptTokens : estimatePromptTokens(messages);
-}
-
-export function estimatePromptTokens(messages: readonly ChatMessage[]): number {
-  const characters = messages.reduce(
-    (total, message) =>
-      total +
-      message.content.length +
-      (message.reasoning?.length ?? 0) +
-      (message.toolCalls ?? []).reduce((callsTotal, call) => callsTotal + call.name.length + call.arguments.length, 0),
-    0,
-  );
-  return Math.floor(characters / 4);
 }
 
 interface Stop {

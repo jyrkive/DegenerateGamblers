@@ -11,8 +11,9 @@ import {
 import { legalActionSchema, type LegalAction, type Phase } from "../protocol/index.js";
 import { parseToolAnswer } from "./answer.js";
 import { readPromptFiles, type PromptFileHash } from "./artifacts.js";
+import { estimatePromptTokens } from "../chat/tokens.js";
 import { agentConfigSchema, DISABLED_DIRECTION_CONFIG, type AgentConfig } from "./config.js";
-import { estimatePromptTokens, type TurnRecord } from "./loop.js";
+import type { TurnRecord } from "./loop.js";
 import { TURN_KINDS, type TurnKind } from "./outcome.js";
 import {
   alwaysMemoriesSection,

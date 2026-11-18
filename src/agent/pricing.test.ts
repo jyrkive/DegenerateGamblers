@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { DiscardedReply } from "../chat/repetition.js";
+import { estimatePromptTokens } from "../chat/tokens.js";
 import type { ChatRequest, ChatResult, ChatUsage } from "../chat/types.js";
 import type { Pricing } from "./config.js";
 import { estimateDiscardedUsage, priceFor, usageCostUsd, withPricing } from "./pricing.js";
@@ -138,18 +139,47 @@ describe("estimateDiscardedUsage", () => {
     expect(estimateDiscardedUsage(request("priced/model"), discardedWith(USAGE), TABLE)).toBe(USAGE);
   });
 
-  it("estimates the tokens of a reply aborted mid-stream, at four characters a token, and prices them from the table", () => {
+  it("estimates a reply aborted mid-stream at three characters a token, and prices it from the table", () => {
+    // 600 characters of text at 3 a token is 200 completion tokens; the 400 reasoning characters are 134.
     const sent = request("priced/model");
-    const promptChars = sent.messages.reduce((total, message) => total + message.content.length, 0);
     const expected: ChatUsage = {
-      promptTokens: Math.ceil(promptChars / 4),
-      completionTokens: 150,
-      reasoningTokens: 100,
-      cachedTokens: 0,
+      promptTokens: estimatePromptTokens(sent.messages),
+      completionTokens: 200,
+      reasoningTokens: 134,
+      cachedTokens: estimatePromptTokens(sent.messages),
       costUsd: null,
     };
     expected.costUsd = usageCostUsd(expected, PRICE);
     expect(estimateDiscardedUsage(sent, discardedWith(null), TABLE)).toEqual(expected);
+  });
+
+  it("counts the prompt as all cached, since the identical request is sent again", () => {
+    const sent = request("priced/model");
+    const usage = estimateDiscardedUsage(sent, discardedWith(null), TABLE);
+    expect(usage.cachedTokens).toBe(usage.promptTokens);
+    expect(usage.costUsd).toBeCloseTo(
+      (usage.cachedTokens * PRICE.cachedInputUsdPerMTok + usage.completionTokens * PRICE.outputUsdPerMTok) / 1_000_000,
+      12,
+    );
+  });
+
+  it("estimates the prompt from the reasoning and tool calls of the history too, not only its content", () => {
+    const sent: ChatRequest = {
+      ...request("priced/model"),
+      messages: [
+        { role: "user", content: "hello" },
+        {
+          role: "assistant",
+          content: "",
+          reasoning: "r".repeat(40),
+          toolCalls: [{ id: "c1", name: "choose_action", arguments: "a".repeat(20) }],
+        },
+      ],
+    };
+    const usage = estimateDiscardedUsage(sent, discardedWith(null), TABLE);
+    // 5 + 40 + 13 + 20 = 78 characters at 4 a token.
+    expect(usage.promptTokens).toBe(19);
+    expect(usage.cachedTokens).toBe(19);
   });
 
   it("leaves the cost null for a model the table does not price", () => {
