@@ -3,7 +3,7 @@
   "model": "mimo-v2.6-flash",
   "reasoningEffort": "medium",
   "maxOutputTokens": 65536,
-  "temperature": null,
+  "temperature": 1.2,
   "providerRouting": {},
   "apiKeyEnv": "OLLAMA_API_KEY",
   "envFile": ".env",
@@ -18,7 +18,7 @@
   "maxConsecutiveRejections": 5,
   "maxDecisions": 3000,
   "stopAfterFloors": null,
-  "maxCostUsdPerRun": 3,
+  "maxCostUsdPerRun": 5,
   "pricing": {
     "mimo-v2.6-flash": {
       "inputUsdPerMTok": 0.14,
