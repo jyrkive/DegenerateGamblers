@@ -2,7 +2,7 @@ import { BridgeError } from "../bridge-client/index.js";
 import { completeGuarded, type DiscardedReply } from "../chat/repetition.js";
 import { estimatePromptTokens } from "../chat/tokens.js";
 import type { ChatDelta, ChatMessage, ChatModel, ChatRequest, ChatResult, ChatUsage, ToolCall, ToolSpec } from "../chat/types.js";
-import type { ActResult, Decision, Observation, Phase, RunState } from "../protocol/index.js";
+import type { ActResult, Decision, GameLogEvent, LogEntry, Observation, Phase, RunState } from "../protocol/index.js";
 import {
   noopViewerSink,
   type ActLogEntry,
@@ -27,6 +27,7 @@ import {
   type DirectionDeps,
   type DirectionPrompts,
   type LoggedMove,
+  type PastDecision,
   type RequestMeta,
 } from "./direction.js";
 import type { EndedOutcome, RunOutcome, TurnKind } from "./outcome.js";
@@ -278,7 +279,9 @@ const AFTER_SUMMARY_VIEW: ModelViewOptions = { decks: true, piles: true, sleeve:
 // crossed in the current history segment, the trackers build the round statistics and the card effect rates from the
 // observations and acts, and deps is what the director's and the memory auditor's conversations run with. gameLog holds the
 // accepted moves since the last direction given, for the memory auditor (trimmed from the front to the auditLogChars
-// limit as it grows), and gameLogDropped how many moves that trimming has dropped since.
+// limit as it grows), and gameLogDropped how many moves that trimming has dropped since. decisions holds the accepted
+// decisions of the player outside encounters since the last direction given, oldest first, for the director (the render trims
+// it to decisionLogChars).
 interface DirectionState {
   trigger: DirectionTrigger;
   stats: RoundStatsTracker;
@@ -286,7 +289,23 @@ interface DirectionState {
   deps: DirectionDeps;
   gameLog: LoggedMove[];
   gameLogDropped: number;
+  decisions: PastDecision[];
 }
+
+// The phases of the decisions the director reads outside encounters. The encounter phases are covered by the statistics, and
+// the other phases are not decisions.
+const DECISION_PHASES: ReadonlySet<Phase> = new Set<Phase>([
+  "deck_selection",
+  "room_choice",
+  "reward",
+  "event",
+  "event_choice",
+  "land_card_choice",
+]);
+
+// The game log events a decision's result keeps for the director: what the move did to the deck, chips, hp and advantage.
+// The rest of the log (dialogue, phase changes, the draws of a new encounter) is noise for it.
+const DECISION_RESULT_EVENTS: ReadonlySet<GameLogEvent> = new Set<GameLogEvent>(["deck", "chips", "hp", "advantage"]);
 
 // State of one run and the play loop. The history is one growing chat: the system message, then each move's user
 // message and the model's reply. It is replaced only by a summary.
@@ -388,6 +407,7 @@ class AgentRun {
       },
       gameLog: [],
       gameLogDropped: 0,
+      decisions: [],
     };
   }
 
@@ -518,6 +538,7 @@ class AgentRun {
       case "ok":
         this.countTaken(actionId);
         await this.recordRound(observation, actionId, actOutcome.result);
+        this.recordDecision(observation, decision, actionId, actOutcome.result.log);
         return this.acceptedMove(answered, actOutcome, memoryText);
       case "refused":
         return this.refusedMove(answered, actOutcome, memoryText, observation);
@@ -587,6 +608,25 @@ class AgentRun {
     } catch (error: unknown) {
       this.notice(`card effect rates could not be recorded: ${describe(error)}`, observation.seq);
     }
+  }
+
+  // Keeps an accepted decision of the player for the director's decisions section. Only a decision with a choice in it is kept:
+  // one in a decision phase outside encounters, with at least two actions. The run's state is the one the decision was asked
+  // on, and the result is the game's log of what the move changed.
+  private recordDecision(observation: Observation, decision: Decision, actionId: string, log: readonly LogEntry[]): void {
+    const direction = this.direction;
+    if (direction === null || !DECISION_PHASES.has(observation.phase) || decision.actions.length < 2) {
+      return;
+    }
+    const run = observation.run;
+    direction.decisions.push({
+      seq: observation.seq,
+      phase: observation.phase,
+      run: run === null ? null : { floor: run.floor, hp: run.hp, maxHp: run.maxHp, chips: run.chips },
+      decision,
+      takenId: actionId,
+      result: log.flatMap((entry) => (entry.kind === "game" && DECISION_RESULT_EVENTS.has(entry.event) ? [renderLogEntry(entry)] : [])),
+    });
   }
 
   // Counts the choice the run just took. A refused action took nothing, so it is not counted.
@@ -1006,7 +1046,7 @@ class AgentRun {
   // The direction due before this move, asked of the director and the memory auditor, which run in parallel: its section
   // for the move's message, or null when none is due, the budget is spent, or neither gives one (the reason is noted). A
   // direction given with one party failed says so in a notice (one per note of the outcome). A direction given is recorded
-  // and shown to the viewer; the statistics and the game log count from here on.
+  // and shown to the viewer; the statistics, the game log and the decisions section count from here on.
   private async directionFor(observation: Observation): Promise<string | null> {
     const direction = this.direction;
     if (direction === null || !this.directionDue) {
@@ -1033,6 +1073,7 @@ class AgentRun {
         gameLog: [...direction.gameLog],
         gameLogDropped: direction.gameLogDropped,
         inView: [...this.memoryLoaded],
+        decisions: [...direction.decisions],
       },
       direction.deps,
     );
@@ -1048,9 +1089,10 @@ class AgentRun {
       this.directorTexts.push(outcome.directorText);
     }
     this.directionSince = direction.stats.rounds.at(-1)?.seq ?? 0;
-    // The next audit reads the moves from here on.
+    // The next audit reads the moves from here on, and the director's next decisions section starts here.
     direction.gameLog = [];
     direction.gameLogDropped = 0;
+    direction.decisions = [];
     this.emit({ type: "direction", seq: this.directions.length, text: outcome.text });
     this.deps.log(`direction ${String(this.directions.length)} (decision #${String(observation.seq)}): ${outcome.text}`);
     return directionSection(outcome.text);

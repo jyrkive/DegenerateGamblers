@@ -684,6 +684,19 @@ describe("parseRunConfigRecord", () => {
     expect(parsed.config.direction.auditLogChars).toBe(40000);
   });
 
+  it("fills decisionLogChars into a direction block from before the decisions section, and keeps one that has it", () => {
+    const olderDirection: Record<string, unknown> = { ...ENABLED_DIRECTION_CONFIG };
+    delete olderDirection.decisionLogChars;
+    const parsed = parseRunConfigRecord({ config: { ...testConfig(), direction: olderDirection }, promptFiles: hashes });
+    expect(parsed.config.direction).toEqual(ENABLED_DIRECTION_CONFIG);
+    expect(parsed.config.direction.decisionLogChars).toBe(40000);
+    const kept = parseRunConfigRecord({
+      config: { ...testConfig(), direction: { ...ENABLED_DIRECTION_CONFIG, decisionLogChars: 1234 } },
+      promptFiles: hashes,
+    });
+    expect(kept.config.direction.decisionLogChars).toBe(1234);
+  });
+
   it("moves a stored reviewPromptFiles to auditPromptFiles and drops reviewSectionMaxChars, filling auditLogChars", () => {
     const reviewerDirection: Record<string, unknown> = { ...ENABLED_DIRECTION_CONFIG };
     delete reviewerDirection.auditPromptFiles;

@@ -157,6 +157,7 @@ describe("loadAgentConfig direction", () => {
     expect(config.direction.promptFiles).toEqual(["prompts/direction.md", "prompts/game-primer.md"]);
     expect(config.direction.auditPromptFiles).toEqual(["prompts/memory-audit.md", "prompts/game-primer.md"]);
     expect(config.direction.auditLogChars).toBe(40000);
+    expect(config.direction.decisionLogChars).toBe(40000);
     expect(config.direction.searchPromptFile).toBe("prompts/memory-search.md");
     expect(config.direction.thresholds).toEqual([0.375, 0.625, 0.875]);
     expect(config.direction.maxOutputTokens).toBe(32768);
@@ -186,6 +187,8 @@ describe("loadAgentConfig direction", () => {
       { ...direction, auditPromptFiles: [""] },
       { ...direction, auditLogChars: 0 },
       { ...direction, auditLogChars: 1.5 },
+      { ...direction, decisionLogChars: 0 },
+      { ...direction, decisionLogChars: 1.5 },
       { ...direction, reviewPromptFiles: ["prompts/direction-review.md"] },
       { ...direction, reviewSectionMaxChars: 4000 },
       { ...direction, searchPromptFile: "" },
@@ -218,6 +221,7 @@ describe("loadAgentConfig direction", () => {
       "searchReasoningEffort",
       "auditPromptFiles",
       "auditLogChars",
+      "decisionLogChars",
       "model",
       "reasoningEffort",
       "auditModel",

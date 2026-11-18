@@ -11,6 +11,7 @@ import {
   READ_MEMORIES,
   SEARCH_MEMORIES,
   auditMessage,
+  decisionsSection,
   directionMessage,
   directionRequestModel,
   directionSections,
@@ -22,11 +23,12 @@ import {
   type DirectionOutcome,
   type DirectionRequest,
   type LoggedMove,
+  type PastDecision,
   type RequestMeta,
 } from "./direction.js";
 import type { DirectionConfig } from "./config.js";
 import { renderMemory } from "./memory-search.js";
-import { ENABLED_DIRECTION_CONFIG, callReply, makeObservation, reply, runState, testConfig } from "./test-support.js";
+import { ENABLED_DIRECTION_CONFIG, callReply, cardView, makeObservation, reply, runState, testConfig } from "./test-support.js";
 
 function at<T>(items: readonly T[], index: number): T {
   const item = items[index];
@@ -188,6 +190,7 @@ function directionRequest(overrides: Partial<DirectionRequest> = {}): DirectionR
     gameLog: [],
     gameLogDropped: 0,
     inView: [],
+    decisions: [],
     ...overrides,
   };
 }
@@ -1055,6 +1058,7 @@ describe("directionMessage", () => {
     const text = directionMessage(
       directionRequest({ summary: "The run so far.", earlier: ["Stop bluffing.", "Rest first."] }),
       null,
+      DECISION_CHARS,
     );
     expect(text.startsWith(DIRECTION_REQUEST_HEADING)).toBe(true);
     expect(text).toContain('"floor":"floor 2"');
@@ -1066,18 +1070,22 @@ describe("directionMessage", () => {
   });
 
   it("says the player can't see nextDraw when nothing in the run has foresight", () => {
-    const text = directionMessage(directionRequest(), null);
+    const text = directionMessage(directionRequest(), null, DECISION_CHARS);
     expect(text).toContain("can't see `nextDraw`");
   });
 
   it("says there are none earlier, and leaves the summary out when there is none", () => {
-    const text = directionMessage(directionRequest(), null);
+    const text = directionMessage(directionRequest(), null, DECISION_CHARS);
     expect(text).toContain("## Earlier directions\n\n(none yet)");
     expect(text).not.toContain("## Latest run summary");
   });
 
   it("does not show the game log or the notes in the player's view", () => {
-    const text = directionMessage(directionRequest({ gameLog: [move(1, "Play card A", ["A played"])], inView: ["notes/bluff"] }), null);
+    const text = directionMessage(
+      directionRequest({ gameLog: [move(1, "Play card A", ["A played"])], inView: ["notes/bluff"] }),
+      null,
+      DECISION_CHARS,
+    );
     expect(text).not.toContain("Game log");
     expect(text).not.toContain("Play card A");
     expect(text).not.toContain("in the player's view");
@@ -1097,7 +1105,7 @@ describe("directionMessage", () => {
       { op: "save", path: "notes", title: "Notes", text: "", conditions: [] },
       { runId: null, model: null },
     );
-    const text = directionMessage(directionRequest(), store);
+    const text = directionMessage(directionRequest(), store, DECISION_CHARS);
     store.close();
     expect(text).toContain("## Memory index");
     expect(text).toContain("rules: Rules");
@@ -1299,34 +1307,348 @@ describe("auditMessage", () => {
 });
 
 describe("directionSections", () => {
-  it("cuts the statistics report before each heading, and adds the run state, the summary and the earlier directions", () => {
+  it("cuts the statistics report before each heading, and adds the run state, the decisions, the summary and the earlier directions", () => {
     const sections = directionSections(
       directionRequest({
         report: "## Round statistics\n(statistics)\n### Cards\nrow one\n\n",
         summary: "The run so far.",
         earlier: ["Stop bluffing."],
       }),
+      DECISION_CHARS,
     );
     expect(sections.map((section) => section.heading)).toEqual([
       "## Run state",
       "## Round statistics",
       "### Cards",
+      "## Decisions outside encounters since the last direction",
       "## Latest run summary",
       "## Earlier directions",
     ]);
     expect(at(sections, 1).text).toBe("## Round statistics\n(statistics)");
     expect(at(sections, 2).text).toBe("### Cards\nrow one");
-    expect(at(sections, 3).text).toBe("## Latest run summary\n\nThe run so far.");
+    expect(at(sections, 3).text).toBe("## Decisions outside encounters since the last direction\n\n(none)");
+    expect(at(sections, 4).text).toBe("## Latest run summary\n\nThe run so far.");
   });
 
   it("keeps the lines before the first heading as their own part", () => {
-    const sections = directionSections(directionRequest({ report: "Lead line\n## Round statistics\n(statistics)" }));
-    expect(sections.map((section) => section.heading)).toEqual(["## Run state", "Lead line", "## Round statistics", "## Earlier directions"]);
+    const sections = directionSections(directionRequest({ report: "Lead line\n## Round statistics\n(statistics)" }), DECISION_CHARS);
+    expect(sections.map((section) => section.heading)).toEqual([
+      "## Run state",
+      "Lead line",
+      "## Round statistics",
+      "## Decisions outside encounters since the last direction",
+      "## Earlier directions",
+    ]);
   });
 
   it("has no statistics part for an empty report", () => {
-    const sections = directionSections(directionRequest({ report: "" }));
-    expect(sections.map((section) => section.heading)).toEqual(["## Run state", "## Earlier directions"]);
+    const sections = directionSections(directionRequest({ report: "" }), DECISION_CHARS);
+    expect(sections.map((section) => section.heading)).toEqual([
+      "## Run state",
+      "## Decisions outside encounters since the last direction",
+      "## Earlier directions",
+    ]);
+  });
+
+  it("puts the decisions after the statistics and before the latest summary, in the director's message only", () => {
+    const request = directionRequest({
+      report: "## Round statistics\n(statistics)",
+      summary: "The run so far.",
+      earlier: ["Stop bluffing."],
+      decisions: [pastDecision()],
+    });
+    expect(directionSections(request, DECISION_CHARS).map((part) => part.heading)).toEqual([
+      "## Run state",
+      "## Round statistics",
+      "## Decisions outside encounters since the last direction",
+      "## Latest run summary",
+      "## Earlier directions",
+    ]);
+    const text = directionMessage(request, null, DECISION_CHARS);
+    expect(text.indexOf("## Round statistics")).toBeLessThan(text.indexOf("## Decisions outside encounters since the last direction"));
+    expect(text.indexOf("## Decisions outside encounters since the last direction")).toBeLessThan(text.indexOf("## Latest run summary"));
+    const store = MemoryStore.open(":memory:", { maxTextChars: 2000 });
+    const audited = auditMessage(request, store, 40000);
+    store.close();
+    expect(audited).not.toContain("Decisions outside encounters");
+  });
+});
+
+// The decisions section's cap in the tests that do not test the cap: far more than their decisions take.
+const DECISION_CHARS = 40000;
+
+// A decision the player made on a reward screen in the tavern at 81 of 100 HP with 300 chips, with a deck card and a mystery
+// card offered, and the Spade of 5's taken. The overrides replace any part of it.
+function pastDecision(overrides: Partial<PastDecision> = {}): PastDecision {
+  return {
+    seq: 12,
+    phase: "reward",
+    run: { floor: "tavern", hp: 81, maxHp: 100, chips: 300 },
+    decision: {
+      phase: "reward",
+      prompt: "Choose a reward.",
+      actions: [
+        { id: "take-blockbreaker", label: "Take Blockbreaker Card" },
+        { id: "take-spade", label: "Take Spade of 5's" },
+        { id: "take-cobra", label: "Take King Cobra" },
+        { id: "reveal", label: "Reveal the mystery card (costs 21 chips)" },
+        { id: "skip", label: "Skip the rewards" },
+      ],
+      options: [
+        cardView("blockbreaker", { name: "Blockbreaker Card" }),
+        cardView("spade", { name: "Spade of 5's" }),
+        cardView("cobra", { name: "King Cobra" }),
+        { hidden: true },
+      ],
+    },
+    takenId: "take-spade",
+    result: ["Deck: added Spade of 5's (1 -> 2 cards)"],
+    ...overrides,
+  };
+}
+
+// The decisions section of the given decisions, with the default cap.
+function decisionsOf(...decisions: PastDecision[]): string {
+  return decisionsSection(directionRequest({ decisions }), DECISION_CHARS);
+}
+
+describe("decisionsSection", () => {
+  const heading = "## Decisions outside encounters since the last direction";
+  const intro =
+    "The player's decisions off the table, oldest first: what it was offered and its pick, marked (taken). The texts of the cards offered follow the decisions.";
+
+  it("says there are none, and nothing else, when there are no decisions", () => {
+    expect(decisionsSection(directionRequest(), DECISION_CHARS)).toBe(`${heading}\n\n(none)`);
+  });
+
+  it("shows a reward as it was offered, with the pick marked and the cards the labels name left out", () => {
+    expect(decisionsOf(pastDecision())).toBe(
+      [
+        heading,
+        intro,
+        [
+          "#12 reward (tavern, HP 81/100, 300 chips): Choose a reward.",
+          "Actions:",
+          "  - Take Blockbreaker Card",
+          "  - Take Spade of 5's (taken)",
+          "  - Take King Cobra",
+          "  - Reveal the mystery card (costs 21 chips)",
+          "  - Skip the rewards",
+          "Result: Deck: added Spade of 5's (1 -> 2 cards)",
+        ].join("\n"),
+      ].join("\n\n"),
+    );
+  });
+
+  it("gives the header without the run when the decision was asked outside a run", () => {
+    expect(decisionsOf(pastDecision({ seq: 4, run: null, phase: "event", result: [] }))).toContain("#4 event: Choose a reward.\nActions:");
+  });
+
+  it("lists the room and text options one line each, and the room's type, the text's newlines as spaces", () => {
+    const text = decisionsOf(
+      pastDecision({
+        seq: 4,
+        phase: "event_choice",
+        run: null,
+        decision: {
+          phase: "event_choice",
+          prompt: "Pick a room.",
+          actions: [
+            { id: "room", label: "Go to Tarot Reading" },
+            { id: "left", label: "Keep Left" },
+          ],
+          options: [
+            { id: "tarot", name: "Tarot Reading", type: "fortune_teller" },
+            { name: "Keep Left", text: "Keep the cards\non the left" },
+          ],
+        },
+        takenId: "room",
+        result: [],
+      }),
+    );
+    expect(text).toContain(
+      "#4 event_choice: Pick a room.\nOptions:\n  - Tarot Reading (fortune_teller)\n  - Keep Left: Keep the cards on the left\nActions:\n  - Go to Tarot Reading (taken)\n  - Keep Left",
+    );
+  });
+
+  it("shows the cards line when a visible card's name is in no action label, with the hidden ones in their place", () => {
+    const text = decisionsOf(
+      pastDecision({
+        seq: 9,
+        phase: "event",
+        run: null,
+        decision: {
+          phase: "event",
+          prompt: "Pick a tarot card.",
+          actions: [
+            { id: "slot-1", label: "Take the tarot card in slot 1" },
+            { id: "slot-2", label: "Take the tarot card in slot 2" },
+          ],
+          options: [cardView("hanged", { name: "The Hanged Man" }), { hidden: true }, cardView("sun", { name: "The Sun" })],
+        },
+        takenId: "slot-2",
+        result: [],
+      }),
+    );
+    expect(text).toContain(
+      "#9 event: Pick a tarot card.\nCards: 1. The Hanged Man; 2. (hidden); 3. The Sun\nActions:\n  - Take the tarot card in slot 1\n  - Take the tarot card in slot 2 (taken)",
+    );
+  });
+
+  it("shows a used tarot slot, a card with no name, as (no name) in the cards line, which is not a named card", () => {
+    const text = decisionsOf(
+      pastDecision({
+        seq: 9,
+        phase: "event",
+        run: null,
+        decision: {
+          phase: "event",
+          prompt: "Pick a tarot card.",
+          actions: [
+            { id: "slot-1", label: "Take the tarot card in slot 1" },
+            { id: "slot-2", label: "Take the tarot card in slot 2" },
+          ],
+          options: [cardView("used", { name: "", suit: null, value: null }), cardView("strength", { name: "XI Strength" })],
+        },
+        takenId: "slot-2",
+        result: [],
+      }),
+    );
+    expect(text).toContain("Cards: 1. (no name); 2. XI Strength\nActions:");
+  });
+
+  it("shows the cards line for a foil card whose name a label does name", () => {
+    const text = decisionsOf(
+      pastDecision({
+        decision: {
+          phase: "reward",
+          prompt: "Choose a reward.",
+          actions: [
+            { id: "take-cobra", label: "Take King Cobra" },
+            { id: "skip", label: "Skip the rewards" },
+          ],
+          options: [cardView("cobra", { name: "King Cobra", foil: true })],
+        },
+        takenId: "take-cobra",
+        result: [],
+      }),
+    );
+    expect(text).toContain("Cards: 1. King Cobra (foil)\nActions:\n  - Take King Cobra (taken)");
+  });
+
+  it("shows the blocks of cards shown above the options, one line each, before the actions", () => {
+    const text = decisionsOf(
+      pastDecision({
+        decision: {
+          phase: "reward",
+          prompt: "Pick.",
+          actions: [
+            { id: "keep", label: "Keep" },
+            { id: "skip", label: "Skip" },
+          ],
+          shownCards: [{ label: "Cards at risk", cards: [cardView("ace", { name: "Ace of Spades" }), cardView("two", { name: "Two of Hearts" })] }],
+        },
+        takenId: "keep",
+        result: [],
+      }),
+    );
+    expect(text).toContain("#12 reward (tavern, HP 81/100, 300 chips): Pick.\nCards at risk: Ace of Spades; Two of Hearts\nActions:\n  - Keep (taken)\n  - Skip");
+  });
+
+  it("lists each visible card with a text once, in order, with its suit and value, and skips the empty texts", () => {
+    const text = decisionsOf(
+      pastDecision({
+        phase: "event",
+        decision: {
+          phase: "event",
+          prompt: "Choose.",
+          actions: [
+            { id: "a", label: "Take Sun" },
+            { id: "b", label: "Skip" },
+          ],
+          options: [
+            cardView("sun", { name: "Sun", text: "Heals\nyou" }),
+            cardView("sun-again", { name: "Sun", text: "Heals\nyou" }),
+            cardView("empty", { name: "Empty", text: "" }),
+            { name: "Keep Left", text: "Left", cards: [cardView("left", { name: "Left Card", suit: "clubs", value: null, text: "Left text" })] },
+          ],
+          shownCards: [
+            {
+              label: "Cards at risk",
+              cards: [
+                cardView("moon", { name: "Moon", suit: null, value: 9, text: "Ghostly" }),
+                cardView("bare", { name: "Bare", suit: null, value: null, text: "Plain" }),
+              ],
+            },
+          ],
+        },
+        takenId: "a",
+        result: [],
+      }),
+    );
+    expect(text.endsWith("### Card texts\n- Sun (hearts, 5): Heals you\n- Left Card (clubs): Left text\n- Moon (9): Ghostly\n- Bare: Plain")).toBe(
+      true,
+    );
+    expect(text).not.toContain("- Empty");
+  });
+
+  it("has no card texts part when no kept decision has a card with text", () => {
+    expect(decisionsOf(pastDecision())).not.toContain("### Card texts");
+  });
+
+  it("puts the left-out line last before the card texts, after the kept decision's block", () => {
+    // The kept decision has a card with text, so the card texts part follows the left-out line.
+    const withText = pastDecision({
+      seq: 3,
+      decision: {
+        phase: "reward",
+        prompt: "Choose a reward.",
+        actions: [
+          { id: "take", label: "Take Spade of 5's" },
+          { id: "skip", label: "Skip the rewards" },
+        ],
+        options: [cardView("spade", { name: "Spade of 5's", text: "Heals you" })],
+      },
+      takenId: "take",
+      result: [],
+    });
+    const alone = decisionsOf(withText);
+    const block = alone.slice(alone.indexOf("#3 reward"), alone.indexOf("\n\n### Card texts"));
+    const request = directionRequest({ decisions: [withText, pastDecision({ seq: 5 })] });
+    const text = decisionsSection(request, block.length);
+    expect(text).not.toContain("#5 reward");
+    expect(text).toContain(`${block}\n\n(1 later decision left out for length)\n\n### Card texts\n- Spade of 5's (hearts, 5): Heals you`);
+    expect(text.endsWith("### Card texts\n- Spade of 5's (hearts, 5): Heals you")).toBe(true);
+  });
+
+  it("keeps the oldest decisions that fit, and counts the later ones left out", () => {
+    const decisions = [1, 2, 3].map((seq) => pastDecision({ seq }));
+    const single = decisionsOf(pastDecision({ seq: 3 }));
+    const block = single.slice(single.indexOf("#3 reward"));
+    const gap = "\n\n".length;
+    const two = decisionsSection(directionRequest({ decisions }), block.length * 2 + gap);
+    expect(two).toContain("(1 later decision left out for length)");
+    expect(two).not.toContain("#3 reward");
+    expect(two.indexOf("#1 reward")).toBeLessThan(two.indexOf("#2 reward"));
+    const one = decisionsSection(directionRequest({ decisions }), block.length * 2 + gap - 1);
+    expect(one).toContain("(2 later decisions left out for length)");
+    expect(one).not.toContain("#2 reward");
+    expect(one).toContain("#1 reward");
+    expect(one).not.toContain("#3 reward");
+  });
+
+  it("keeps nothing when the oldest decision alone is too long, and counts them all left out", () => {
+    const decisions = [pastDecision({ seq: 1 }), pastDecision({ seq: 2 })];
+    const text = decisionsSection(directionRequest({ decisions }), 10);
+    expect(text).toBe(`${heading}\n\n${intro}\n\n(2 later decisions left out for length)`);
+  });
+
+  it("puts the left-out line after the kept decisions, not after the intro", () => {
+    const decisions = [pastDecision({ seq: 1 }), pastDecision({ seq: 2 })];
+    const alone = decisionsOf(pastDecision({ seq: 1 }));
+    const block = alone.slice(alone.indexOf("#1 reward"));
+    const text = decisionsSection(directionRequest({ decisions }), block.length);
+    expect(text).toBe(`${heading}\n\n${intro}\n\n${block}\n\n(1 later decision left out for length)`);
   });
 });
 
@@ -1465,13 +1787,14 @@ describe("floorSection", () => {
     const request = floorRequest([floorRoom("Stay a Night", "event"), null], 0, "event", [floorRoom("Have a Drink", "event")]);
     const section = floorSection(request) ?? "";
     expect(section.split("\n").filter((line) => line.startsWith("#"))).toEqual(["## Events left on this floor (Lounge)"]);
-    expect(directionSections(request).map((part) => part.heading)).toEqual([
+    expect(directionSections(request, DECISION_CHARS).map((part) => part.heading)).toEqual([
       "## Run state",
       "## Events left on this floor (Lounge)",
       "## Round statistics",
+      "## Decisions outside encounters since the last direction",
       "## Earlier directions",
     ]);
-    const text = directionMessage(request, null);
+    const text = directionMessage(request, null, DECISION_CHARS);
     expect(text.indexOf("## Run state")).toBeLessThan(text.indexOf("## Events left on this floor (Lounge)"));
     expect(text.indexOf("## Events left on this floor (Lounge)")).toBeLessThan(text.indexOf("## Round statistics"));
     expect(text).toContain("- now: Stay a Night");

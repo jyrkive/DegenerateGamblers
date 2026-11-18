@@ -222,11 +222,14 @@ const REMOVED_CONFIG_KEYS: readonly string[] = ["answerFormat", "structuredOutpu
 // before the memory auditor has no auditor settings and gets the disabled block's, and one from the memory reviewer's time
 // keeps its prompt file list under the new name auditPromptFiles; one from before stopAfterFloors
 // replays with no floor limit; one from before the per-role models gets null for each of their direction keys, and one
-// from before the price table replays with an empty table, and one from before the repetition guard gets null for it.
+// from before the price table replays with an empty table, one from before the repetition guard gets null for it, and one
+// from before the director's decisions section gets the disabled block's decisionLogChars.
 export function parseRunConfigRecord(value: unknown): StoredRunConfig {
   const parsed = runConfigRecordSchema.safeParse(
     withRepetitionRetries(
-      withPricing(withFloorLimit(withDirectionModels(withAuditSettings(withDisabledDirection(withoutRemovedConfigKeys(value)))))),
+      withPricing(
+        withFloorLimit(withDirectionModels(withDecisionLogChars(withAuditSettings(withDisabledDirection(withoutRemovedConfigKeys(value)))))),
+      ),
     ),
   );
   if (!parsed.success) {
@@ -337,6 +340,24 @@ function withAuditSettings(value: unknown): unknown {
     auditLogChars: DISABLED_DIRECTION_CONFIG.auditLogChars,
   };
   return { ...value, config: { ...config, direction: { ...settings, ...renamed, ...stored } } };
+}
+
+// The record with decisionLogChars filled in from the disabled block where its direction block lacks it (a block from before
+// the director's decisions section). A block that has the key keeps its value.
+function withDecisionLogChars(value: unknown): unknown {
+  if (typeof value !== "object" || value === null || !("config" in value)) {
+    return value;
+  }
+  const { config } = value;
+  if (typeof config !== "object" || config === null || !("direction" in config)) {
+    return value;
+  }
+  const { direction } = config;
+  if (typeof direction !== "object" || direction === null) {
+    return value;
+  }
+  const setting = { decisionLogChars: DISABLED_DIRECTION_CONFIG.decisionLogChars };
+  return { ...value, config: { ...config, direction: { ...setting, ...direction } } };
 }
 
 // The record with stopAfterFloors set to null when its config has none (a stored config from before the floor count).

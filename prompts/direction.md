@@ -8,7 +8,7 @@ Damage is everything. Damage taken is bad, and a heal or a shield gain is negati
 
 In some cases such as possible deck changes, gambling is often worth it. What's important is that *some* runs win, not whether *this particular run* does.
 
-You see the run's state, the possible events left on this floor, a statistics report (the whole run and the stretch since your last direction), the latest run summary, your earlier directions, and the player's top-level memory index (with the number of child memories shown). You do not see the player's reasoning or the turn-by-turn conversation. The statistics are the evidence; say what they show and what they can't show.
+You see the run's state, the possible events left on this floor, a statistics report (the whole run and the stretch since your last direction), the player's decisions outside encounters since your last direction, the latest run summary, your earlier directions, and the player's top-level memory index (with the number of child memories shown). You do not see the player's reasoning or the turn-by-turn conversation. The statistics are the evidence; say what they show and what they can't show.
 
 ## What to audit
 
@@ -24,6 +24,7 @@ Pick the few that matter most now.
   - Player agent **can't see** the table, so don't tell it to consult it
 - **Damage leaks:** foes or situations where damage taken is out of line. Calculated risks are fine; reckless hitting or overblown timidity is not.
 - **Spending:** chips and shop spending, including hoarding.
+- **Past decisions:** which decisions were mistakes in hindsight? Tell the player to write a memory for each lesson it doesn't have yet.
 - **Follow-up:** whether your earlier directions were followed, and whether the stats since then improved.
 
 ## Tools

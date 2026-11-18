@@ -10,7 +10,18 @@ import type { ChatMessage, ChatRequest, ChatResult, ToolCall, ToolSpec } from ".
 import { isAlwaysMemory } from "../memory/conditions.js";
 import type { MemoryStore } from "../memory/store.js";
 import type { Memory } from "../memory/types.js";
-import type { JsonRecord, JsonValue, Observation, Phase } from "../protocol/index.js";
+import type {
+  CardView,
+  Decision,
+  HiddenCard,
+  JsonRecord,
+  JsonValue,
+  Observation,
+  OptionView,
+  Phase,
+  RoomView,
+  TextOptionView,
+} from "../protocol/index.js";
 import type { AgentConfig, ReasoningEffort } from "./config.js";
 import { mergeDirection } from "./direction-merge.js";
 import type { ActRecord, TurnRecord, TurnUsage } from "./loop.js";
@@ -49,6 +60,17 @@ export interface LoggedMove {
   log: string[];
 }
 
+// One decision the player made outside encounters, as the director reads it: the decision as it was offered, the run's
+// floor, HP and chips when it was asked (null outside a run), the action taken, and the game log lines of what it changed.
+export interface PastDecision {
+  seq: number;
+  phase: Phase;
+  run: { floor: string; hp: number; maxHp: number; chips: number } | null;
+  decision: Decision;
+  takenId: string;
+  result: string[];
+}
+
 // What the loop knows when it asks for a direction.
 export interface DirectionRequest {
   // The decision the direction is given before, and its phase.
@@ -69,6 +91,8 @@ export interface DirectionRequest {
   // The paths of the notes the player loaded in this history segment (the loop's memoryLoaded). The memory auditor reads
   // their text, as the player's view of the memories.
   inView: readonly string[];
+  // The player's decisions outside encounters since the last direction given, oldest first. Only the director sees them.
+  decisions: readonly PastDecision[];
 }
 
 // A given direction (text is what the player gets: the director's text with the audit items merged in), with the
@@ -278,7 +302,7 @@ function directorSpec(request: DirectionRequest, deps: DirectionDeps): SessionSp
     party: DIRECTOR_PARTY,
     searchKind: "memory_search",
     systemPrompt: deps.prompts.system,
-    userMessage: directionMessage(request, deps.store),
+    userMessage: directionMessage(request, deps.store, deps.config.direction.decisionLogChars),
     tools: deps.store === null ? [GIVE_TOOL] : [SEARCH_TOOL, READ_TOOL, GIVE_TOOL],
     final: { spec: GIVE_TOOL, parse: directionText, refused: GIVE_REFUSED, noun: "direction" },
   };
@@ -297,13 +321,14 @@ function auditorSpec(request: DirectionRequest, deps: DirectionDeps, store: Memo
   };
 }
 
-// The director's user message: the request marker, the run state, the events left on the floor, the statistics, the latest
-// summary and the director's earlier texts, then the top-level memory index when memory is on. The index is the one the
-// player sees, with a count of the notes below each note.
-export function directionMessage(request: DirectionRequest, store: MemoryStore | null): string {
+// The director's user message: the request marker, the run state, the events left on the floor, the statistics, the player's
+// decisions outside encounters (at most decisionLogChars rendered characters of them), the latest summary and the director's
+// earlier texts, then the top-level memory index when memory is on. The index is the one the player sees, with a count of the
+// notes below each note.
+export function directionMessage(request: DirectionRequest, store: MemoryStore | null, decisionLogChars: number): string {
   const sections = [
     `${DIRECTION_REQUEST_HEADING}\n\nReview the player's run and answer by calling ${GIVE_DIRECTION}. The statistics are the evidence; the player's reasoning is not shown to you.`,
-    ...directionSections(request).map((section) => section.text),
+    ...directionSections(request, decisionLogChars).map((section) => section.text),
   ];
   if (store !== null) {
     sections.push(directorIndexSection(store.list()));
@@ -340,19 +365,41 @@ const MOVE_GAP = "\n\n";
 // The newest moves whose rendered texts fit in maxChars when joined by a blank line, oldest first. The moves left out are
 // the oldest ones, and may be all of them when the newest one alone is too long.
 export function keepNewestMoves(moves: readonly LoggedMove[], maxChars: number): LoggedMove[] {
-  const kept: LoggedMove[] = [];
+  return keepNewest(moves, renderLoggedMove, maxChars, MOVE_GAP);
+}
+
+// The newest items whose rendered texts fit in maxChars when joined by gap, oldest first. The items left out are the oldest
+// ones, and may be all of them when the newest one alone is too long.
+function keepNewest<T>(items: readonly T[], render: (item: T) => string, maxChars: number, gap: string): T[] {
+  const kept: T[] = [];
   let size = 0;
-  for (let index = moves.length - 1; index >= 0; index -= 1) {
-    const move = moves[index];
-    if (move === undefined) {
+  for (let index = items.length - 1; index >= 0; index -= 1) {
+    const item = items[index];
+    if (item === undefined) {
       continue;
     }
-    const added = renderLoggedMove(move).length + (kept.length === 0 ? 0 : MOVE_GAP.length);
+    const added = render(item).length + (kept.length === 0 ? 0 : gap.length);
     if (size + added > maxChars) {
       break;
     }
     size += added;
-    kept.unshift(move);
+    kept.unshift(item);
+  }
+  return kept;
+}
+
+// The oldest items whose rendered texts fit in maxChars when joined by gap, oldest first. The items left out are the newest
+// ones, and may be all of them when the oldest one alone is too long.
+function keepOldest<T>(items: readonly T[], render: (item: T) => string, maxChars: number, gap: string): T[] {
+  const kept: T[] = [];
+  let size = 0;
+  for (const item of items) {
+    const added = render(item).length + (kept.length === 0 ? 0 : gap.length);
+    if (size + added > maxChars) {
+      break;
+    }
+    size += added;
+    kept.push(item);
   }
   return kept;
 }
@@ -397,10 +444,12 @@ export interface DirectionSection {
 }
 
 // The parts of the director's message: the run state, the events left on the floor, each part of the statistics report (cut
-// at its heading lines), the latest summary and the director's earlier texts.
-export function directionSections(request: DirectionRequest): DirectionSection[] {
+// at its heading lines), the player's decisions outside encounters (decisionsSection, at most decisionLogChars rendered
+// characters), the latest summary and the director's earlier texts.
+export function directionSections(request: DirectionRequest, decisionLogChars: number): DirectionSection[] {
   const floor = floorSection(request);
   const texts = [runStateSection(request.observation), ...(floor === null ? [] : [floor]), ...splitReport(request.report)];
+  texts.push(decisionsSection(request, decisionLogChars));
   if (request.summary !== null) {
     texts.push(["## Latest run summary", request.summary].join("\n\n"));
   }
@@ -496,6 +545,193 @@ function earlierSection(earlier: readonly string[]): string {
     return "## Earlier directions\n\n(none yet)";
   }
   return ["## Earlier directions", ...earlier.map((text, index) => `${String(index + 1)}. ${text}`)].join("\n\n");
+}
+
+const DECISIONS_HEADING = "## Decisions outside encounters since the last direction";
+const DECISIONS_INTRO =
+  "The player's decisions off the table, oldest first: what it was offered and its pick, marked (taken). The texts of the cards offered follow the decisions.";
+const CARD_TEXTS_HEADING = "### Card texts";
+// The separator between two decision blocks of the decisions section.
+const DECISION_GAP = "\n\n";
+
+// The player's decisions outside encounters since the last direction given, as the director reads them: the oldest of them
+// whose blocks fit in maxChars rendered characters (the blocks joined by a blank line), a line that counts the later ones left
+// out, and the texts of the cards in the kept decisions. With no decision, "(none)". Only the heading, the intro, the left-out
+// line and the card texts are outside the count.
+export function decisionsSection(request: DirectionRequest, maxChars: number): string {
+  if (request.decisions.length === 0) {
+    return [DECISIONS_HEADING, "(none)"].join("\n\n");
+  }
+  const kept = keepOldest(request.decisions, decisionBlock, maxChars, DECISION_GAP);
+  const left = request.decisions.length - kept.length;
+  const parts = [DECISIONS_HEADING, DECISIONS_INTRO, ...kept.map(decisionBlock)];
+  if (left > 0) {
+    parts.push(`(${String(left)} later ${left === 1 ? "decision" : "decisions"} left out for length)`);
+  }
+  const cardTexts = cardTextEntries(kept);
+  if (cardTexts.length > 0) {
+    parts.push([CARD_TEXTS_HEADING, ...cardTexts].join("\n"));
+  }
+  return parts.join("\n\n");
+}
+
+// One decision as the director reads it: its header, the cards offered, the room and text options, the shown cards, the
+// actions with the one taken marked, and the result. A part with nothing to show is left out.
+function decisionBlock(past: PastDecision): string {
+  const { decision } = past;
+  const lines = [decisionHeader(past)];
+  const cards = cardsLine(past);
+  if (cards !== null) {
+    lines.push(cards);
+  }
+  const options = optionLines(decision.options ?? []);
+  if (options.length > 0) {
+    lines.push("Options:", ...options);
+  }
+  for (const block of decision.shownCards ?? []) {
+    lines.push(`${block.label}: ${block.cards.map((card) => card.name).join("; ")}`);
+  }
+  lines.push("Actions:", ...decision.actions.map((action) => `  - ${action.label}${action.id === past.takenId ? " (taken)" : ""}`));
+  if (past.result.length > 0) {
+    lines.push(`Result: ${past.result.join("; ")}`);
+  }
+  return lines.join("\n");
+}
+
+// The header of a decision block: "#<seq> <phase> (<floor>, HP <hp>/<maxHp>, <chips> chips): <prompt>", without the parenthesis
+// outside a run.
+function decisionHeader(past: PastDecision): string {
+  const { run } = past;
+  const where =
+    run === null ? "" : ` (${run.floor}, HP ${String(run.hp)}/${String(run.maxHp)}, ${String(run.chips)} chips)`;
+  return `#${String(past.seq)} ${past.phase}${where}: ${past.decision.prompt}`;
+}
+
+// The cards line of a decision: every card option in order, numbered from 1, a hidden one as "(hidden)" and a foil card with
+// " (foil)". A card with an empty name (a used tarot slot) is shown as "(no name)" and does not count as named. The line is
+// shown only when some visible card's name is in no action label (a reward's "Take <name>" labels name them already, a tarot
+// pick's "Take the tarot card in slot 1" does not) or some visible card is foil. Null when it is not shown.
+function cardsLine(past: PastDecision): string | null {
+  const shapes = (past.decision.options ?? []).map(optionShape);
+  const visible = shapes.flatMap((shape) => (shape.kind === "card" ? [shape.card] : []));
+  if (visible.length === 0) {
+    return null;
+  }
+  const named = visible.some(
+    (card) => card.name !== "" && !past.decision.actions.some((action) => action.label.includes(card.name)),
+  );
+  const foil = visible.some((card) => card.foil);
+  if (!named && !foil) {
+    return null;
+  }
+  const items: string[] = [];
+  for (const shape of shapes) {
+    if (shape.kind === "hidden") {
+      items.push("(hidden)");
+    } else if (shape.kind === "card") {
+      const name = shape.card.name === "" ? "(no name)" : shape.card.name;
+      items.push(shape.card.foil ? `${name} (foil)` : name);
+    }
+  }
+  return `Cards: ${items.map((item, index) => `${String(index + 1)}. ${item}`).join("; ")}`;
+}
+
+// The room and text options of a decision, one line each: "  - <name> (<type>)" for a room, "  - <name>: <text>" for a text
+// option, with the newlines of its text as spaces. Cards and hidden options are not listed here.
+function optionLines(options: readonly OptionView[]): string[] {
+  const lines: string[] = [];
+  for (const option of options) {
+    const shape = optionShape(option);
+    if (shape.kind === "room") {
+      lines.push(`  - ${shape.room.name} (${shape.room.type})`);
+    } else if (shape.kind === "text") {
+      lines.push(`  - ${shape.text.name}: ${oneLine(shape.text.text)}`);
+    }
+  }
+  return lines;
+}
+
+// The kind of an option view: a hidden card, a card, a room, or a text option (which has a name and a text, and no suit or type).
+type OptionShape =
+  | { kind: "hidden" }
+  | { kind: "card"; card: CardView }
+  | { kind: "room"; room: RoomView }
+  | { kind: "text"; text: TextOptionView };
+
+function optionShape(option: OptionView): OptionShape {
+  if (isHiddenOption(option)) {
+    return { kind: "hidden" };
+  }
+  if (isCardOption(option)) {
+    return { kind: "card", card: option };
+  }
+  if (isRoomOption(option)) {
+    return { kind: "room", room: option };
+  }
+  return { kind: "text", text: option };
+}
+
+function isHiddenOption(option: OptionView): option is HiddenCard {
+  return "hidden" in option;
+}
+
+// A card option, which has a suit (a room has a type and a text option neither).
+function isCardOption(option: OptionView): option is CardView {
+  return "suit" in option;
+}
+
+function isRoomOption(option: OptionView): option is RoomView {
+  return "type" in option;
+}
+
+// Every visible card a decision offered, in order: its card options, the cards of its text options and of its shown blocks.
+function visibleCards(past: PastDecision): CardView[] {
+  const cards: CardView[] = [];
+  for (const option of past.decision.options ?? []) {
+    const shape = optionShape(option);
+    if (shape.kind === "card") {
+      cards.push(shape.card);
+    } else if (shape.kind === "text") {
+      cards.push(...(shape.text.cards ?? []));
+    }
+  }
+  for (const block of past.decision.shownCards ?? []) {
+    cards.push(...block.cards);
+  }
+  return cards;
+}
+
+// The card texts section entries: every visible card of the decisions with a text, once per name and text, in order of first
+// appearance, as "- <name> (<suit>, <value>): <text>". The name's parenthesis holds what the card has, a suit or a value.
+function cardTextEntries(decisions: readonly PastDecision[]): string[] {
+  const seen = new Set<string>();
+  const entries: string[] = [];
+  for (const past of decisions) {
+    for (const card of visibleCards(past)) {
+      if (card.text === "") {
+        continue;
+      }
+      const key = JSON.stringify([card.name, card.text]);
+      if (seen.has(key)) {
+        continue;
+      }
+      seen.add(key);
+      entries.push(`- ${cardName(card)}: ${oneLine(card.text)}`);
+    }
+  }
+  return entries;
+}
+
+// A card's name with its suit and value in a parenthesis: "(<suit>, <value>)", or "(<value>)" or "(<suit>)" when one of them is
+// null, and no parenthesis when both are.
+function cardName(card: CardView): string {
+  const details = [card.suit, card.value === null ? null : String(card.value)].filter((part): part is string => part !== null);
+  return details.length === 0 ? card.name : `${card.name} (${details.join(", ")})`;
+}
+
+// The text with each newline as a space, so an entry stays on one line.
+function oneLine(text: string): string {
+  return text.split("\n").join(" ");
 }
 
 // What a conversation says to a reply with no tool call, and to the last request of its tool rounds, naming its final tool.

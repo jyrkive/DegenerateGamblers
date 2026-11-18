@@ -80,6 +80,7 @@
       "prompts/game-primer.md"
     ],
     "auditLogChars": 40000,
+    "decisionLogChars": 40000,
     "searchPromptFile": "prompts/memory-search.md",
     "thresholds": [
       0.375,

@@ -32,7 +32,8 @@ export type MemoryConfig = z.infer<typeof memoryConfigSchema>;
 // reasoning effort is searchReasoningEffort); null takes the player's model or reasoning effort. thresholds are
 // fractions of summarizeAtTokens at which a direction is due, each in (0,1], strictly ascending. promptFiles is the director's
 // system prompt and auditPromptFiles the memory auditor's, which runs beside the director when memory is on and audits the
-// notes the player is shown; auditLogChars is the most rendered characters of the game log it is shown. searchPromptFile is
+// notes the player is shown; auditLogChars is the most rendered characters of the game log it is shown. decisionLogChars is
+// the most rendered characters of the director's decisions section, the decisions since the last direction (the oldest are kept). searchPromptFile is
 // the system prompt of the memory search subagent. maxToolRounds bounds each conversation's tool rounds before it must give
 // its answer, searchChunkChars is the size of one search request's memory chunk, and digestRounds the number of recent
 // rounds the statistics report lists. A search over every memory (empty path) reads a random sample of at most
@@ -48,6 +49,7 @@ export const directionConfigSchema = z
     promptFiles: z.array(z.string().min(1)).min(1),
     auditPromptFiles: z.array(z.string().min(1)),
     auditLogChars: z.number().int().positive(),
+    decisionLogChars: z.number().int().positive(),
     searchPromptFile: z.string().min(1),
     thresholds: z.array(z.number().gt(0).max(1)),
     maxOutputTokens: z.number().int().positive(),
@@ -104,6 +106,7 @@ export const DISABLED_DIRECTION_CONFIG: DirectionConfig = {
   promptFiles: ["prompts/direction.md", "prompts/game-primer.md"],
   auditPromptFiles: [],
   auditLogChars: 40000,
+  decisionLogChars: 40000,
   searchPromptFile: "prompts/memory-search.md",
   thresholds: [0.375, 0.625, 0.875],
   maxOutputTokens: 16384,

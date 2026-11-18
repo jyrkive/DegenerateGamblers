@@ -1109,6 +1109,113 @@ describe("runAgentRun: direction", () => {
       expect(message).not.toContain("- m2");
     });
 
+    // A reward screen with two actions: a Spade of 5's offered for the pick, or a skip.
+    function rewardOf(seq: number): Observation {
+      return makeObservation(seq, ["take", "skip"], {
+        phase: "reward",
+        decision: {
+          phase: "reward",
+          prompt: "Choose a reward.",
+          actions: [
+            { id: "take", label: "Take Spade of 5's" },
+            { id: "skip", label: "Skip the rewards" },
+          ],
+          options: [cardView("spade", { name: "Spade of 5's" })],
+        },
+      });
+    }
+
+    // A reward screen with one action, which is not a choice.
+    function singleOf(seq: number): Observation {
+      return makeObservation(seq, ["a"], {
+        phase: "reward",
+        decision: { phase: "reward", prompt: "Only one card.", actions: [{ id: "a", label: "Take the card" }] },
+      });
+    }
+
+    it("gives the director the reward the player took, with the deck line of its result and the pick marked", async () => {
+      const out = await directed({
+        waits: [rewardOf(1)],
+        moves: [toolReply("take", { promptTokens: 320 }), toolReply("a")],
+        acts: [
+          actOk(makeObservation(2, ["a", "b"]), [
+            { kind: "game", event: "deck", text: "Deck: added Spade of 5's (1 -> 2 cards)" },
+            { kind: "game", event: "damage", text: "Damage 4" },
+          ]),
+          actOk(terminal(3, "run_won")),
+        ],
+        director: [directorSays("Play safer.")],
+        audit: [auditSays([])],
+      });
+      expect(out.summary.outcome).toBe("won");
+      const message = directorOf(out, 0);
+      expect(message).toContain(
+        [
+          "#1 reward: Choose a reward.",
+          "Actions:",
+          "  - Take Spade of 5's (taken)",
+          "  - Skip the rewards",
+          "Result: Deck: added Spade of 5's (1 -> 2 cards)",
+        ].join("\n"),
+      );
+      expect(message).not.toContain("Damage 4");
+      expect(auditOf(out, 0)).not.toContain("Decisions outside encounters");
+    });
+
+    it("leaves out the encounter moves, the refused moves and the single-action decisions", async () => {
+      const out = await directed({
+        waits: [makeObservation(1, ["a", "b"]), rewardOf(3)],
+        moves: [toolReply("a"), toolReply("take"), toolReply("skip"), toolReply("a", { promptTokens: 320 }), toolReply("skip")],
+        acts: [
+          actOk(rewardOf(2)),
+          bridgeError("action_rejected", "refused", { errorText: "nope" }),
+          actOk(singleOf(4)),
+          actOk(rewardOf(5)),
+          actOk(terminal(6, "run_won")),
+        ],
+        director: [directorSays("Play safer.")],
+        audit: [auditSays([])],
+      });
+      expect(out.summary.outcome).toBe("won");
+      const message = directorOf(out, 0);
+      expect(message).toContain("#3 reward: Choose a reward.\nActions:\n  - Take Spade of 5's\n  - Skip the rewards (taken)");
+      expect(message).not.toContain("#1 encounter");
+      expect(message).not.toContain("#2 reward");
+      expect(message).not.toContain("Only one card");
+      expect(message).not.toContain("#5 reward");
+    });
+
+    it("lists only the decisions made since the last direction given", async () => {
+      const out = await directed({
+        waits: [rewardOf(1)],
+        moves: [toolReply("take", { promptTokens: 320 }), toolReply("skip", { promptTokens: 520 }), toolReply("take")],
+        acts: [actOk(rewardOf(2)), actOk(rewardOf(3)), actOk(terminal(4, "run_won"))],
+        director: [directorSays("One."), directorSays("Two.")],
+        audit: [auditSays([]), auditSays([])],
+      });
+      expect(out.summary.outcome).toBe("won");
+      expect(directorOf(out, 0)).toContain("#1 reward: Choose a reward.");
+      const second = directorOf(out, 1);
+      expect(second).toContain("## Decisions outside encounters since the last direction");
+      expect(second).toContain("#2 reward: Choose a reward.");
+      expect(second).not.toContain("#1 reward");
+    });
+
+    it("keeps the decisions for the next direction when a direction is not given", async () => {
+      const out = await directed({
+        waits: [rewardOf(1)],
+        moves: [toolReply("take", { promptTokens: 320 }), toolReply("skip", { promptTokens: 520 }), toolReply("take")],
+        acts: [actOk(rewardOf(2)), actOk(rewardOf(3)), actOk(terminal(4, "run_won"))],
+        director: [new Error("boom"), directorSays("Two.")],
+        audit: [new Error("connection reset"), auditSays([])],
+      });
+      expect(out.summary.outcome).toBe("won");
+      expect(directionEvents(out)).toEqual([{ type: "direction", seq: 1, text: "Two." }]);
+      const second = directorOf(out, 1);
+      expect(second).toContain("#1 reward: Choose a reward.");
+      expect(second).toContain("#2 reward: Choose a reward.");
+    });
+
     it("tells the auditor the notes the player loaded, with their text now", async () => {
       const out = await directed({
         waits: [tavern(1)],
