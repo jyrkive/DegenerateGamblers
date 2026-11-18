@@ -494,6 +494,7 @@ describe("protocol schemas", () => {
     expect(cardStatEventSchema.safeParse({ ...benefit, kind: "foe_bust" }).success).toBe(true);
     expect(cardStatEventSchema.safeParse({ ...benefit, kind: "discard" }).success).toBe(true);
     expect(cardStatEventSchema.safeParse({ ...benefit, kind: "return_to_draw" }).success).toBe(true);
+    expect(cardStatEventSchema.safeParse({ ...benefit, kind: "shred" }).success).toBe(true);
     expect(cardStatEventSchema.safeParse({ ...benefit, kind: "lucky" }).success).toBe(false);
     expect(cardStatEventSchema.safeParse({ ...benefit, kind: "sleeve_add" }).success).toBe(false);
     expect(cardStatEventSchema.safeParse({ ...benefit, kind: "draw_add" }).success).toBe(false);

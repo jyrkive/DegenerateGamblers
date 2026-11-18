@@ -115,6 +115,9 @@ const CHOSEN_MOVE_BENEFITS := {
 	"250": {"kind": "discard", "pile": PILE_DISCARD, "side": "player", "sweep": true},
 	"275": {"kind": "return_to_draw", "pile": PILE_DRAW, "side": "player", "sweep": true},
 }
+# The cards whose own effect shreds a card of the player's that the player picked (XIII Death, 135, CardEffect135.gd). The shred
+# is a benefit of that card, one per shred (docs/architecture.md section 5.16). _credit_shred credits it only to these ids.
+const SHRED_BENEFIT_IDS := {"135": true}
 # How long a value change may still be attributed to the effect that caused it, in frames. The game's effect chains
 # run one effect at a time, with awaits between them, so a cause stays the best explanation for a short while. The
 # window is short on purpose: a cause that is too old is a wrong cause, and a wrong cause is worse than none.
@@ -1178,6 +1181,8 @@ func _attribute_pending() -> void:
 				_credit_take(int(cause["id"]), pending)
 			elif kind == "transform":
 				_credit_transform(int(cause["id"]), pending)
+			elif kind == "shred":
+				_credit_shred(int(cause["id"]))
 			else:
 				# One foe_card_value per activation: more cards raised by the same activation, or over more frames, earn nothing more.
 				if kind == "foe_card_value":
@@ -1211,6 +1216,17 @@ func _credit_cause(kind: String, id: int) -> void:
 	if not is_instance_valid(card):
 		return
 	_card_stats.append(_benefit_of(card, kind))
+
+
+# Credits a shred of a player's card to the cause only when the cause's effect is one that shreds a picked card (SHRED_BENEFIT_IDS).
+# A Glitched Card that copies one of them counts too (_effect_card_id).
+func _credit_shred(id: int) -> void:
+	var card: Object = instance_from_id(id)
+	if not is_instance_valid(card):
+		return
+	if not SHRED_BENEFIT_IDS.has(_effect_card_id(card)):
+		return
+	_credit_cause("shred", id)
 
 
 # Credits a move to the cause when its table entry names the move: the card landed in the named pile on the named side. A sweep
@@ -2097,6 +2113,8 @@ func _compare_cards(previous: Dictionary, current: Dictionary, entries: Array[Di
 					_last_player_burn = {"instance": int(id), "card_id": str(gone["id"]), "exploiter": exploiter, "frame": _frame}
 				# The game's own burns of a foe's card (on discard, or a self-burn) have no cause, so only the others are credited.
 				_pend_if(not bool(gone["is_player"]) and not _burns_itself(burn["card"]), "burn_foe_card")
+				# A shred of a player's card is a benefit of the card whose effect shredded it (SHRED_BENEFIT_IDS).
+				_pend_if(bool(gone["is_player"]) and bool(burn.get("shredded", false)) and not _burns_itself(burn["card"]), "shred", int(id))
 
 
 # Error bubbles are found by polling: a Card's own label, and the labels Utilities.show_custom_error adds to a parent (in

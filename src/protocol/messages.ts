@@ -87,6 +87,7 @@ export type HitOdds = z.infer<typeof hitOddsSchema>;
 // to the player's card that made it, or that took it from the foe: making a card is no benefit by itself, but the new card's benefits
 // also count for its creator. A transform says that the player's card `instance` turned the card `transformed` into another id in
 // place (the same instance, so no create): the transformed card's later benefits count for the transformer.
+// A shred is a benefit of the player's card whose own effect shredded a card the player picked (XIII Death, 135), one per shred.
 // A play of a foil copy says so (foil: true); a plain copy has no foil field.
 export const cardBenefitKinds = [
   "damage",
@@ -106,6 +107,7 @@ export const cardBenefitKinds = [
   "foe_bust",
   "discard",
   "return_to_draw",
+  "shred",
 ] as const;
 export type CardBenefitKind = (typeof cardBenefitKinds)[number];
 
