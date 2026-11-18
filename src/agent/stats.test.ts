@@ -1,30 +1,79 @@
 import { describe, expect, it } from "vitest";
 import type { CardView, HitOdds, LogEntry, Observation, RelicView } from "../protocol/index.js";
 import { cardView, encounterState, makeObservation, runState, sideState } from "./test-support.js";
-import { type ActInput, parseRoundRecords, type RoundRecord, RoundStatsTracker, statsReport, summarizeRounds } from "./stats.js";
+import {
+  type ActInput,
+  advantageBudget,
+  parseRoundRecords,
+  type RoundRecord,
+  RoundStatsTracker,
+  statsReport,
+  summarizeRounds,
+} from "./stats.js";
 
 interface ObservationOptions {
   actions?: readonly string[];
   hand?: CardView[];
   relics?: readonly string[];
   chips?: number;
+  advantage?: number;
+  floor?: string;
   encounterCount?: number;
   foe?: string;
   roomId?: string;
   deck?: CardView[];
 }
 
-// An encounter observation: the player has the given sleeve, relics and chips; the foe is "Beam" unless named.
+// An encounter observation: the player has the given sleeve, relics, chips and Advantage; the foe is "Beam" unless
+// named, on the "upward" floor unless named.
 function encounterObs(options: ObservationOptions = {}): Observation {
   const relics: RelicView[] = (options.relics ?? []).map((id) => ({ id, name: `relic ${id}`, text: "", clickable: true }));
   return makeObservation(1, options.actions ?? ["hit", "stand"], {
-    run: runState("upward", options.encounterCount ?? 1, { deck: options.deck ?? [] }),
+    run: runState(options.floor ?? "upward", options.encounterCount ?? 1, { deck: options.deck ?? [] }),
     encounter: encounterState({
       opponent: { name: options.foe ?? "Beam", roomId: options.roomId ?? "beam", standsAt: null, deck: [] },
-      player: sideState({ hp: 20, maxHp: 20, score: 12, maxScore: 21, hand: options.hand ?? [], relics, chips: options.chips ?? 0 }),
+      player: sideState({
+        hp: 20,
+        maxHp: 20,
+        score: 12,
+        maxScore: 21,
+        hand: options.hand ?? [],
+        relics,
+        chips: options.chips ?? 0,
+        advantage: options.advantage ?? 0,
+      }),
       opponentSide: sideState({ hp: 20, maxHp: 20 }),
     }),
   });
+}
+
+// The observation after an act that ends the encounter: the run goes on, with no encounter.
+function encounterEnded(): Observation {
+  return makeObservation(2, ["continue"], { run: runState("upward", 1), phase: "title" });
+}
+
+// A round record built by hand: the given fields over an empty round of the Beam encounter (floor "upward", count 1).
+function roundOf(overrides: Partial<RoundRecord> = {}): RoundRecord {
+  return {
+    kind: "round",
+    seq: 1,
+    floor: "upward",
+    foe: "Beam",
+    foeId: "beam",
+    encounter: 1,
+    round: 1,
+    maxHp: { you: 20, foe: 20 },
+    hits: [],
+    stands: [],
+    advantage: { plays: 0, foilPlays: 0, exploits: 0, bargaining: 0, chipotle: 0, chipsSpent: 0, hpSpent: 0 },
+    budget: null,
+    result: null,
+    damage: {
+      you: { gross: 0, recovery: 0, net: 0 },
+      foe: { gross: 0, recovery: 0, net: 0 },
+    },
+    ...overrides,
+  };
 }
 
 function odds(overrides: Partial<HitOdds> = {}): HitOdds {
@@ -356,5 +405,203 @@ describe("statsReport", () => {
     expect(report).toContain("### Whole run\nNo rounds.");
     expect(report).toContain("### Latest rounds\nNone.");
     expect(report).toContain("### Deck\nNo run in progress.");
+  });
+});
+
+describe("RoundStatsTracker advantage budget", () => {
+  it("counts a paid sleeve play as a spend and a foil play as free", async () => {
+    const tracker = new RoundStatsTracker();
+    const hand = [cardView("1"), cardView("2", { foil: true })];
+    const plain = encounterObs({ hand, advantage: 2, actions: ["play_hand:0", "stand"] });
+    const afterPlain = encounterObs({ hand, advantage: 1 });
+    await play(tracker, [
+      actInput(plain, "play_hand:0", [], { after: afterPlain }),
+      actInput(afterPlain, "stand", [roundEnd("you")]),
+      actInput(afterPlain, "play_hand:1"),
+      actInput(afterPlain, "stand", [roundEnd("foe")]),
+    ]);
+    expect(tracker.rounds[0]?.budget).toEqual({ held: 2, gained: 0, lost: 0, spent: 1 });
+    expect(tracker.rounds[1]?.budget).toEqual({ held: 1, gained: 0, lost: 0, spent: 0 });
+  });
+
+  it("counts an exploit as a spend", async () => {
+    const tracker = new RoundStatsTracker();
+    const before = encounterObs({ advantage: 1, actions: ["activate_play:0", "stand"] });
+    const after = encounterObs({ advantage: 0 });
+    await play(tracker, [actInput(before, "activate_play:0", [], { after }), actInput(after, "stand", [roundEnd("you")])]);
+    expect(tracker.rounds[0]?.budget).toEqual({ held: 1, gained: 0, lost: 0, spent: 1 });
+  });
+
+  it("counts a gain with no spend, such as a Bargaining Chip activation", async () => {
+    const tracker = new RoundStatsTracker();
+    const before = encounterObs({ relics: ["001"], chips: 10, advantage: 0, actions: ["activate_relic:0", "stand"] });
+    const after = encounterObs({ relics: ["001"], chips: 0, advantage: 1 });
+    await play(tracker, [
+      actInput(before, "activate_relic:0", [], { after }),
+      actInput(after, "stand", [roundEnd("you")]),
+    ]);
+    expect(tracker.rounds[0]?.budget).toEqual({ held: 0, gained: 1, lost: 0, spent: 0 });
+  });
+
+  it("counts a loss with no spend, including a counter that goes negative", async () => {
+    const tracker = new RoundStatsTracker();
+    const one = encounterObs({ advantage: 1 });
+    const zero = encounterObs({ advantage: 0 });
+    const minusOne = encounterObs({ advantage: -1 });
+    await play(tracker, [
+      actInput(one, "hit", [roundEnd("foe")], { after: zero }),
+      actInput(zero, "hit", [roundEnd("foe")], { after: minusOne }),
+    ]);
+    expect(tracker.rounds[0]?.budget).toEqual({ held: 1, gained: 0, lost: 1, spent: 0 });
+    expect(tracker.rounds[1]?.budget).toEqual({ held: 0, gained: 0, lost: 1, spent: 0 });
+  });
+
+  it("counts a paid sleeve play of a card that grants 10 as a spend of 1 and a gain of 10", async () => {
+    const tracker = new RoundStatsTracker();
+    const hand = [cardView("1")];
+    const before = encounterObs({ hand, advantage: 2, actions: ["play_hand:0", "stand"] });
+    const after = encounterObs({ hand, advantage: 11 });
+    await play(tracker, [
+      actInput(before, "play_hand:0", [], { after }),
+      actInput(after, "stand", [roundEnd("you")]),
+    ]);
+    expect(tracker.rounds[0]?.budget).toEqual({ held: 2, gained: 10, lost: 0, spent: 1 });
+  });
+
+  it("counts the spend of the act that ends the encounter, but not its change", async () => {
+    const tracker = new RoundStatsTracker();
+    const hand = [cardView("1")];
+    const before = encounterObs({ hand, advantage: 2, actions: ["play_hand:0", "stand"] });
+    await play(tracker, [actInput(before, "play_hand:0", [roundEnd("you")], { after: encounterEnded() })]);
+    expect(tracker.rounds[0]?.budget).toEqual({ held: 2, gained: 0, lost: 0, spent: 1 });
+  });
+
+  it("counts no change when the act's after observation is in another encounter", async () => {
+    const tracker = new RoundStatsTracker();
+    const before = encounterObs({ advantage: 2 });
+    const nextEncounter = encounterObs({ encounterCount: 2, advantage: 5 });
+    await play(tracker, [actInput(before, "hit", [roundEnd("foe")], { after: nextEncounter })]);
+    expect(tracker.rounds[0]?.budget).toEqual({ held: 2, gained: 0, lost: 0, spent: 0 });
+  });
+
+  it("takes held from the round's first act, and gives a round-closing act's change to the round it closes", async () => {
+    const tracker = new RoundStatsTracker();
+    await play(tracker, [
+      actInput(encounterObs({ advantage: 3 }), "hit", [], { after: encounterObs({ advantage: 2 }) }),
+      actInput(encounterObs({ advantage: 2 }), "hit", [roundEnd("foe")], { after: encounterObs({ advantage: 4 }) }),
+      actInput(encounterObs({ advantage: 4 }), "stand", [roundEnd("you")]),
+    ]);
+    expect(tracker.rounds[0]?.budget).toEqual({ held: 3, gained: 2, lost: 1, spent: 0 });
+    expect(tracker.rounds[1]?.budget).toEqual({ held: 4, gained: 0, lost: 0, spent: 0 });
+  });
+});
+
+describe("advantageBudget", () => {
+  it("averages the finished encounters and reads the one in progress", () => {
+    const rounds = [
+      roundOf({ seq: 1, encounter: 1, budget: { held: 4, gained: 1, lost: 0, spent: 1 } }),
+      roundOf({ seq: 2, encounter: 1, budget: { held: 3, gained: 0, lost: 2, spent: 0 } }),
+      roundOf({ seq: 3, encounter: 2, budget: { held: 6, gained: 0, lost: 0, spent: 2 } }),
+      roundOf({ seq: 4, encounter: 3, budget: { held: 5, gained: 3, lost: 0, spent: 1 } }),
+    ];
+    expect(advantageBudget(rounds, encounterObs({ encounterCount: 3 }))).toEqual({
+      finished: { count: 2, held: 5, gained: 0.5, lost: 1, spent: 1.5, end: 3 },
+      inProgress: { held: 5, gained: 3, lost: 0, spent: 1 },
+    });
+  });
+
+  it("treats the same encounter count and foe on two floors as two encounters", () => {
+    const rounds = [
+      roundOf({ seq: 1, floor: "upward", budget: { held: 4, gained: 0, lost: 0, spent: 1 } }),
+      roundOf({ seq: 2, floor: "downward", budget: { held: 2, gained: 0, lost: 0, spent: 0 } }),
+    ];
+    expect(advantageBudget(rounds, null)).toEqual({
+      finished: { count: 2, held: 3, gained: 0, lost: 0, spent: 0.5, end: 2.5 },
+      inProgress: null,
+    });
+  });
+
+  it("skips rounds whose budget is null", () => {
+    const rounds = [
+      roundOf({ seq: 1, encounter: 1, budget: { held: 4, gained: 0, lost: 0, spent: 1 } }),
+      roundOf({ seq: 2, encounter: 2, budget: null }),
+      roundOf({ seq: 3, encounter: 2, budget: { held: 9, gained: 0, lost: 0, spent: 1 } }),
+    ];
+    expect(advantageBudget(rounds, null)).toEqual({
+      finished: { count: 2, held: 6.5, gained: 0, lost: 0, spent: 1, end: 5.5 },
+      inProgress: null,
+    });
+  });
+
+  it("has no encounter in progress when the current observation is missing or in another encounter", () => {
+    const rounds = [roundOf({ seq: 1, encounter: 1, budget: { held: 4, gained: 0, lost: 0, spent: 1 } })];
+    const zero = { held: 0, gained: 0, lost: 0, spent: 0, end: 0 };
+    expect(advantageBudget(rounds, null)).toEqual({ finished: { count: 1, ...zero, held: 4, spent: 1, end: 3 }, inProgress: null });
+    expect(advantageBudget(rounds, encounterObs({ encounterCount: 2 }))).toEqual({
+      finished: { count: 1, ...zero, held: 4, spent: 1, end: 3 },
+      inProgress: null,
+    });
+    expect(advantageBudget(rounds, makeObservation(1, [], { phase: "title" }))).toEqual({
+      finished: { count: 1, ...zero, held: 4, spent: 1, end: 3 },
+      inProgress: null,
+    });
+  });
+
+  it("reports zero averages when no encounter is finished", () => {
+    const rounds = [roundOf({ seq: 1, encounter: 1, budget: { held: 4, gained: 0, lost: 0, spent: 1 } })];
+    expect(advantageBudget(rounds, encounterObs({ encounterCount: 1 }))).toEqual({
+      finished: { count: 0, held: 0, gained: 0, lost: 0, spent: 0, end: 0 },
+      inProgress: { held: 4, gained: 0, lost: 0, spent: 1 },
+    });
+    expect(advantageBudget([], null)).toEqual({
+      finished: { count: 0, held: 0, gained: 0, lost: 0, spent: 0, end: 0 },
+      inProgress: null,
+    });
+  });
+});
+
+describe("statsReport advantage budget", () => {
+  it("places the budget table after the per-round Advantage line", () => {
+    const rounds = [
+      roundOf({ seq: 1, encounter: 1, budget: { held: 4, gained: 1, lost: 0, spent: 1 } }),
+      roundOf({ seq: 2, encounter: 2, budget: { held: 3, gained: 0, lost: 1, spent: 0 } }),
+      roundOf({ seq: 3, encounter: 3, budget: { held: 5, gained: 2, lost: 0, spent: 1 } }),
+    ];
+    const report = statsReport(rounds, { since: 0, digestRounds: 0, current: encounterObs({ encounterCount: 3 }) });
+    const lines = report.split("\n");
+    const at = lines.findIndex((line) => line.startsWith("Advantage per round:"));
+    expect(lines.slice(at + 1, at + 6)).toEqual([
+      "Advantage budget per encounter:",
+      "| encounters | held at the start | gained | lost to effects | spent | held at the end |",
+      "|---|---|---|---|---|---|",
+      "| average of 2 finished | 3.5 | 0.5 | 0.5 | 0.5 | 3.0 |",
+      "| in progress | 5 | 2 | 0 | 1 | N/A |",
+    ]);
+    expect(lines[at + 6]).toMatch(/^Stands holding sleeve cards:/);
+  });
+
+  it("shows only the in-progress row when no encounter is finished", () => {
+    const rounds = [roundOf({ seq: 1, encounter: 1, budget: { held: 2, gained: 0, lost: 0, spent: 1 } })];
+    const report = statsReport(rounds, { since: 0, digestRounds: 0, current: encounterObs({ encounterCount: 1 }) });
+    expect(report).toContain("| in progress | 2 | 0 | 0 | 1 | N/A |");
+    expect(report).not.toContain("average of");
+    expect(report).not.toContain("none finished yet");
+  });
+
+  it("has no budget table when no round has a budget", () => {
+    const report = statsReport([roundOf({ seq: 1, budget: null })], { since: 0, digestRounds: 0, current: encounterObs() });
+    expect(report).toContain("Advantage per round:");
+    expect(report).not.toContain("Advantage budget per encounter");
+    expect(report).not.toContain("| in progress |");
+  });
+});
+
+describe("parseRoundRecords budget", () => {
+  it("parses a stored line without a budget as budget null", () => {
+    const stored: Partial<RoundRecord> = { ...roundOf() };
+    delete stored.budget;
+    const [parsed] = parseRoundRecords([JSON.stringify(stored)]);
+    expect(parsed?.budget).toBeNull();
+    expect(parsed?.foe).toBe("Beam");
   });
 });

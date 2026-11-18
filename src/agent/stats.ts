@@ -77,6 +77,11 @@ const advantageSchema = z.object({
   hpSpent: z.number(),
 });
 
+// The round's Advantage budget: the counter before its first act (held), the Advantage the acts added to the counter
+// (gained) or took from it through effects (lost), and the player's own paid spends (spent). Null on records stored
+// before the budget was kept.
+const budgetSchema = z.object({ held: z.number(), gained: z.number(), lost: z.number(), spent: z.number() });
+
 export const roundRecordSchema = z.object({
   kind: z.literal("round"),
   seq: z.number().int(),
@@ -89,6 +94,7 @@ export const roundRecordSchema = z.object({
   hits: z.array(hitSchema),
   stands: z.array(standSchema),
   advantage: advantageSchema,
+  budget: budgetSchema.nullable().default(null),
   result: roundResultSchema.nullable(),
   damage: z.object({ you: sideDamageSchema, foe: sideDamageSchema }),
 });
@@ -240,6 +246,18 @@ function whereOf(observation: Observation): Where | null {
   };
 }
 
+// The part of Where that tells two encounters apart. The encounter count restarts on every floor, so the floor is part
+// of the key.
+interface EncounterKey {
+  floor: string;
+  encounter: number;
+  foeId: string;
+}
+
+function sameEncounter(a: EncounterKey, b: EncounterKey): boolean {
+  return a.floor === b.floor && a.encounter === b.encounter && a.foeId === b.foeId;
+}
+
 interface Totals {
   gross: number;
   recovery: number;
@@ -260,6 +278,9 @@ class RoundAccumulator {
     chipsSpent: 0,
     hpSpent: 0,
   };
+  // The Advantage budget (see budgetSchema). held is set by the round's first act.
+  held: number | null = null;
+  readonly budget = { gained: 0, lost: 0, spent: 0 };
   readonly you: Totals = { gross: 0, recovery: 0 };
   readonly foe: Totals = { gross: 0, recovery: 0 };
 
@@ -306,6 +327,18 @@ class RoundAccumulator {
 
   addChipotle(): void {
     this.advantage.chipotle += 1;
+  }
+
+  // An act's Advantage for the budget. `held` is the counter before the act, `spent` the player's paid spend, and
+  // `moved` the act's change to the counter plus that spend (null when the act's after observation is not in the same
+  // encounter, so the change does not count).
+  addBudget(held: number, spent: number, moved: number | null): void {
+    this.held ??= held;
+    this.budget.spent += spent;
+    if (moved !== null) {
+      this.budget.gained += Math.max(0, moved);
+      this.budget.lost += Math.max(0, -moved);
+    }
   }
 }
 
@@ -374,6 +407,12 @@ export class RoundStatsTracker {
       ) || result.hiddenBusts?.includes("you") === true;
     this.open.where ??= whereOf(before);
     recordDecision(this.open, { before, encounter, actionId, result, youBusted });
+    // The act's Advantage goes to the same round as its decision, even when the act closes that round.
+    this.open.addBudget(
+      encounter.player.advantage,
+      advantageSpend(encounter, actionId),
+      advantageMoved(before, encounter, actionId, result.observation),
+    );
 
     const chipotle = isChipotle(encounter, actionId);
     const closed: ClosedRound[] = [];
@@ -417,6 +456,7 @@ export class RoundStatsTracker {
       hits: [...accumulator.hits],
       stands: [...accumulator.stands],
       advantage: { ...accumulator.advantage },
+      budget: accumulator.held === null ? null : { held: accumulator.held, ...accumulator.budget },
       result: closed.result,
       damage: { you: sideDamage(accumulator.you), foe: sideDamage(accumulator.foe) },
     };
@@ -471,6 +511,33 @@ function recordDecision(accumulator: RoundAccumulator, input: DecisionInput): vo
   } else if (relic === CHIPOTLE_PEPPER_RELIC) {
     accumulator.addChipotle();
   }
+}
+
+// The Advantage the player pays for an act: 1 for a sleeve play of a card that is not foil (foil plays are free) and for
+// an exploit, 0 for every other act. Bargaining Chip and Chipotle Pepper buy Advantage, so they spend nothing.
+function advantageSpend(encounter: EncounterState, actionId: string): number {
+  const playIndex = indexAfter(actionId, PLAY_HAND_PREFIX);
+  if (playIndex !== null) {
+    return encounter.player.hand.at(playIndex)?.foil === true ? 0 : 1;
+  }
+  return actionId.startsWith(ACTIVATE_PLAY_PREFIX) || actionId.startsWith(ACTIVATE_OPPONENT_PLAY_PREFIX) ? 1 : 0;
+}
+
+// The change to the Advantage counter over an act, plus the player's paid spend: what the act gained or lost apart from
+// its own cost. Null when the after observation is not in the same encounter (effects of an encounter's end, or of a
+// different encounter, are not counted).
+function advantageMoved(
+  before: Observation,
+  encounter: EncounterState,
+  actionId: string,
+  after: Observation,
+): number | null {
+  const from = whereOf(before);
+  const to = whereOf(after);
+  if (from === null || to === null || !sameEncounter(from, to) || after.encounter === null) {
+    return null;
+  }
+  return after.encounter.player.advantage - encounter.player.advantage + advantageSpend(encounter, actionId);
 }
 
 // Parses stored round records (the lines of the records table, in order). Other kinds and malformed lines are skipped.
@@ -638,6 +705,98 @@ function advantageTotals(rounds: readonly RoundRecord[]): AdvantageTotals {
   };
 }
 
+// The Advantage budget of one encounter: the counter at its start, what it gained and lost to effects, what the player
+// spent, and the counter at its end (start plus gained, less lost and spent).
+export interface EncounterBudget {
+  held: number;
+  gained: number;
+  lost: number;
+  spent: number;
+  end: number;
+}
+
+// The budget of an encounter in progress: no end, because the Advantage an unfinished encounter will hold at its end is
+// not known.
+export type OpenBudget = Omit<EncounterBudget, "end">;
+
+export interface AdvantageBudget {
+  // Averages per finished encounter, with the number of them. All zero when none is finished.
+  finished: EncounterBudget & { count: number };
+  // The encounter the player is in now, when its rounds have a budget; null otherwise.
+  inProgress: OpenBudget | null;
+}
+
+// Consecutive rounds of one encounter, with the sums of their budgets.
+interface BudgetGroup extends EncounterKey {
+  held: number;
+  gained: number;
+  lost: number;
+  spent: number;
+}
+
+// The groups of the rounds that have a budget (rounds without one are skipped). A group is a run of consecutive rounds
+// of one encounter.
+function budgetGroups(rounds: readonly RoundRecord[]): BudgetGroup[] {
+  const groups: BudgetGroup[] = [];
+  for (const round of rounds) {
+    if (round.budget === null) {
+      continue;
+    }
+    const { held, gained, lost, spent } = round.budget;
+    const last = groups.at(-1);
+    if (last !== undefined && sameEncounter(last, round)) {
+      last.gained += gained;
+      last.lost += lost;
+      last.spent += spent;
+    } else {
+      groups.push({ floor: round.floor, encounter: round.encounter, foeId: round.foeId, held, gained, lost, spent });
+    }
+  }
+  return groups;
+}
+
+function budgetOf(group: BudgetGroup): EncounterBudget {
+  return {
+    held: group.held,
+    gained: group.gained,
+    lost: group.lost,
+    spent: group.spent,
+    end: group.held + group.gained - group.lost - group.spent,
+  };
+}
+
+function openBudgetOf(group: BudgetGroup): OpenBudget {
+  return { held: group.held, gained: group.gained, lost: group.lost, spent: group.spent };
+}
+
+// The mean of the groups' budgets, each field on its own; all zero for no groups.
+function averageBudget(groups: readonly BudgetGroup[]): EncounterBudget {
+  const budgets = groups.map(budgetOf);
+  const mean = (pick: (budget: EncounterBudget) => number): number =>
+    budgets.length === 0 ? 0 : sum(budgets.map(pick)) / budgets.length;
+  return {
+    held: mean((budget) => budget.held),
+    gained: mean((budget) => budget.gained),
+    lost: mean((budget) => budget.lost),
+    spent: mean((budget) => budget.spent),
+    end: mean((budget) => budget.end),
+  };
+}
+
+// The budgets of the encounters the rounds show. The last encounter is in progress when the current observation is in
+// it; every other encounter is finished.
+export function advantageBudget(rounds: readonly RoundRecord[], current: Observation | null): AdvantageBudget {
+  const groups = budgetGroups(rounds);
+  const where = current === null ? null : whereOf(current);
+  const last = groups.at(-1);
+  const inProgress = last !== undefined && where !== null && sameEncounter(last, where) ? last : null;
+  const finished = inProgress === null ? groups : groups.slice(0, -1);
+  return {
+    finished: { count: finished.length, ...averageBudget(finished) },
+    inProgress: inProgress === null ? null : openBudgetOf(inProgress),
+  };
+}
+
 function foeTotals(rounds: readonly RoundRecord[]): FoeTotals[] {
   const byFoe = new Map<string, FoeTotals>();
   for (const round of rounds) {
@@ -727,17 +886,18 @@ export interface ReportOptions {
   current: Observation | null;
 }
 
-// The text for the director: the whole run, the stretch since the last direction, a digest of the latest rounds, and a
-// snapshot of the deck. A pure function of the records and the observation.
+// The text for the director: the whole run, the stretch since the last direction (each with its Advantage per round and
+// Advantage budget per encounter), a digest of the latest rounds, and a snapshot of the deck. A pure function of the
+// records and the observation.
 export function statsReport(rounds: readonly RoundRecord[], options: ReportOptions): string {
   const sinceRounds = rounds.filter((round) => round.seq > options.since);
   const lines: string[] = [
     "## Round statistics",
     "you = your side, foe = the foe. taken = damage to you, dealt = damage to the foe. Damage is HP plus shield; a heal or a shield gain counts as negative damage (net).",
     "",
-    ...summaryLines("Whole run", rounds),
+    ...summaryLines("Whole run", rounds, options.current),
     "",
-    ...summaryLines("Since the last direction", sinceRounds),
+    ...summaryLines("Since the last direction", sinceRounds, options.current),
     "",
     ...digestLines(rounds, options.digestRounds),
     "",
@@ -768,7 +928,7 @@ function biggestText(round: BiggestRound | null): string {
   return round === null ? "none" : `${String(round.gross)} (vs ${round.foe}, #${String(round.seq)})`;
 }
 
-function summaryLines(title: string, rounds: readonly RoundRecord[]): string[] {
+function summaryLines(title: string, rounds: readonly RoundRecord[], current: Observation | null): string[] {
   if (rounds.length === 0) {
     return [`### ${title}`, "No rounds."];
   }
@@ -783,9 +943,39 @@ function summaryLines(title: string, rounds: readonly RoundRecord[]): string[] {
     `Blackjacks: yours ${String(s.blackjacks.you)} (${percent(s.blackjacks.you, s.rounds)}), foe's ${String(s.blackjacks.foe)} (${percent(s.blackjacks.foe, s.rounds)}). Gross damage by the winner: ${perRound(s.blackjackWins.dealt, s.blackjackWins.count)} on ${String(s.blackjackWins.count)} blackjack wins, ${perRound(s.otherWins.dealt, s.otherWins.count)} on ${String(s.otherWins.count)} other wins.`,
     ...calibrationLines(s),
     `Advantage per round: sleeve plays ${perRound(s.advantage.plays, s.rounds)} (${String(s.advantage.foilPlays)} foil, free), exploits ${perRound(s.advantage.exploits, s.rounds)}, Bargaining Chip ${String(s.advantage.bargaining)} (${String(s.advantage.chipsSpent)} chips), Chipotle Pepper ${String(s.advantage.chipotle)} (${String(s.advantage.hpSpent)} HP to yourself).`,
+    ...advantageBudgetLines(rounds, current),
     `Stands holding sleeve cards: playable ${String(s.sleeve.playable)}, buyable ${String(s.sleeve.buyable)}, locked out ${String(s.sleeve.locked)}; stands with an empty sleeve ${String(s.sleeve.none)}.`,
     "Damage by foe, net per round (taken / dealt):",
     ...s.foes.map((foe) => `- ${foe.foe} (${String(foe.rounds)} rounds): ${perRound(foe.taken, foe.rounds)} / ${perRound(foe.dealt, foe.rounds)}`),
+  ];
+}
+
+// The Advantage budget table: one row for the average finished encounter (when there is one) and one for the encounter
+// in progress (when there is one). Its last cell for the encounter in progress is N/A, since its end is not known.
+// Nothing when no round has a budget (records stored before the budget was kept): then there are no rows.
+function advantageBudgetLines(rounds: readonly RoundRecord[], current: Observation | null): string[] {
+  const budget = advantageBudget(rounds, current);
+  const finished = budget.finished;
+  const progress = budget.inProgress;
+  const rows: string[] = [];
+  if (finished.count > 0) {
+    rows.push(
+      `| average of ${String(finished.count)} finished | ${fixed(finished.held)} | ${fixed(finished.gained)} | ${fixed(finished.lost)} | ${fixed(finished.spent)} | ${fixed(finished.end)} |`,
+    );
+  }
+  if (progress !== null) {
+    rows.push(
+      `| in progress | ${String(progress.held)} | ${String(progress.gained)} | ${String(progress.lost)} | ${String(progress.spent)} | N/A |`,
+    );
+  }
+  if (rows.length === 0) {
+    return [];
+  }
+  return [
+    "Advantage budget per encounter:",
+    "| encounters | held at the start | gained | lost to effects | spent | held at the end |",
+    "|---|---|---|---|---|---|",
+    ...rows,
   ];
 }
 
