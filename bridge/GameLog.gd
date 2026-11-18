@@ -104,6 +104,9 @@ const CHOSEN_MOVE_BENEFITS := {
 # run one effect at a time, with awaits between them, so a cause stays the best explanation for a short while. The
 # window is short on purpose: a cause that is too old is a wrong cause, and a wrong cause is worse than none.
 const CAUSE_FRESH_FRAMES := 12
+# How many frames after a card has just landed in its pile it may still be held as the cause while it moves (_hold_moving_cause).
+# It guards against a move connection the game never removes: a flip and a move at speed 1 take well under a second.
+const MOVE_HOLD_MAX_FRAMES := 600
 # The effect types whose completion signal the game connects to while the effect runs, and which can change a card's value.
 # The game reads the connection count of play_effect_completed and clicked_effect_completed to decide whether another card is
 # enacting its play effect (CardEffect239.gd:54, CardEffect301.gd:43,48, CardEffect304.gd:26), so the bridge must
@@ -504,22 +507,31 @@ func _diff_values(controller: Node, current: Dictionary, entries: Array[Dictiona
 
 
 # The cause of a value change by a card's own play effect is that card. The card is found by the pile it has just
-# joined: a card in the play pile that was not there in the last frame was just played, and its play effect runs
-# right after it lands. This is a fallback for the case where the running effect cannot be read, because the game
-# enacts the play effect in the same frame the card lands, before the bridge can see the effect's connection.
+# joined: a card in the play pile that was not in the play pile in the last frame was just played, and so was a card
+# that was in the sleeve in the last frame (a sleeve play). The game appends a played card to its play pile in the frame
+# its move starts, but runs its play effect only when the move ends (states/InputSleeve.gd, states/InputHit.gd,
+# DeckController.gd, MovementHandler.gd). So the card is the cause from the frame it lands, and _hold_moving_cause keeps
+# it the cause while it moves. A synchronous play effect (Old Baseball Card, 183) is connected and disconnected within one
+# call stack, so the bridge never sees its connection, and the card that has just landed is the only cause it can find.
 # A card that was created into the play pile this frame is no card just played: its creator's effect made it, and the
 # creator stays the cause (see _appeared_this_frame), so it is skipped here.
 func _note_new_play_piles(current: Dictionary) -> void:
 	for id in current:
-		if _values.has(id) or _appeared_this_frame(int(id)):
+		if _appeared_this_frame(int(id)):
 			continue
 		var now: Dictionary = current[id]
 		if str(now["pile"]) != PILE_PLAY:
 			continue
+		# A card that was in a pile in the last frame has not just landed in this one, unless that pile was the sleeve
+		# (PILE_HAND): a sleeve play moves the card to the play pile in the frame its move starts.
+		var last: Dictionary = _values.get(id, {})
+		if not last.is_empty() and str(last["pile"]) != PILE_HAND:
+			continue
 		_set_cause_by_id(int(id), bool(now["is_player"]), "play_effect")
 		# The card that has just landed is the cause of its own play effect. It is known more exactly than the
-		# running effect the game has, so it is not overwritten by it.
+		# running effect the game has, so it is not overwritten by it. The frame it landed in limits how long it is held.
 		_cause["just_played"] = true
+		_cause["landed"] = _frame
 
 
 # Whether a card appeared this frame, so that its creation is pending (_note_card_entry). _pending holds exactly this frame's
@@ -664,14 +676,47 @@ func _chained_change(card: Dictionary) -> bool:
 	return (resource as Object).has_signal(str(_cause["effect_type"]) + "_completed")
 
 
-# Whether the cause is the card that has just landed, and so is the cause of its own play effect. It is so only in
-# the frame the card lands: the effect runs then, and after that the cause is the effect the game has running.
+# Whether the cause is the card that has just landed, and so is the cause of its own play effect. It is so in the frame the
+# card lands, and for as long as the card is held while it moves (_hold_moving_cause), because its play effect runs only at the
+# end of that move. After that the cause is the effect the game has running.
 func _cause_is_just_played() -> bool:
 	if not _cause.has("just_played"):
 		return false
 	if _frame - int(_cause["frame"]) > 0:
 		return false
 	return true
+
+
+# Holds the card that has just been played as the cause while it still moves into its pile. The game appends a played card to
+# its play pile when the move starts, but runs the card's play effect only when the move ends (states/InputSleeve.gd,
+# states/InputHit.gd, DeckController.gd, MovementHandler.gd). The move's handler is connected to card_move_to_new_pile_completed
+# from the start of the move until its end: the input state disconnects it on completion, and every other game connection to
+# that signal is a one-move connection. So while the card is still connected, its effect has not run yet. The cause's frame
+# moves to this frame, so CAUSE_FRESH_FRAMES counts from the end of the move. The held cause also keeps priority over a running
+# effect during the move (_track_causes): nothing else should be running while the played card moves. The hold ends for good
+# when the landing move ends, or MOVE_HOLD_MAX_FRAMES after the card landed (in case the game never removes the connection). The
+# end is marked in the cause, so a later move of the same card, such as the round-end move to the discard pile, does not revive it.
+func _hold_moving_cause() -> void:
+	if not bool(_cause.get("just_played", false)) or bool(_cause.get("move_ended", false)):
+		return
+	if not _is_moving_card() or _frame - int(_cause.get("landed", _cause["frame"])) > MOVE_HOLD_MAX_FRAMES:
+		_cause["move_ended"] = true
+		return
+	_cause["frame"] = _frame
+
+
+# Whether the card of the cause is still connected to the end of its move into the pile (see _hold_moving_cause). A card that is
+# invalid, not in the tree, queued for deletion, or has no such connection is not moving.
+func _is_moving_card() -> bool:
+	var node: Variant = instance_from_id(int(_cause["id"]))
+	if not is_instance_valid(node) or not (node is Node):
+		return false
+	var moving: Node = node
+	if not moving.is_inside_tree() or moving.is_queued_for_deletion():
+		return false
+	if not moving.has_signal("card_move_to_new_pile_completed"):
+		return false
+	return not moving.get_signal_connection_list("card_move_to_new_pile_completed").is_empty()
 
 
 func _side_snapshot(side: Node) -> Dictionary:
@@ -814,6 +859,7 @@ func _track_attributions(controller: Node, entries: Array[Dictionary]) -> void:
 # CardEffect301.gd:43,48, CardEffect304.gd:26), and a bridge connection would change the game. Reading the
 # connections the game made changes nothing.
 func _track_causes(controller: Node) -> void:
+	_hold_moving_cause()
 	var player := _views.valid_object(controller, "player") as Node
 	var opponent := _views.valid_object(controller, "opponent") as Node
 	var found := _running_effect(player, true)
