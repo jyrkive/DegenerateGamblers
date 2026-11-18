@@ -682,6 +682,9 @@ func _side_snapshot(side: Node) -> Dictionary:
 	# The score is hidden while the side is moon-shrouded, so it is compared only when it is shown in both frames.
 	if side.get("moon_shroud_effect_active") != true:
 		snapshot["score"] = int(side.get("score"))
+	# The score whether or not it is shown. Only the foe's push and bust checks read it (_note_foe_push, _credit_foe_bust), and it is
+	# never logged or compared for the log: the card effect rates count what a card did, whatever the agent could see.
+	snapshot["raw_score"] = int(side.get("score"))
 	return snapshot
 
 
@@ -1179,18 +1182,19 @@ func _note_foe_push(previous: Dictionary, current: Dictionary) -> void:
 	var cause := _cause_of({})
 	if not _is_benefit_cause(cause):
 		return
-	var rose: bool = previous.has("score") and current.has("score") and int(current["score"]) > int(previous["score"])
+	var rose: bool = previous.has("raw_score") and current.has("raw_score") and int(current["raw_score"]) > int(previous["raw_score"])
 	if rose or int(current["maxscore"]) < int(previous["maxscore"]):
 		_foe_push = {"id": int(cause["id"]), "frame": _frame}
 
 
 # The foe going over its max score within FOE_BUST_PUSH_FRAMES of a push is that card's foe_bust benefit. The bust is the score
 # crossing its max in this frame, which the game's bust rule makes (ScoreCard.update_score assigns the score and emits the bust in one
-# call). A bust with no push in that window is no benefit, and one push is spent by the first bust it explains.
+# call). A bust with no push in that window is no benefit, and one push is spent by the first bust it explains. The raw score is
+# read, so a bust of a moon-shrouded foe counts too.
 func _credit_foe_bust(previous: Dictionary, current: Dictionary) -> void:
-	if _after_round or not (previous.has("score") and current.has("score")):
+	if _after_round or not (previous.has("raw_score") and current.has("raw_score")):
 		return
-	if not (int(previous["score"]) <= int(previous["maxscore"]) and int(current["score"]) > int(current["maxscore"])):
+	if not (int(previous["raw_score"]) <= int(previous["maxscore"]) and int(current["raw_score"]) > int(current["maxscore"])):
 		return
 	var push := _foe_push
 	_foe_push = {}
