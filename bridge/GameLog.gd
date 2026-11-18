@@ -59,9 +59,24 @@ const OPPOSING_BURNER_IDS := ["155", "190", "230", "240", "279", "282", "283"]
 const GLITCHED_CARD_ID := "166"
 # The state the game is in while a hit is resolved. Its hit effects run there, and the next card is drawn in the same call stack.
 const INPUT_HIT_STATE := "InputHit"
-# Cards that change their own value when they are hit: The Plate of Escardgot (CardEffect261.gd, lowers itself by 1), Dancing Queen
-# (232, cycles its value) and Non-Fungible Card (255, random decrease). The Glitched Card (166) is resolved through its copy.
-const SELF_CHANGING_HIT_IDS := ["232", "255", "261"]
+# The cards that change their own value in their own effect, by the state the game is in while the effect runs (_changes_itself).
+# A foe card's change is never a benefit of the player's card (user decision 2026-11-18). The Glitched Card (166) is resolved through its copy.
+# InputHit, when hit: The Plate of Escardgot (CardEffect261.gd, lowers itself by 1), Dancing Queen (232, cycles its value) and
+# Non-Fungible Card (255, random decrease). No side check.
+# InputStand, on its owner's stand only (the card's side must be the acting side): 161 Trump (CardEffect161.gd), 192 to 195 Pi
+# (CardEffect192.gd), 207 to 210 Half of Hearts (CardEffect207.gd), 220 Carduus acanthoides (CardEffect220.gd), 224 Jack and the
+# Beanstalk (CardEffect224.gd, up to twice) and 259 Misprinted Card (CardEffect259.gd), each raising itself by 1.
+# A stand whose effects are synchronous starts and ends within one frame when it passes the turn on: its effects, has_stood and the
+# turn change run in one call stack, so InputStand is never sampled for it. _stood_since_sample covers that case (_stand_row).
+# DiscardPhase, while still in the play pile: 149 Loyalty (CardEffect149.gd, resets to 0), 182 Baseball (CardEffect182.gd, value - 1)
+# and 317 Gift Card (CardEffect317.gd, reset to its start value). Both sides discard, so no side check.
+# ScoreUpdate, after the owner takes damage: 224 Jack and the Beanstalk halves itself (ceil(v / 2)) in its bust limit effect.
+const SELF_CHANGING_IDS_BY_STATE := {
+	"InputHit": ["232", "255", "261"],
+	"InputStand": ["161", "192", "193", "194", "195", "207", "208", "209", "210", "220", "224", "259"],
+	"DiscardPhase": ["149", "182", "317"],
+	"ScoreUpdate": ["224"],
+}
 # The cards that count as played only from the sleeve: CardGroups.gd HANDY. A handy card drawn into play bounces back to the
 # sleeve by its own effect, which is neither a play nor a benefit (docs/architecture.md section 5.16).
 const HANDY_IDS := ["152", "161", "162", "163", "167", "188", "238", "239", "249", "250", "251", "310"]
@@ -192,6 +207,12 @@ var _swords: Dictionary = {}
 var _charms: Dictionary = {}
 # The game's state as the last frame saw it, so the entry into the discard phase is seen once.
 var _game_state: String = ""
+# Which side is acting in the game's current state, read in track with _game_state. _acting_known is false when the controller has
+# no valid current player, and then _acting_is_player means nothing.
+var _acting_known := false
+var _acting_is_player := false
+# The sides that stood since the last sample, by is_player. _on_has_stood sets them, and track clears them once the value diff has read them.
+var _stood_since_sample: Dictionary = {}
 # The effect that most recently ran, which is the best explanation for a value change: what it was (a card or a
 # charm), whose it was, the effect type and the frame it was seen in. The game records no cause of its own, so this
 # is how the bridge knows a card changed value because of the Victim Card.
@@ -243,12 +264,14 @@ func track(ctx: Dictionary) -> Array[Dictionary]:
 	var controller: Node = ctx["game_controller"]
 	if macro == null:
 		_forget_run()
+		_stood_since_sample.clear()
 		return entries
 	_connect_controller(controller)
 	var state := str(controller.get("current_state")) if is_instance_valid(controller) else ""
 	var entered_discard := state == DISCARD_STATE and _game_state != DISCARD_STATE
 	var entered_stand := state == INPUT_STAND_NODE and _game_state != INPUT_STAND_NODE
 	_game_state = state
+	_read_acting_side(controller)
 	var encounter := _in_encounter(controller)
 	_after_round = state == AFTER_ROUND_NODE
 	if _after_round:
@@ -275,6 +298,8 @@ func track(ctx: Dictionary) -> Array[Dictionary]:
 		_track_vault_tokens(controller)
 	else:
 		_forget_encounter()
+	# The value diff has read the stands signalled since the last sample, so the next sample starts with none.
+	_stood_since_sample.clear()
 	started = _section_now()
 	_track_bubbles(macro, controller, encounter, entries)
 	_section_add("gl_bubbles", started)
@@ -485,9 +510,10 @@ func _diff_values(controller: Node, current: Dictionary, entries: Array[Dictiona
 		# Raising or lowering a foe card's value changes the odds of the foe busting later, so it is a benefit of the card that did it
 		# (the Victim Card, Break Limits, Queen of Wonderland). The foe's flexible cards adjusting themselves and its discard pile do not
 		# count. A face-down card counts too: the card effect rates are a hint at how strong each card is, whatever the agent could see.
-		# A change by a chained effect (_chained_change) is no benefit of the ended cause either, and neither is a foe card
-		# changing its own value on a hit (_changes_itself_on_hit).
-		if not bool(now["is_player"]) and str(now["pile"]) != PILE_DISCARD and not _is_flexible_adjustment(now, after) and not _chained_change(now) and not _changes_itself_on_hit(now):
+		# A change by a chained effect (_chained_change) is no benefit of the ended cause either. A foe card changing its own value
+		# (_changes_itself) is never a benefit, whatever the state it changed in (user decision 2026-11-18).
+		# A change by the foe's Bamboo charm (_bamboo_change) is the foe's own charm, never a player card's benefit (user decision 2026-11-18).
+		if not bool(now["is_player"]) and str(now["pile"]) != PILE_DISCARD and not _is_flexible_adjustment(now, after) and not _chained_change(now) and not _changes_itself(now) and not _bamboo_change(now, before, after):
 			foe_value_changed = true
 		# A flexible player card in the play pile dropping to its low value is the game avoiding a bust (ScoreCard.change_any_other_values),
 		# and the lower score is the card's own benefit (an ace 11 -> 1, a Negative Ace -1 -> -11). Not a card the Loaded Die made flexible: that drop is the charm's.
@@ -546,10 +572,12 @@ func _appeared_this_frame(id: int) -> bool:
 # The cards of a side whose value is read, by instance id, with the value and how the card is shown. The play,
 # sleeve and discard piles are read: the discard pile is read because card 279 resets every card of both sides in
 # every pile. A card that is not in the tree, or is queued for deletion, is skipped.
+# The first played card of the side's Bamboo charm is marked with the charm's name ("bamboo", see _bamboo_name).
 func _collect_values(side: Node, is_player: bool, out: Dictionary) -> void:
 	if not is_instance_valid(side):
 		return
 	var moon: bool = side.get("moon_shroud_effect_active") == true
+	var bamboo: String = _bamboo_name(side)
 	var piles := [
 		[PILE_HAND, side.get("sleeve_pile")],
 		[PILE_PLAY, side.get("play_pile")],
@@ -560,7 +588,8 @@ func _collect_values(side: Node, is_player: bool, out: Dictionary) -> void:
 		var cards: Variant = pile[1]
 		if typeof(cards) != TYPE_ARRAY:
 			continue
-		for card in cards:
+		for index in (cards as Array).size():
+			var card: Variant = cards[index]
 			if not is_instance_valid(card):
 				continue
 			if not card.is_inside_tree() or card.is_queued_for_deletion():
@@ -578,6 +607,7 @@ func _collect_values(side: Node, is_player: bool, out: Dictionary) -> void:
 				"flexible_low": int(card.get("flexible_low_value")),
 				"flexible_high": int(card.get("flexible_high_value")),
 				"loaded_die": loaded_die,
+				"bamboo": bamboo if (pile_name == PILE_PLAY and index == 0) else "",
 			}
 
 
@@ -587,6 +617,7 @@ func _collect_values(side: Node, is_player: bool, out: Dictionary) -> void:
 func _value_entry(before: int, after: int, card: Dictionary) -> Dictionary:
 	var target := str(card["name"])
 	var who := YOU if bool(card["is_player"]) else FOE
+	var target_whose := "your" if bool(card["is_player"]) else "the foe's"
 	# The game moves a flexible card to its low value to avoid a bust, and back to its high value when the score
 	# allows it (ScoreCard.check_for_bust_and_change_flexible_values, ScoreCard.gd:342-391). Neither has a card
 	# cause: the card that happened to run last had nothing to do with it. So this is checked before the cause, and
@@ -597,11 +628,14 @@ func _value_entry(before: int, after: int, card: Dictionary) -> Dictionary:
 	# and no card effect sets a flexible card to exactly its low or high value.
 	if after != before and _is_flexible_adjustment(card, after):
 		return _entry("value", "%s: %s changed value %d -> %d (flexible card, adjusted to avoid busting)" % [who, target, before, after])
-	# A card that changes its own value on a hit is named as its own cause. The cause the bridge would find is the card just
-	# drawn, which is still face down.
-	if _changes_itself_on_hit(card):
+	# A card that changes its own value in its own effect (_changes_itself) is named as its own cause, on either side. The cause
+	# the bridge would find instead is a card that did not change, such as the card just drawn, which is still face down.
+	if _changes_itself(card):
 		var self_verb: String = "raised" if after > before else "lowered"
 		return _entry("value", "%s: %s %s its own value %d -> %d" % [who, target, self_verb, before, after])
+	# The charm is its owner's, on either side: Bamboo raises its owner's first played card (_bamboo_change).
+	if _bamboo_change(card, before, after):
+		return _entry("value", "%s: %s raised the value of %s %s %d -> %d" % [who, str(card["bamboo"]), target_whose, target, before, after])
 	var cause := _cause_of(card)
 	if cause.is_empty():
 		return _entry("value", "%s: %s changed value %d -> %d" % [who, target, before, after])
@@ -613,8 +647,15 @@ func _value_entry(before: int, after: int, card: Dictionary) -> Dictionary:
 		return _entry("value", "%s: %s %s its own value %d -> %d" % [who, cause_name, verb, before, after])
 	# The cause is another card. "You" and "Foe" name whose card it was, as everywhere else in the log.
 	var cause_who := YOU if cause_is_player else FOE
-	var target_whose := "your" if bool(card["is_player"]) else "the foe's"
 	return _entry("value", "%s: %s %s the value of %s %s %d -> %d" % [cause_who, cause_name, verb, target_whose, target, before, after])
+
+
+# Bamboo raises its owner's first played card by 1 on the owner's stand (LuckyCharmBamboo.gd). The effect is synchronous, so the bridge
+# never sees its connection and would credit a stale player cause to the card. The stand row is the same as for cards changing
+# themselves (_stand_row). Known blind spot: another +1 to that same card during that side's stand (the player's Victim Card raising
+# every foe card when hit in the foe's stand chain) is taken as Bamboo's; the other foe cards it raises still carry the credit.
+func _bamboo_change(card: Dictionary, before: int, after: int) -> bool:
+	return str(card.get("bamboo", "")) != "" and after == before + 1 and _stand_row(bool(card["is_player"]))
 
 
 # Whether a flexible card has landed on one of its two values, which is the game's own adjustment (see _value_entry).
@@ -645,16 +686,43 @@ func _cause_of(card: Dictionary) -> Dictionary:
 	return _cause
 
 
-# Whether this card changes its own value on a hit (see SELF_CHANGING_HIT_IDS). The game runs the hit effects in InputHit, then
-# draws the next card in the same call stack, so the bridge never sees the effect's connection, and the cause it would find is
-# the card just drawn, which is still face down.
-func _changes_itself_on_hit(card: Dictionary) -> bool:
-	if _game_state != INPUT_HIT_STATE or str(card["pile"]) != PILE_PLAY:
+# Whether this card changes its own value in its own effect, in the state the game is in (SELF_CHANGING_IDS_BY_STATE). The bridge never
+# sees these effects' connections: on a hit the next card is drawn in the same call stack, so the cause it would find is the card just
+# drawn, which is still face down. The stand row is the exception to the state (_stand_row).
+func _changes_itself(card: Dictionary) -> bool:
+	if str(card["pile"]) != PILE_PLAY:
+		return false
+	var side_is_player: bool = bool(card["is_player"])
+	var stand_row: bool = _stand_row(side_is_player)
+	var state_ids: Array = SELF_CHANGING_IDS_BY_STATE.get(_game_state, [])
+	if not stand_row and state_ids.is_empty():
 		return false
 	var node: Variant = instance_from_id(int(card["id"]))
 	if not is_instance_valid(node) or not (node is Card) or not node.is_inside_tree() or node.is_queued_for_deletion():
 		return false
-	return SELF_CHANGING_HIT_IDS.has(_effect_card_id(node))
+	var effect_id: String = _effect_card_id(node)
+	var stand_ids: Array = SELF_CHANGING_IDS_BY_STATE[INPUT_STAND_NODE]
+	if stand_row and stand_ids.has(effect_id):
+		return true
+	return _game_state != INPUT_STAND_NODE and state_ids.has(effect_id)
+
+
+# The stand row of SELF_CHANGING_IDS_BY_STATE: whether a card of this side may be changing itself on its owner's stand. A stand is the
+# exception to the state: its effects are synchronous and can finish in the frame the turn passes on, so InputStand is not always
+# sampled. A stand's row therefore applies to a side that is acting in InputStand, or that has stood since the last sample
+# (_stood_since_sample). A foe card changing during the player's stand is someone else's doing, so the acting side must be the card's
+# side, and with no known acting side a stand counts for nothing.
+func _stand_row(side_is_player: bool) -> bool:
+	var acting_row: bool = _game_state == INPUT_STAND_NODE and _acting_known and _acting_is_player == side_is_player
+	return acting_row or _stood_since_sample.has(side_is_player)
+
+
+# Which side is acting in the game's current state, read in track with _game_state. current_player is not a valid object outside
+# a turn, and then no side is known to be acting. The foe's stand (_log_foe_stand) reads the same object.
+func _read_acting_side(controller: Node) -> void:
+	var acting: Variant = controller.get("current_player") if is_instance_valid(controller) else null
+	_acting_known = is_instance_valid(acting)
+	_acting_is_player = _acting_known and _is_player(acting)
 
 
 # Whether a change to this card may be the effect of the next card in a chain, which the bridge cannot see. The game runs the
@@ -1522,6 +1590,15 @@ func _charm_list(side: Node) -> Array:
 	return charm_list if typeof(charm_list) == TYPE_ARRAY else []
 
 
+# The shown name of the side's Bamboo lucky charm, or "" when the side has none. Bamboo raises its owner's first played card
+# (LuckyCharmBamboo.gd), and the name is what the log gives that change (_bamboo_change).
+func _bamboo_name(side: Node) -> String:
+	for charm in _charm_list(side):
+		if is_instance_valid(charm) and int(charm.get("id")) == LuckyCharmList.Charm.BAMBOO:
+			return tr(str(charm.get("charm_name")))
+	return ""
+
+
 # Every card of a side, in the piles the bridge reads. The draw pile is left out: its cards are off the tree.
 func _side_cards(side: Node) -> Array:
 	var cards: Array = []
@@ -2056,6 +2133,9 @@ func _on_has_stood(current_player: Object, other_player: Object) -> void:
 	if not is_instance_valid(current_player) or not is_instance_valid(other_player):
 		return
 	var is_player := _is_player(current_player)
+	# Recorded for every stand, forced ones included, before the early returns: the stand's card effects run just before this signal
+	# in the same frame, and _changes_itself reads the record in the next sample.
+	_stood_since_sample[is_player] = true
 	if is_player and _player_stand_open:
 		return
 	# The foe's normal stand was logged when its state was seen (_log_foe_stand). A forced foe stand is not, because its
