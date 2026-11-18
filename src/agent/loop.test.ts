@@ -1201,6 +1201,28 @@ describe("runAgentRun: direction", () => {
       expect(second).not.toContain("#1 reward");
     });
 
+    // The reward screen of rewardOf, in a run whose deck is the given one.
+    function rewardInRun(seq: number, deck: RunState["deck"]): Observation {
+      return { ...rewardOf(seq), run: runState("floor 2", 3, { deck }) };
+    }
+
+    it("shows the first direction the run's starting deck, and the second the deck as it was when the first was given", async () => {
+      const ace = cardView("ace", { name: "Ace of Spades" });
+      const seven = cardView("seven", { name: "7 of Hearts" });
+      const joker = cardView("joker", { name: "Joker" });
+      const out = await directed({
+        waits: [rewardInRun(1, [ace])],
+        moves: [toolReply("take", { promptTokens: 320 }), toolReply("skip", { promptTokens: 520 }), toolReply("take")],
+        acts: [actOk(rewardInRun(2, [ace, seven])), actOk(rewardInRun(3, [ace, seven, joker])), actOk(terminal(4, "run_won"))],
+        director: [directorSays("One."), directorSays("Two.")],
+        audit: [auditSays([]), auditSays([])],
+      });
+      expect(out.summary.outcome).toBe("won");
+      expect(directorOf(out, 0)).toContain("Deck at the start (1 card): Ace of Spades\n\n#1 reward");
+      // The second direction's start is the deck of the first direction's observation: the Joker came after it.
+      expect(directorOf(out, 1)).toContain("Deck at the start (2 cards): Ace of Spades; 7 of Hearts\n\n#2 reward");
+    });
+
     it("keeps the decisions for the next direction when a direction is not given", async () => {
       const out = await directed({
         waits: [rewardOf(1)],

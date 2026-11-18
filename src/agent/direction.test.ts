@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ChatMessage, ChatRequest, ChatResult } from "../chat/types.js";
+import type { CardView } from "../protocol/index.js";
 import { MemoryStore } from "../memory/store.js";
 import type { TurnRecord } from "./loop.js";
 import {
@@ -191,6 +192,7 @@ function directionRequest(overrides: Partial<DirectionRequest> = {}): DirectionR
     gameLogDropped: 0,
     inView: [],
     decisions: [],
+    startDeck: null,
     ...overrides,
   };
 }
@@ -1649,6 +1651,57 @@ describe("decisionsSection", () => {
     const block = alone.slice(alone.indexOf("#1 reward"));
     const text = decisionsSection(directionRequest({ decisions }), block.length);
     expect(text).toBe(`${heading}\n\n${intro}\n\n${block}\n\n(1 later decision left out for length)`);
+  });
+
+  describe("the deck at the start", () => {
+    const ace = cardView("ace", { name: "Ace of Spades" });
+    const seven = cardView("seven", { name: "7 of Hearts" });
+    const foilSeven = cardView("foil-seven", { name: "7 of Hearts", foil: true });
+    const joker = cardView("joker", { name: "Joker" });
+
+    // The decisions section of one decision, with the deck at the start given.
+    function sectionWith(startDeck: CardView[] | null): string {
+      return decisionsSection(directionRequest({ decisions: [pastDecision()], startDeck }), DECISION_CHARS);
+    }
+
+    it("lists the deck after the intro and before the decisions, in deck order, with identical cards merged", () => {
+      expect(sectionWith([ace, ace, foilSeven, seven, joker])).toContain(
+        `${intro}\n\nDeck at the start (5 cards): Ace of Spades x2; 7 of Hearts (foil); 7 of Hearts; Joker\n\n#12 reward`,
+      );
+    });
+
+    it("merges identical cards at the first one's position, and keeps a foil card apart from the others", () => {
+      expect(sectionWith([seven, ace, foilSeven, ace, seven])).toContain(
+        "Deck at the start (5 cards): 7 of Hearts x2; Ace of Spades x2; 7 of Hearts (foil)",
+      );
+    });
+
+    it("shows a card with an empty name as (no name), with the foil mark when it is foil", () => {
+      const blank = cardView("blank", { name: "" });
+      const foilBlank = cardView("foil-blank", { name: "", foil: true });
+      expect(sectionWith([blank, foilBlank, blank])).toContain("Deck at the start (3 cards): (no name) x2; (no name) (foil)");
+    });
+
+    it("leaves the line out when the deck at the start is not known", () => {
+      expect(sectionWith(null)).not.toContain("Deck at the start");
+      expect(decisionsOf(pastDecision())).not.toContain("Deck at the start");
+    });
+
+    it("says there are none, and no deck line, when there are no decisions", () => {
+      expect(decisionsSection(directionRequest({ startDeck: [ace] }), DECISION_CHARS)).toBe(`${heading}\n\n(none)`);
+    });
+
+    it("does not count the deck line toward decisionLogChars", () => {
+      const alone = decisionsOf(pastDecision());
+      const block = alone.slice(alone.indexOf("#12 reward"));
+      const deck: CardView[] = [];
+      for (let index = 0; index < 40; index += 1) {
+        deck.push(cardView(`card-${String(index)}`, { name: `Card ${String(index)}` }));
+      }
+      const line = `Deck at the start (40 cards): ${deck.map((card) => card.name).join("; ")}`;
+      const text = decisionsSection(directionRequest({ decisions: [pastDecision()], startDeck: deck }), block.length);
+      expect(text).toBe(`${heading}\n\n${intro}\n\n${line}\n\n${block}`);
+    });
   });
 });
 

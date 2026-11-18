@@ -93,6 +93,9 @@ export interface DirectionRequest {
   inView: readonly string[];
   // The player's decisions outside encounters since the last direction given, oldest first. Only the director sees them.
   decisions: readonly PastDecision[];
+  // The run's deck when the decisions section starts: when the last direction was given, or the run's first deck before the
+  // first direction. Only the director sees it. Null when unknown.
+  startDeck: readonly CardView[] | null;
 }
 
 // A given direction (text is what the player gets: the director's text with the audit items merged in), with the
@@ -554,17 +557,18 @@ const CARD_TEXTS_HEADING = "### Card texts";
 // The separator between two decision blocks of the decisions section.
 const DECISION_GAP = "\n\n";
 
-// The player's decisions outside encounters since the last direction given, as the director reads them: the oldest of them
-// whose blocks fit in maxChars rendered characters (the blocks joined by a blank line), a line that counts the later ones left
-// out, and the texts of the cards in the kept decisions. With no decision, "(none)". Only the heading, the intro, the left-out
-// line and the card texts are outside the count.
+// The player's decisions outside encounters since the last direction given, as the director reads them: the deck at the start
+// of them (when known), the oldest of them whose blocks fit in maxChars rendered characters (the blocks joined by a blank
+// line), a line that counts the later ones left out, and the texts of the cards in the kept decisions. With no decision,
+// "(none)". Only the heading, the intro, the start deck, the left-out line and the card texts are outside the count.
 export function decisionsSection(request: DirectionRequest, maxChars: number): string {
   if (request.decisions.length === 0) {
     return [DECISIONS_HEADING, "(none)"].join("\n\n");
   }
   const kept = keepOldest(request.decisions, decisionBlock, maxChars, DECISION_GAP);
   const left = request.decisions.length - kept.length;
-  const parts = [DECISIONS_HEADING, DECISIONS_INTRO, ...kept.map(decisionBlock)];
+  const startDeck = request.startDeck === null ? [] : [startDeckLine(request.startDeck)];
+  const parts = [DECISIONS_HEADING, DECISIONS_INTRO, ...startDeck, ...kept.map(decisionBlock)];
   if (left > 0) {
     parts.push(`(${String(left)} later ${left === 1 ? "decision" : "decisions"} left out for length)`);
   }
@@ -573,6 +577,28 @@ export function decisionsSection(request: DirectionRequest, maxChars: number): s
     parts.push([CARD_TEXTS_HEADING, ...cardTexts].join("\n"));
   }
   return parts.join("\n\n");
+}
+
+// The deck at the start of the decisions section: "Deck at the start (<N> cards): <entries>". The entries are the cards in deck
+// order, joined by "; ". Identical cards (the same name and foil) are one entry at the first one's position, with " x<count>"
+// when there are more of them. A foil card is "<name> (foil)" and a card with an empty name "(no name)". An empty deck shows
+// "(none)" as its entries.
+function startDeckLine(deck: readonly CardView[]): string {
+  const counts = new Map<string, { label: string; count: number }>();
+  for (const card of deck) {
+    const name = card.name === "" ? "(no name)" : card.name;
+    const label = card.foil ? `${name} (foil)` : name;
+    const key = JSON.stringify([card.name, card.foil]);
+    const entry = counts.get(key);
+    if (entry === undefined) {
+      counts.set(key, { label, count: 1 });
+    } else {
+      entry.count += 1;
+    }
+  }
+  const entries = [...counts.values()].map(({ label, count }) => (count > 1 ? `${label} x${String(count)}` : label));
+  const shown = entries.length === 0 ? "(none)" : entries.join("; ");
+  return `Deck at the start (${String(deck.length)} ${deck.length === 1 ? "card" : "cards"}): ${shown}`;
 }
 
 // One decision as the director reads it: its header, the cards offered, the room and text options, the shown cards, the

@@ -2,7 +2,7 @@ import { BridgeError } from "../bridge-client/index.js";
 import { completeGuarded, type DiscardedReply } from "../chat/repetition.js";
 import { estimatePromptTokens } from "../chat/tokens.js";
 import type { ChatDelta, ChatMessage, ChatModel, ChatRequest, ChatResult, ChatUsage, ToolCall, ToolSpec } from "../chat/types.js";
-import type { ActResult, Decision, GameLogEvent, LogEntry, Observation, Phase, RunState } from "../protocol/index.js";
+import type { ActResult, CardView, Decision, GameLogEvent, LogEntry, Observation, Phase, RunState } from "../protocol/index.js";
 import {
   noopViewerSink,
   type ActLogEntry,
@@ -281,7 +281,8 @@ const AFTER_SUMMARY_VIEW: ModelViewOptions = { decks: true, piles: true, sleeve:
 // accepted moves since the last direction given, for the memory auditor (trimmed from the front to the auditLogChars
 // limit as it grows), and gameLogDropped how many moves that trimming has dropped since. decisions holds the accepted
 // decisions of the player outside encounters since the last direction given, oldest first, for the director (the render trims
-// it to decisionLogChars).
+// it to decisionLogChars). startDeck is the run's deck when the decisions log starts: the run's first deck before the first
+// direction, then the deck the observation of the last direction given had. Null until a run deck is seen.
 interface DirectionState {
   trigger: DirectionTrigger;
   stats: RoundStatsTracker;
@@ -290,6 +291,7 @@ interface DirectionState {
   gameLog: LoggedMove[];
   gameLogDropped: number;
   decisions: PastDecision[];
+  startDeck: CardView[] | null;
 }
 
 // The phases of the decisions the director reads outside encounters. The encounter phases are covered by the statistics, and
@@ -408,7 +410,18 @@ class AgentRun {
       gameLog: [],
       gameLogDropped: 0,
       decisions: [],
+      startDeck: null,
     };
+  }
+
+  // Sets the start of the decisions log to the run's deck, when no start is set yet and the observation has a deck. Called on
+  // each observation, so the first deck of the run is kept until a direction is given (directionFor sets it then).
+  private captureStartDeck(observation: Observation): void {
+    const direction = this.direction;
+    const deck = observation.run?.deck ?? [];
+    if (direction !== null && direction.startDeck === null && deck.length > 0) {
+      direction.startDeck = [...deck];
+    }
   }
 
   async run(): Promise<RunSummary> {
@@ -455,6 +468,7 @@ class AgentRun {
     for (;;) {
       this.lastObservation = observation;
       this.direction?.stats.observe(observation);
+      this.captureStartDeck(observation);
       if (this.isAborted()) {
         return { outcome: "interrupted", message: "interrupted" };
       }
@@ -1074,6 +1088,7 @@ class AgentRun {
         gameLogDropped: direction.gameLogDropped,
         inView: [...this.memoryLoaded],
         decisions: [...direction.decisions],
+        startDeck: direction.startDeck,
       },
       direction.deps,
     );
@@ -1093,6 +1108,8 @@ class AgentRun {
     direction.gameLog = [];
     direction.gameLogDropped = 0;
     direction.decisions = [];
+    // The next decision is asked on this observation, so its deck is the deck at the start of the next decisions log.
+    direction.startDeck = observation.run === null || observation.run.deck.length === 0 ? null : [...observation.run.deck];
     this.emit({ type: "direction", seq: this.directions.length, text: outcome.text });
     this.deps.log(`direction ${String(this.directions.length)} (decision #${String(observation.seq)}): ${outcome.text}`);
     return directionSection(outcome.text);
