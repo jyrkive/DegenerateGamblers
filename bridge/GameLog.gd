@@ -152,11 +152,15 @@ const TRACKED_EFFECTS := [
 ]
 # The effects that run in the after-round phase. Only these can be a cause there: a stand, hit or play effect whose
 # signal is still connected is not what paid out then (the blackjack suit payouts are counted by the blackjack rule).
+# Round-end damage runs the loser's damage-taken effects in this phase, one at a time and before the tie and round-won effects
+# (DeckController.enact_next_damage_taken_effect, AfterRoundPhase._on_DamageAnimator_damage_animation_finished), so a connected
+# damage-taken effect is what changed things then: the Victim Card (184) raising the other side's cards, or Reversed Star (290) healing.
 const AFTER_ROUND_EFFECTS := [
 	"round_won_effect",
 	"round_lost_effect",
 	"tie_effect",
 	"blackjack_modification_effect",
+	"on_damage_taken_effect",
 ]
 
 var _views: Variant
@@ -217,6 +221,9 @@ var _stood_since_sample: Dictionary = {}
 # charm), whose it was, the effect type and the frame it was seen in. The game records no cause of its own, so this
 # is how the bridge knows a card changed value because of the Victim Card.
 var _cause: Dictionary = {}
+# The latest choice made on either side: {"origin": instance id of the card or charm that chose, "target": instance id of the
+# picked card, "frame": _frame}. A card that a choice picked is the choosing card's target, not a chained change (_is_chosen_target).
+var _chosen: Dictionary = {}
 # The sweep card whose activation has been credited (CHOSEN_MOVE_BENEFITS "sweep"). It is reset when that card's effect is no
 # longer found, or another card's is, and when the bridge clicks a card, so each activation is credited once.
 var _swept_cause := 0
@@ -387,6 +394,7 @@ func _forget_encounter() -> void:
 	_deck_cards = {}
 	# The cause of a value change belongs to the encounter it happened in, and the cards it named are gone.
 	_cause = {}
+	_chosen = {}
 	_swept_cause = 0
 	_values = {}
 
@@ -473,6 +481,9 @@ func _track_values(controller: Node, entries: Array[Dictionary]) -> void:
 	_flex_adjusted = false
 	var player: Node = _views.valid_object(controller, "player") as Node
 	var opponent: Node = _views.valid_object(controller, "opponent") as Node
+	# The choices are connected each frame, because the side nodes may not exist yet when the controller first appears.
+	_connect(player, "choice_made", "_on_choice_made")
+	_connect(opponent, "choice_made", "_on_choice_made")
 	var current: Dictionary = {}
 	_collect_values(player, true, current)
 	_collect_values(opponent, false, current)
@@ -730,10 +741,13 @@ func _read_acting_side(controller: Node) -> void:
 # bridge never sees its connection. The cause has ended (it was marked when its connection was gone), the card is not the
 # cause itself, and the card's own effect is of the same kind as the cause's: then the change is reported without a cause. The
 # Misprinted Card's stand round-up after The World XXI's stand was credited to The World this way (2026-11-16).
+# A card picked by the cause's choice is never a chained change (_is_chosen_target).
 func _chained_change(card: Dictionary) -> bool:
 	if _cause.is_empty() or not bool(_cause.get("ended", false)) or card.is_empty():
 		return false
 	if int(card["id"]) == int(_cause["id"]):
+		return false
+	if _is_chosen_target(card):
 		return false
 	var node: Variant = instance_from_id(int(card["id"]))
 	if not is_instance_valid(node) or not (node is Card) or not node.is_inside_tree() or node.is_queued_for_deletion():
@@ -742,6 +756,17 @@ func _chained_change(card: Dictionary) -> bool:
 	if not is_instance_valid(resource):
 		return false
 	return (resource as Object).has_signal(str(_cause["effect_type"]) + "_completed")
+
+
+# Whether the card is the target that the cause's choice picked. The choice handler applies the change and completes the effect in
+# one call stack, so the cause is already ended when the change is seen. Without this, the target's own play effect would make the
+# change look like the next effect of a chain (Break Limits 157 doubling a foe 10 of Hearts, 2026-11-18).
+func _is_chosen_target(card: Dictionary) -> bool:
+	if _chosen.is_empty() or _cause.is_empty():
+		return false
+	if int(_chosen["target"]) != int(card["id"]) or int(_chosen["origin"]) != int(_cause["id"]):
+		return false
+	return _frame - int(_chosen["frame"]) <= CAUSE_FRESH_FRAMES
 
 
 # Whether the cause is the card that has just landed, and so is the cause of its own play effect. It is so in the frame the
@@ -2242,6 +2267,22 @@ func _bust_signalled(side_name: String, side: String, entry: Dictionary) -> void
 func _on_damage_determined(round_result: Dictionary) -> void:
 	_signalled.append(_entry("round", _round_text(round_result), _round_data(round_result)))
 	_card_round_events(round_result)
+
+
+# A choice was made on either side: the player's pick, relayed from the ChoiceController, or the foe AI's pick (DeckController.choice_made).
+# The choice handler applies the change and completes the effect in one call stack, so _is_chosen_target reads this record for it.
+# It only records: no game call is made here.
+func _on_choice_made(origin, choice_array, choice_index) -> void:
+	_chosen = {}
+	if not is_instance_valid(origin) or typeof(choice_array) != TYPE_ARRAY or typeof(choice_index) != TYPE_INT:
+		return
+	var choices: Array = choice_array
+	if choice_index < 0 or choice_index >= choices.size():
+		return
+	var picked: Variant = choices[choice_index]
+	if not is_instance_valid(picked) or not (picked is Card):
+		return
+	_chosen = {"origin": int(origin.get_instance_id()), "target": int(picked.get_instance_id()), "frame": _frame}
 
 
 func _round_text(round_result: Dictionary) -> String:
