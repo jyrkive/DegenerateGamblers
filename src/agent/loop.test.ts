@@ -1152,6 +1152,8 @@ describe("runAgentRun: direction", () => {
       expect(message).toContain(
         [
           "#1 reward: Choose a reward.",
+          "Cards:",
+          `  1. Spade of 5's {"id":"spade","name":"Spade of 5's","suit":"hearts","value":5,"x":1}`,
           "Actions:",
           "  - Take Spade of 5's (taken)",
           "  - Skip the rewards",
@@ -1178,7 +1180,9 @@ describe("runAgentRun: direction", () => {
       });
       expect(out.summary.outcome).toBe("won");
       const message = directorOf(out, 0);
-      expect(message).toContain("#3 reward: Choose a reward.\nActions:\n  - Take Spade of 5's\n  - Skip the rewards (taken)");
+      expect(message).toContain(
+        `#3 reward: Choose a reward.\nCards:\n  1. Spade of 5's {"id":"spade","name":"Spade of 5's","suit":"hearts","value":5,"x":1}\nActions:\n  - Take Spade of 5's\n  - Skip the rewards (taken)`,
+      );
       expect(message).not.toContain("#1 encounter");
       expect(message).not.toContain("#2 reward");
       expect(message).not.toContain("Only one card");
@@ -1218,9 +1222,13 @@ describe("runAgentRun: direction", () => {
         audit: [auditSays([]), auditSays([])],
       });
       expect(out.summary.outcome).toBe("won");
-      expect(directorOf(out, 0)).toContain("Deck at the start (1 card): Ace of Spades\n\n#1 reward");
+      const aceJson = `{"id":"ace","name":"Ace of Spades","suit":"hearts","value":5,"x":1}`;
+      const sevenJson = `{"id":"seven","name":"7 of Hearts","suit":"hearts","value":5,"x":1}`;
+      expect(directorOf(out, 0)).toContain(`Deck at the start (1 card):\n\`\`\`json\n[${aceJson}]\n\`\`\`\n\n#1 reward`);
       // The second direction's start is the deck of the first direction's observation: the Joker came after it.
-      expect(directorOf(out, 1)).toContain("Deck at the start (2 cards): Ace of Spades; 7 of Hearts\n\n#2 reward");
+      expect(directorOf(out, 1)).toContain(
+        `Deck at the start (2 cards):\n\`\`\`json\n[${aceJson},${sevenJson}]\n\`\`\`\n\n#2 reward`,
+      );
     });
 
     it("keeps the decisions for the next direction when a direction is not given", async () => {

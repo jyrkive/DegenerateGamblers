@@ -25,7 +25,7 @@ import type {
 import type { AgentConfig, ReasoningEffort } from "./config.js";
 import { mergeDirection } from "./direction-merge.js";
 import type { ActRecord, TurnRecord, TurnUsage } from "./loop.js";
-import { modelObservation } from "./model-view.js";
+import { modelCardJson, modelCardsJson, modelObservation } from "./model-view.js";
 import { directorIndexSection, fullMemoryIndexSection } from "./prompt.js";
 import { sampleMemories, searchMemories, type SearchModel, type SearchReply } from "./memory-search.js";
 
@@ -551,71 +551,46 @@ function earlierSection(earlier: readonly string[]): string {
 }
 
 const DECISIONS_HEADING = "## Decisions outside encounters since the last direction";
-const DECISIONS_INTRO =
-  "The player's decisions off the table, oldest first: what it was offered and its pick, marked (taken). The texts of the cards offered follow the decisions.";
-const CARD_TEXTS_HEADING = "### Card texts";
+const DECISIONS_INTRO = "The player's decisions off the table, oldest first: what it was offered and its pick, marked (taken).";
 // The separator between two decision blocks of the decisions section.
 const DECISION_GAP = "\n\n";
 
 // The player's decisions outside encounters since the last direction given, as the director reads them: the deck at the start
 // of them (when known), the oldest of them whose blocks fit in maxChars rendered characters (the blocks joined by a blank
-// line), a line that counts the later ones left out, and the texts of the cards in the kept decisions. With no decision,
-// "(none)". Only the heading, the intro, the start deck, the left-out line and the card texts are outside the count.
+// line) and a line that counts the later ones left out. With no decision, "(none)". Only the heading, the intro, the start
+// deck and the left-out line are outside the count. Every card is shown as its compact JSON, so no card text is listed apart.
 export function decisionsSection(request: DirectionRequest, maxChars: number): string {
   if (request.decisions.length === 0) {
     return [DECISIONS_HEADING, "(none)"].join("\n\n");
   }
   const kept = keepOldest(request.decisions, decisionBlock, maxChars, DECISION_GAP);
   const left = request.decisions.length - kept.length;
-  const startDeck = request.startDeck === null ? [] : [startDeckLine(request.startDeck)];
+  const startDeck = request.startDeck === null ? [] : [startDeckBlock(request.startDeck)];
   const parts = [DECISIONS_HEADING, DECISIONS_INTRO, ...startDeck, ...kept.map(decisionBlock)];
   if (left > 0) {
     parts.push(`(${String(left)} later ${left === 1 ? "decision" : "decisions"} left out for length)`);
   }
-  const cardTexts = cardTextEntries(kept);
-  if (cardTexts.length > 0) {
-    parts.push([CARD_TEXTS_HEADING, ...cardTexts].join("\n"));
-  }
   return parts.join("\n\n");
 }
 
-// The deck at the start of the decisions section: "Deck at the start (<N> cards): <entries>". The entries are the cards in deck
-// order, joined by "; ". Identical cards (the same name and foil) are one entry at the first one's position, with " x<count>"
-// when there are more of them. A foil card is "<name> (foil)" and a card with an empty name "(no name)". An empty deck shows
-// "(none)" as its entries.
-function startDeckLine(deck: readonly CardView[]): string {
-  const counts = new Map<string, { label: string; count: number }>();
-  for (const card of deck) {
-    const name = card.name === "" ? "(no name)" : card.name;
-    const label = card.foil ? `${name} (foil)` : name;
-    const key = JSON.stringify([card.name, card.foil]);
-    const entry = counts.get(key);
-    if (entry === undefined) {
-      counts.set(key, { label, count: 1 });
-    } else {
-      entry.count += 1;
-    }
-  }
-  const entries = [...counts.values()].map(({ label, count }) => (count > 1 ? `${label} x${String(count)}` : label));
-  const shown = entries.length === 0 ? "(none)" : entries.join("; ");
-  return `Deck at the start (${String(deck.length)} ${deck.length === 1 ? "card" : "cards"}): ${shown}`;
+// The deck at the start of the decisions section: "Deck at the start (<N> cards):" and then the deck's compact JSON in a json
+// block, in deck order. An empty deck's JSON is "[]".
+function startDeckBlock(deck: readonly CardView[]): string {
+  const heading = `Deck at the start (${String(deck.length)} ${deck.length === 1 ? "card" : "cards"}):`;
+  return [heading, "```json", modelCardsJson(deck), "```"].join("\n");
 }
 
 // One decision as the director reads it: its header, the cards offered, the room and text options, the shown cards, the
 // actions with the one taken marked, and the result. A part with nothing to show is left out.
 function decisionBlock(past: PastDecision): string {
   const { decision } = past;
-  const lines = [decisionHeader(past)];
-  const cards = cardsLine(past);
-  if (cards !== null) {
-    lines.push(cards);
-  }
+  const lines = [decisionHeader(past), ...cardsLines(past)];
   const options = optionLines(decision.options ?? []);
   if (options.length > 0) {
     lines.push("Options:", ...options);
   }
   for (const block of decision.shownCards ?? []) {
-    lines.push(`${block.label}: ${block.cards.map((card) => card.name).join("; ")}`);
+    lines.push(`${block.label}:`, ...block.cards.map((card) => `  ${cardLabel(card)} ${modelCardJson(card)}`));
   }
   lines.push("Actions:", ...decision.actions.map((action) => `  - ${action.label}${action.id === past.takenId ? " (taken)" : ""}`));
   if (past.result.length > 0) {
@@ -633,37 +608,26 @@ function decisionHeader(past: PastDecision): string {
   return `#${String(past.seq)} ${past.phase}${where}: ${past.decision.prompt}`;
 }
 
-// The cards line of a decision: every card option in order, numbered from 1, a hidden one as "(hidden)" and a foil card with
-// " (foil)". A card with an empty name (a used tarot slot) is shown as "(no name)" and does not count as named. The line is
-// shown only when some visible card's name is in no action label (a reward's "Take <name>" labels name them already, a tarot
-// pick's "Take the tarot card in slot 1" does not) or some visible card is foil. Null when it is not shown.
-function cardsLine(past: PastDecision): string | null {
-  const shapes = (past.decision.options ?? []).map(optionShape);
-  const visible = shapes.flatMap((shape) => (shape.kind === "card" ? [shape.card] : []));
-  if (visible.length === 0) {
-    return null;
-  }
-  const named = visible.some(
-    (card) => card.name !== "" && !past.decision.actions.some((action) => action.label.includes(card.name)),
-  );
-  const foil = visible.some((card) => card.foil);
-  if (!named && !foil) {
-    return null;
-  }
-  const items: string[] = [];
-  for (const shape of shapes) {
+// The cards of a decision: a "Cards:" line, then one line per card option in order, numbered from 1, as "  <i>. <name> <json>"
+// (the name is "(no name)" for a used tarot slot), and "  <i>. (hidden)" for a hidden option. Empty when the decision offers
+// no card and no hidden option.
+function cardsLines(past: PastDecision): string[] {
+  const entries = (past.decision.options ?? []).flatMap((option): string[] => {
+    const shape = optionShape(option);
     if (shape.kind === "hidden") {
-      items.push("(hidden)");
-    } else if (shape.kind === "card") {
-      const name = shape.card.name === "" ? "(no name)" : shape.card.name;
-      items.push(shape.card.foil ? `${name} (foil)` : name);
+      return ["(hidden)"];
     }
+    return shape.kind === "card" ? [`${cardLabel(shape.card)} ${modelCardJson(shape.card)}`] : [];
+  });
+  if (entries.length === 0) {
+    return [];
   }
-  return `Cards: ${items.map((item, index) => `${String(index + 1)}. ${item}`).join("; ")}`;
+  return ["Cards:", ...entries.map((entry, index) => `  ${String(index + 1)}. ${entry}`)];
 }
 
 // The room and text options of a decision, one line each: "  - <name> (<type>)" for a room, "  - <name>: <text>" for a text
-// option, with the newlines of its text as spaces. Cards and hidden options are not listed here.
+// option, with the newlines of its text as spaces. A text option's cards follow it, one line each, indented under it. Hidden
+// options are not listed here.
 function optionLines(options: readonly OptionView[]): string[] {
   const lines: string[] = [];
   for (const option of options) {
@@ -672,9 +636,17 @@ function optionLines(options: readonly OptionView[]): string[] {
       lines.push(`  - ${shape.room.name} (${shape.room.type})`);
     } else if (shape.kind === "text") {
       lines.push(`  - ${shape.text.name}: ${oneLine(shape.text.text)}`);
+      for (const card of shape.text.cards ?? []) {
+        lines.push(`      ${cardLabel(card)} ${modelCardJson(card)}`);
+      }
     }
   }
   return lines;
+}
+
+// The name of a card as the decision shows it: "(no name)" for a card with an empty name (a used tarot slot).
+function cardLabel(card: CardView): string {
+  return card.name === "" ? "(no name)" : card.name;
 }
 
 // The kind of an option view: a hidden card, a card, a room, or a text option (which has a name and a text, and no suit or type).
@@ -708,51 +680,6 @@ function isCardOption(option: OptionView): option is CardView {
 
 function isRoomOption(option: OptionView): option is RoomView {
   return "type" in option;
-}
-
-// Every visible card a decision offered, in order: its card options, the cards of its text options and of its shown blocks.
-function visibleCards(past: PastDecision): CardView[] {
-  const cards: CardView[] = [];
-  for (const option of past.decision.options ?? []) {
-    const shape = optionShape(option);
-    if (shape.kind === "card") {
-      cards.push(shape.card);
-    } else if (shape.kind === "text") {
-      cards.push(...(shape.text.cards ?? []));
-    }
-  }
-  for (const block of past.decision.shownCards ?? []) {
-    cards.push(...block.cards);
-  }
-  return cards;
-}
-
-// The card texts section entries: every visible card of the decisions with a text, once per name and text, in order of first
-// appearance, as "- <name> (<suit>, <value>): <text>". The name's parenthesis holds what the card has, a suit or a value.
-function cardTextEntries(decisions: readonly PastDecision[]): string[] {
-  const seen = new Set<string>();
-  const entries: string[] = [];
-  for (const past of decisions) {
-    for (const card of visibleCards(past)) {
-      if (card.text === "") {
-        continue;
-      }
-      const key = JSON.stringify([card.name, card.text]);
-      if (seen.has(key)) {
-        continue;
-      }
-      seen.add(key);
-      entries.push(`- ${cardName(card)}: ${oneLine(card.text)}`);
-    }
-  }
-  return entries;
-}
-
-// A card's name with its suit and value in a parenthesis: "(<suit>, <value>)", or "(<value>)" or "(<suit>)" when one of them is
-// null, and no parenthesis when both are.
-function cardName(card: CardView): string {
-  const details = [card.suit, card.value === null ? null : String(card.value)].filter((part): part is string => part !== null);
-  return details.length === 0 ? card.name : `${card.name} (${details.join(", ")})`;
 }
 
 // The text with each newline as a space, so an entry stays on one line.

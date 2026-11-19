@@ -96,11 +96,21 @@ export function pileView(observation: Observation, pile: PileName): PileView {
   const drawn = pile === "draw_pile" || pile === "opponent_draw_pile";
   const countText = `${String(cards.length)} ${cards.length === 1 ? "card" : "cards"}`;
   const heading = `## ${pileLabel(pile)} (${countText}${drawn ? ", sorted, not in draw order" : ""})`;
-  const lines = [heading, "```json", JSON.stringify(copyCompacted(cards)), "```"];
+  const lines = [heading, "```json", modelCardsJson(cards), "```"];
   if (drawn && cards.length === 0) {
     lines.push("A hit shuffles the discard pile into the draw pile.");
   }
   return { ok: true, text: lines.join("\n"), count: cards.length };
+}
+
+// The compact JSON of a list of cards, as the model reads a pile: one line, every card compacted (see compactCard).
+export function modelCardsJson(cards: readonly (CardView | HiddenCard)[]): string {
+  return JSON.stringify(copyCompacted(cards));
+}
+
+// The compact JSON of one card (or a hidden card), as the model reads it in a pile.
+export function modelCardJson(card: CardView | HiddenCard): string {
+  return JSON.stringify(copyCompacted(card));
 }
 
 type PileCards = { ok: true; cards: readonly (CardView | HiddenCard)[] } | { ok: false; error: string };

@@ -1379,8 +1379,17 @@ describe("directionSections", () => {
 // The decisions section's cap in the tests that do not test the cap: far more than their decisions take.
 const DECISION_CHARS = 40000;
 
-// A decision the player made on a reward screen in the tavern at 81 of 100 HP with 300 chips, with a deck card and a mystery
-// card offered, and the Spade of 5's taken. The overrides replace any part of it.
+// The compact JSON of the cards a test offers, as the model view writes them: foil false, empty text and no flags are left out.
+// The suit is hearts and the value 5 unless a card says otherwise.
+const BLOCKBREAKER = `{"id":"blockbreaker","name":"Blockbreaker Card","suit":"hearts","value":5,"x":1}`;
+const SPADE = `{"id":"spade","name":"Spade of 5's","suit":"hearts","value":5,"x":1}`;
+const COBRA = `{"id":"cobra","name":"King Cobra","suit":"hearts","value":5,"x":1}`;
+
+// A code fence, as the decisions section writes the deck and the cards' JSON.
+const FENCE = "```";
+
+// A decision the player made on a reward screen in the tavern at 81 of 100 HP with 300 chips, with two cards and a mystery card
+// offered, and the Spade of 5's taken. The overrides replace any part of it.
 function pastDecision(overrides: Partial<PastDecision> = {}): PastDecision {
   return {
     seq: 12,
@@ -1416,20 +1425,24 @@ function decisionsOf(...decisions: PastDecision[]): string {
 
 describe("decisionsSection", () => {
   const heading = "## Decisions outside encounters since the last direction";
-  const intro =
-    "The player's decisions off the table, oldest first: what it was offered and its pick, marked (taken). The texts of the cards offered follow the decisions.";
+  const intro = "The player's decisions off the table, oldest first: what it was offered and its pick, marked (taken).";
 
   it("says there are none, and nothing else, when there are no decisions", () => {
     expect(decisionsSection(directionRequest(), DECISION_CHARS)).toBe(`${heading}\n\n(none)`);
   });
 
-  it("shows a reward as it was offered, with the pick marked and the cards the labels name left out", () => {
+  it("shows a reward as it was offered, every card as its compact JSON, with the pick marked", () => {
     expect(decisionsOf(pastDecision())).toBe(
       [
         heading,
         intro,
         [
           "#12 reward (tavern, HP 81/100, 300 chips): Choose a reward.",
+          "Cards:",
+          `  1. Blockbreaker Card ${BLOCKBREAKER}`,
+          `  2. Spade of 5's ${SPADE}`,
+          `  3. King Cobra ${COBRA}`,
+          "  4. (hidden)",
           "Actions:",
           "  - Take Blockbreaker Card",
           "  - Take Spade of 5's (taken)",
@@ -1443,7 +1456,9 @@ describe("decisionsSection", () => {
   });
 
   it("gives the header without the run when the decision was asked outside a run", () => {
-    expect(decisionsOf(pastDecision({ seq: 4, run: null, phase: "event", result: [] }))).toContain("#4 event: Choose a reward.\nActions:");
+    expect(decisionsOf(pastDecision({ seq: 4, run: null, phase: "event", result: [] }))).toContain(
+      "#4 event: Choose a reward.\nCards:\n  1. Blockbreaker Card ",
+    );
   });
 
   it("lists the room and text options one line each, and the room's type, the text's newlines as spaces", () => {
@@ -1471,9 +1486,10 @@ describe("decisionsSection", () => {
     expect(text).toContain(
       "#4 event_choice: Pick a room.\nOptions:\n  - Tarot Reading (fortune_teller)\n  - Keep Left: Keep the cards on the left\nActions:\n  - Go to Tarot Reading (taken)\n  - Keep Left",
     );
+    expect(text).not.toContain("Cards:");
   });
 
-  it("shows the cards line when a visible card's name is in no action label, with the hidden ones in their place", () => {
+  it("lists every card of a tarot pick as its JSON, a hidden card in its place, even when a label names the card", () => {
     const text = decisionsOf(
       pastDecision({
         seq: 9,
@@ -1493,11 +1509,36 @@ describe("decisionsSection", () => {
       }),
     );
     expect(text).toContain(
-      "#9 event: Pick a tarot card.\nCards: 1. The Hanged Man; 2. (hidden); 3. The Sun\nActions:\n  - Take the tarot card in slot 1\n  - Take the tarot card in slot 2 (taken)",
+      [
+        "#9 event: Pick a tarot card.",
+        "Cards:",
+        `  1. The Hanged Man {"id":"hanged","name":"The Hanged Man","suit":"hearts","value":5,"x":1}`,
+        "  2. (hidden)",
+        `  3. The Sun {"id":"sun","name":"The Sun","suit":"hearts","value":5,"x":1}`,
+        "Actions:",
+        "  - Take the tarot card in slot 1",
+        "  - Take the tarot card in slot 2 (taken)",
+      ].join("\n"),
     );
   });
 
-  it("shows a used tarot slot, a card with no name, as (no name) in the cards line, which is not a named card", () => {
+  it("shows a decision that offers only a hidden card as a cards line of (hidden)", () => {
+    const text = decisionsOf(
+      pastDecision({
+        decision: {
+          phase: "reward",
+          prompt: "Pick.",
+          actions: [{ id: "take", label: "Take the card" }],
+          options: [{ hidden: true }],
+        },
+        takenId: "take",
+        result: [],
+      }),
+    );
+    expect(text).toContain("Pick.\nCards:\n  1. (hidden)\nActions:\n  - Take the card (taken)");
+  });
+
+  it("shows a used tarot slot, a card with no name, as (no name) with its JSON as it is", () => {
     const text = decisionsOf(
       pastDecision({
         seq: 9,
@@ -1516,10 +1557,17 @@ describe("decisionsSection", () => {
         result: [],
       }),
     );
-    expect(text).toContain("Cards: 1. (no name); 2. XI Strength\nActions:");
+    expect(text).toContain(
+      [
+        "Cards:",
+        `  1. (no name) {"id":"used","name":"","suit":null,"value":null,"x":1}`,
+        `  2. XI Strength {"id":"strength","name":"XI Strength","suit":"hearts","value":5,"x":1}`,
+        "Actions:",
+      ].join("\n"),
+    );
   });
 
-  it("shows the cards line for a foil card whose name a label does name", () => {
+  it("shows a foil card with foil true in its JSON, and no (foil) on its name", () => {
     const text = decisionsOf(
       pastDecision({
         decision: {
@@ -1535,10 +1583,13 @@ describe("decisionsSection", () => {
         result: [],
       }),
     );
-    expect(text).toContain("Cards: 1. King Cobra (foil)\nActions:\n  - Take King Cobra (taken)");
+    expect(text).toContain(
+      `Cards:\n  1. King Cobra {"id":"cobra","name":"King Cobra","suit":"hearts","value":5,"x":1,"foil":true}\nActions:\n  - Take King Cobra (taken)`,
+    );
+    expect(text).not.toContain("(foil)");
   });
 
-  it("shows the blocks of cards shown above the options, one line each, before the actions", () => {
+  it("shows each block of cards shown above the options as its label, then one JSON line per card, before the actions", () => {
     const text = decisionsOf(
       pastDecision({
         decision: {
@@ -1548,16 +1599,36 @@ describe("decisionsSection", () => {
             { id: "keep", label: "Keep" },
             { id: "skip", label: "Skip" },
           ],
-          shownCards: [{ label: "Cards at risk", cards: [cardView("ace", { name: "Ace of Spades" }), cardView("two", { name: "Two of Hearts" })] }],
+          shownCards: [
+            {
+              label: "Cards at risk",
+              cards: [
+                cardView("ace", { name: "Ace of Spades" }),
+                cardView("two", { name: "Two of Hearts" }),
+              ],
+            },
+          ],
         },
         takenId: "keep",
         result: [],
       }),
     );
-    expect(text).toContain("#12 reward (tavern, HP 81/100, 300 chips): Pick.\nCards at risk: Ace of Spades; Two of Hearts\nActions:\n  - Keep (taken)\n  - Skip");
+    expect(text).toContain(
+      [
+        "#12 reward (tavern, HP 81/100, 300 chips): Pick.",
+        "Cards at risk:",
+        `  Ace of Spades {"id":"ace","name":"Ace of Spades","suit":"hearts","value":5,"x":1}`,
+        `  Two of Hearts {"id":"two","name":"Two of Hearts","suit":"hearts","value":5,"x":1}`,
+        "Actions:",
+        "  - Keep (taken)",
+        "  - Skip",
+      ].join("\n"),
+    );
   });
 
-  it("lists each visible card with a text once, in order, with its suit and value, and skips the empty texts", () => {
+  it("lists the cards of a text option under it, one JSON line each, and has no card texts section", () => {
+    const sun = `{"id":"sun","name":"Sun","suit":"hearts","value":5,"x":1,"text":"Heals\\nyou"}`;
+    const sunAgain = `{"id":"sun-again","name":"Sun","suit":"hearts","value":5,"x":1,"text":"Heals\\nyou"}`;
     const text = decisionsOf(
       pastDecision({
         phase: "event",
@@ -1572,7 +1643,11 @@ describe("decisionsSection", () => {
             cardView("sun", { name: "Sun", text: "Heals\nyou" }),
             cardView("sun-again", { name: "Sun", text: "Heals\nyou" }),
             cardView("empty", { name: "Empty", text: "" }),
-            { name: "Keep Left", text: "Left", cards: [cardView("left", { name: "Left Card", suit: "clubs", value: null, text: "Left text" })] },
+            {
+              name: "Keep Left",
+              text: "Left",
+              cards: [cardView("left", { name: "Left Card", suit: "clubs", value: null, text: "Left text" })],
+            },
           ],
           shownCards: [
             {
@@ -1588,39 +1663,29 @@ describe("decisionsSection", () => {
         result: [],
       }),
     );
-    expect(text.endsWith("### Card texts\n- Sun (hearts, 5): Heals you\n- Left Card (clubs): Left text\n- Moon (9): Ghostly\n- Bare: Plain")).toBe(
-      true,
+    expect(text).toBe(
+      [
+        heading,
+        intro,
+        [
+          "#12 event (tavern, HP 81/100, 300 chips): Choose.",
+          "Cards:",
+          `  1. Sun ${sun}`,
+          `  2. Sun ${sunAgain}`,
+          `  3. Empty {"id":"empty","name":"Empty","suit":"hearts","value":5,"x":1}`,
+          "Options:",
+          "  - Keep Left: Left",
+          `      Left Card {"id":"left","name":"Left Card","suit":"clubs","value":null,"x":1,"text":"Left text"}`,
+          "Cards at risk:",
+          `  Moon {"id":"moon","name":"Moon","suit":null,"value":9,"x":1,"text":"Ghostly"}`,
+          `  Bare {"id":"bare","name":"Bare","suit":null,"value":null,"x":1,"text":"Plain"}`,
+          "Actions:",
+          "  - Take Sun (taken)",
+          "  - Skip",
+        ].join("\n"),
+      ].join("\n\n"),
     );
-    expect(text).not.toContain("- Empty");
-  });
-
-  it("has no card texts part when no kept decision has a card with text", () => {
-    expect(decisionsOf(pastDecision())).not.toContain("### Card texts");
-  });
-
-  it("puts the left-out line last before the card texts, after the kept decision's block", () => {
-    // The kept decision has a card with text, so the card texts part follows the left-out line.
-    const withText = pastDecision({
-      seq: 3,
-      decision: {
-        phase: "reward",
-        prompt: "Choose a reward.",
-        actions: [
-          { id: "take", label: "Take Spade of 5's" },
-          { id: "skip", label: "Skip the rewards" },
-        ],
-        options: [cardView("spade", { name: "Spade of 5's", text: "Heals you" })],
-      },
-      takenId: "take",
-      result: [],
-    });
-    const alone = decisionsOf(withText);
-    const block = alone.slice(alone.indexOf("#3 reward"), alone.indexOf("\n\n### Card texts"));
-    const request = directionRequest({ decisions: [withText, pastDecision({ seq: 5 })] });
-    const text = decisionsSection(request, block.length);
-    expect(text).not.toContain("#5 reward");
-    expect(text).toContain(`${block}\n\n(1 later decision left out for length)\n\n### Card texts\n- Spade of 5's (hearts, 5): Heals you`);
-    expect(text.endsWith("### Card texts\n- Spade of 5's (hearts, 5): Heals you")).toBe(true);
+    expect(text).not.toContain("Card texts");
   });
 
   it("keeps the oldest decisions that fit, and counts the later ones left out", () => {
@@ -1653,33 +1718,72 @@ describe("decisionsSection", () => {
     expect(text).toBe(`${heading}\n\n${intro}\n\n${block}\n\n(1 later decision left out for length)`);
   });
 
+  it("puts the left-out line right after the kept decision's block, which holds its cards' JSON", () => {
+    const withText = pastDecision({
+      seq: 3,
+      decision: {
+        phase: "reward",
+        prompt: "Choose a reward.",
+        actions: [
+          { id: "take", label: "Take Spade of 5's" },
+          { id: "skip", label: "Skip the rewards" },
+        ],
+        options: [cardView("spade", { name: "Spade of 5's", text: "Heals you" })],
+      },
+      takenId: "take",
+      result: [],
+    });
+    const alone = decisionsOf(withText);
+    const block = alone.slice(alone.indexOf("#3 reward"));
+    expect(block).toContain(
+      `  1. Spade of 5's {"id":"spade","name":"Spade of 5's","suit":"hearts","value":5,"x":1,"text":"Heals you"}`,
+    );
+    const request = directionRequest({ decisions: [withText, pastDecision({ seq: 5 })] });
+    const text = decisionsSection(request, block.length);
+    expect(text).not.toContain("#5 reward");
+    expect(text).toBe(`${heading}\n\n${intro}\n\n${block}\n\n(1 later decision left out for length)`);
+  });
+
   describe("the deck at the start", () => {
     const ace = cardView("ace", { name: "Ace of Spades" });
     const seven = cardView("seven", { name: "7 of Hearts" });
     const foilSeven = cardView("foil-seven", { name: "7 of Hearts", foil: true });
     const joker = cardView("joker", { name: "Joker" });
+    const blank = cardView("blank", { name: "" });
+    const foilBlank = cardView("foil-blank", { name: "", foil: true });
+    const ACE = `{"id":"ace","name":"Ace of Spades","suit":"hearts","value":5,"x":1}`;
+    const SEVEN = `{"id":"seven","name":"7 of Hearts","suit":"hearts","value":5,"x":1}`;
+    const FOIL_SEVEN = `{"id":"foil-seven","name":"7 of Hearts","suit":"hearts","value":5,"x":1,"foil":true}`;
+    const JOKER = `{"id":"joker","name":"Joker","suit":"hearts","value":5,"x":1}`;
+    const BLANK = `{"id":"blank","name":"","suit":"hearts","value":5,"x":1}`;
+    const FOIL_BLANK = `{"id":"foil-blank","name":"","suit":"hearts","value":5,"x":1,"foil":true}`;
 
-    // The decisions section of one decision, with the deck at the start given.
+    // The section of one decision, with the deck at the start given.
     function sectionWith(startDeck: CardView[] | null): string {
       return decisionsSection(directionRequest({ decisions: [pastDecision()], startDeck }), DECISION_CHARS);
     }
 
-    it("lists the deck after the intro and before the decisions, in deck order, with identical cards merged", () => {
+    // The deck block of count cards with the given compact JSON, in order.
+    function deckBlock(count: number, json: string[]): string {
+      const cards = count === 1 ? "card" : "cards";
+      return [`Deck at the start (${String(count)} ${cards}):`, `${FENCE}json`, `[${json.join(",")}]`, FENCE].join("\n");
+    }
+
+    it("lists the deck after the intro and before the decisions, as its compact JSON in deck order, identical cards apart", () => {
       expect(sectionWith([ace, ace, foilSeven, seven, joker])).toContain(
-        `${intro}\n\nDeck at the start (5 cards): Ace of Spades x2; 7 of Hearts (foil); 7 of Hearts; Joker\n\n#12 reward`,
+        `${intro}\n\n${deckBlock(5, [ACE, ACE, FOIL_SEVEN, SEVEN, JOKER])}\n\n#12 reward`,
       );
     });
 
-    it("merges identical cards at the first one's position, and keeps a foil card apart from the others", () => {
-      expect(sectionWith([seven, ace, foilSeven, ace, seven])).toContain(
-        "Deck at the start (5 cards): 7 of Hearts x2; Ace of Spades x2; 7 of Hearts (foil)",
-      );
+    it("keeps a card with an empty name as it is, with foil true when it is foil", () => {
+      expect(sectionWith([blank, foilBlank])).toContain(deckBlock(2, [BLANK, FOIL_BLANK]));
     });
 
-    it("shows a card with an empty name as (no name), with the foil mark when it is foil", () => {
-      const blank = cardView("blank", { name: "" });
-      const foilBlank = cardView("foil-blank", { name: "", foil: true });
-      expect(sectionWith([blank, foilBlank, blank])).toContain("Deck at the start (3 cards): (no name) x2; (no name) (foil)");
+    it("shows a deck of one card in the singular, and an empty deck as []", () => {
+      expect(sectionWith([ace])).toContain(deckBlock(1, [ACE]));
+      expect(decisionsSection(directionRequest({ decisions: [pastDecision()], startDeck: [] }), DECISION_CHARS)).toContain(
+        `Deck at the start (0 cards):\n${FENCE}json\n[]\n${FENCE}\n\n#12 reward`,
+      );
     });
 
     it("leaves the line out when the deck at the start is not known", () => {
@@ -1698,9 +1802,9 @@ describe("decisionsSection", () => {
       for (let index = 0; index < 40; index += 1) {
         deck.push(cardView(`card-${String(index)}`, { name: `Card ${String(index)}` }));
       }
-      const line = `Deck at the start (40 cards): ${deck.map((card) => card.name).join("; ")}`;
+      const json = deck.map((card) => `{"id":"${card.id}","name":"${card.name}","suit":"hearts","value":5,"x":1}`);
       const text = decisionsSection(directionRequest({ decisions: [pastDecision()], startDeck: deck }), block.length);
-      expect(text).toBe(`${heading}\n\n${intro}\n\n${line}\n\n${block}`);
+      expect(text).toBe(`${heading}\n\n${intro}\n\n${deckBlock(40, json)}\n\n${block}`);
     });
   });
 });
