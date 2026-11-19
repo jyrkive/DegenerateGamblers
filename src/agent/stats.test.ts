@@ -575,7 +575,7 @@ describe("statsReport advantage budget", () => {
       "| encounters | held at the start | gained | lost to effects | spent | held at the end |",
       "|---|---|---|---|---|---|",
       "| average of 2 finished | 3.5 | 0.5 | 0.5 | 0.5 | 3.0 |",
-      "| in progress | 5 | 2 | 0 | 1 | N/A |",
+      "| ongoing encounter | 5 | 2 | 0 | 1 | N/A |",
     ]);
     expect(lines[at + 6]).toMatch(/^Stands holding sleeve cards:/);
   });
@@ -583,7 +583,7 @@ describe("statsReport advantage budget", () => {
   it("shows only the in-progress row when no encounter is finished", () => {
     const rounds = [roundOf({ seq: 1, encounter: 1, budget: { held: 2, gained: 0, lost: 0, spent: 1 } })];
     const report = statsReport(rounds, { since: 0, digestRounds: 0, current: encounterObs({ encounterCount: 1 }) });
-    expect(report).toContain("| in progress | 2 | 0 | 0 | 1 | N/A |");
+    expect(report).toContain("| ongoing encounter | 2 | 0 | 0 | 1 | N/A |");
     expect(report).not.toContain("average of");
     expect(report).not.toContain("none finished yet");
   });
@@ -592,7 +592,7 @@ describe("statsReport advantage budget", () => {
     const report = statsReport([roundOf({ seq: 1, budget: null })], { since: 0, digestRounds: 0, current: encounterObs() });
     expect(report).toContain("Advantage per round:");
     expect(report).not.toContain("Advantage budget per encounter");
-    expect(report).not.toContain("| in progress |");
+    expect(report).not.toContain("| ongoing encounter |");
   });
 });
 

@@ -965,7 +965,7 @@ function advantageBudgetLines(rounds: readonly RoundRecord[], current: Observati
   }
   if (progress !== null) {
     rows.push(
-      `| in progress | ${String(progress.held)} | ${String(progress.gained)} | ${String(progress.lost)} | ${String(progress.spent)} | N/A |`,
+      `| ongoing encounter | ${String(progress.held)} | ${String(progress.gained)} | ${String(progress.lost)} | ${String(progress.spent)} | N/A |`,
     );
   }
   if (rows.length === 0) {
