@@ -92,6 +92,9 @@ const VAULT_CARD_ID := "323"
 const FINGERPRINT_CARD_ID := "272"
 # Four Mana Seven Seven (CardEffect150.gd). On its owner's turn it puts a 7 of Clubs, with origin 150, into the foe's play pile.
 const FOUR_MANA_SEVEN_SEVEN_ID := "150"
+# Communist Party Card (CardEffect254.gd). Its clicked effect sets its value so that its owner's score equals the other player's,
+# so an exploit of a foe's copy raises the foe's score up to the player's (_is_foe_communist_exploit).
+const COMMUNIST_PARTY_CARD_ID := "254"
 # How many frames after a push by a player card the foe may go over its max score and still be that card's foe_bust benefit. A push
 # is the 7 of Clubs entering the foe's play pile, or the foe's score rising or its max score falling under a player card's cause.
 # The window has to cover the player's turn at real speed (time scale 1), where the agent's decision takes seconds before the foe
@@ -1414,16 +1417,30 @@ func _start_of_turn_card(player: Node) -> int:
 
 
 # A player card pushes the foe when the foe's score rises or its max score falls while a player card is the cause. A rise with no
-# player card behind it, such as the foe's own draw, is no push.
+# player card behind it, such as the foe's own draw, is no push. The bridge's exploit of a foe's Communist Party Card is a push too
+# when the foe's score rises (_is_foe_communist_exploit).
 func _note_foe_push(previous: Dictionary, current: Dictionary) -> void:
 	if _after_round:
 		return
 	var cause := _cause_of({})
-	if not _is_benefit_cause(cause):
-		return
 	var rose: bool = previous.has("raw_score") and current.has("raw_score") and int(current["raw_score"]) > int(previous["raw_score"])
-	if rose or int(current["maxscore"]) < int(previous["maxscore"]):
+	if _is_benefit_cause(cause):
+		if rose or int(current["maxscore"]) < int(previous["maxscore"]):
+			_foe_push = {"id": int(cause["id"]), "frame": _frame}
+	elif rose and _is_foe_communist_exploit(cause):
 		_foe_push = {"id": int(cause["id"]), "frame": _frame}
+
+
+# The bridge's own exploit (note_own_click) of a foe's Communist Party Card. The card's clicked effect sets its value so that its
+# owner's score equals the other player's (CardEffect254.gd), so the foe's score is raised to the player's, and the foe busts when
+# that is over its max. The card is the foe's, so it is no benefit cause (_is_benefit_cause), but its exploit is the push.
+func _is_foe_communist_exploit(cause: Dictionary) -> bool:
+	if cause.is_empty() or not bool(cause.get("is_card", false)) or bool(cause.get("is_player", false)):
+		return false
+	if str(cause.get("effect_type", "")) != "clicked_effect":
+		return false
+	var card: Object = instance_from_id(int(cause["id"]))
+	return is_instance_valid(card) and _effect_card_id(card) == COMMUNIST_PARTY_CARD_ID
 
 
 # The foe going over its max score within FOE_BUST_PUSH_FRAMES of a push is that card's foe_bust benefit. The bust is the score
