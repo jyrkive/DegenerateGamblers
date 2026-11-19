@@ -35,9 +35,10 @@ func decision(ctx: Dictionary) -> Dictionary:
 			"text": views.plain_text(views.card_description(card)),
 		}
 		# The option carries the card that burning it removes, so the agent can read its id from the deck it knows.
+		# The trade card is a copy of that deck card, so its live x value and card value are passed on.
 		var card_id := _trade_card_id(card)
 		if not card_id.is_empty():
-			option["cards"] = [views.card_view_from_id(card_id, bool(card.get("is_foil")), null)]
+			option["cards"] = [views.card_view_from_id(card_id, bool(card.get("is_foil")), card.get("x_value"), card.get("card_value"))]
 		options.append(option)
 	if clickable != null and _can_skip(ctx):
 		var clickable_name := _trade_card_name(clickable)

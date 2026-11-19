@@ -199,6 +199,7 @@ export type DevSetChipsParams = z.infer<typeof devSetChipsParamsSchema>;
 export const devAddCardParamsSchema = z.object({
   id: z.string().min(1),
   foil: z.boolean().optional(),
+  x: z.number().int().optional(),
   timeoutMs: z.number().optional(),
 });
 export type DevAddCardParams = z.infer<typeof devAddCardParamsSchema>;

@@ -575,7 +575,8 @@ func _index_past_end(empty: Array) -> Variant:
 
 # Adds a card to the run deck through the game's own logical add, as the event card printer does. The card is built
 # from the CARD scene and only needs its id; it is freed at once because the deck keeps ids, not nodes. With foil, the
-# copy is a foil one: is_foil is set before the add, and the game's add copies it into the deck's foil cards.
+# copy is a foil one: is_foil is set before the add, and the game's add copies it into the deck's foil cards. With x, the
+# copy's x value is set after the id is set and before the add, which copies it into the deck's x values.
 func _dev_add_card(id: int, params: Dictionary) -> Dictionary:
 	var card_id: Variant = params.get("id", null)
 	if typeof(card_id) != TYPE_STRING or str(card_id).is_empty():
@@ -585,6 +586,15 @@ func _dev_add_card(id: int, params: Dictionary) -> Dictionary:
 	var foil: Variant = params.get("foil", false)
 	if typeof(foil) != TYPE_BOOL:
 		return _error(id, "bad_params", "foil must be a boolean")
+	var x_value: Variant = null
+	if params.has("x"):
+		var raw_x: Variant = params["x"]
+		if typeof(raw_x) == TYPE_INT:
+			x_value = int(raw_x)
+		elif typeof(raw_x) == TYPE_FLOAT and is_finite(raw_x) and raw_x == floorf(raw_x):
+			x_value = int(raw_x)
+		else:
+			return _error(id, "bad_params", "x must be a whole number")
 	var before := _compute_frame()
 	if not _is_settled(before):
 		return _error(id, "illegal_action", "decision is not settled", _observation(before))
@@ -596,6 +606,8 @@ func _dev_add_card(id: int, params: Dictionary) -> Dictionary:
 	var card = Scenes.get_packed_scene(Scenes.SceneTypes.CARD).instantiate()
 	macro.add_child(card)
 	card.set_card_id(card_id)
+	if x_value != null:
+		card.x_value = x_value
 	if bool(foil):
 		card.is_foil = true
 	macro.logically_add_card_to_deck(card)

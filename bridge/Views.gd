@@ -10,6 +10,9 @@ const SUIT_LOCALISATION_KEYS := {
 	"all_suits_at_once": "SUIT_ALL_AT_ONCE",
 }
 const HIDDEN_CARD := {"hidden": true}
+const BIRTHDAY_CARD_ID := "070"
+const BASEBALL_CARD_ID := "182"
+const AGILE_AGENDA_CARD_ID := "322"
 
 var _tag_regex := RegEx.new()
 
@@ -30,6 +33,9 @@ func suit_word(raw_suit: String) -> Variant:
 	return raw_suit
 
 
+# A run-deck card has no live node, so its value is the printed one, except for the three cards whose value the game
+# derives from their x value every time it builds the card (see run_card_value). Callers without an x value get the
+# printed value.
 func card_view_from_id(card_id: String, foil: bool, x_value: Variant, value_override: Variant = null) -> Dictionary:
 	var entry: Dictionary = CardList.CARD_DICTIONARY.get(card_id, {})
 	var suit: Variant = entry.get("suit", null)
@@ -38,6 +44,8 @@ func card_view_from_id(card_id: String, foil: bool, x_value: Variant, value_over
 		# A card's live value can differ from its printed one: a hit fires the card's play effect, and a card that is
 		# not flexible keeps the value it gained when it is shuffled back into the draw pile.
 		value = value_override
+	else:
+		value = run_card_value(card_id, value, x_value)
 	return {
 		"id": card_id,
 		"name": CardList.get_loc_card_name(card_id) if CardList.CARD_DICTIONARY.has(card_id) else card_id,
@@ -48,6 +56,29 @@ func card_view_from_id(card_id: String, foil: bool, x_value: Variant, value_over
 		"text": _dictionary_text(entry),
 		"flags": [],
 	}
+
+
+# The value a run-deck card has, from its persisted x value. The game builds three cards' values from their x value
+# every time it makes the card (Card.set_card_effect runs the card's instanced effect), and the run deck keeps only the
+# x value. The Birthday Card's value is its x value (CardEffect070.gd:44). The Baseball Card's is its x value when that
+# is positive, 0 when it is negative, and the printed value at 0 (CardEffect182.gd:15-20). The Agile Agenda's is its x
+# value when that is not 0, and the printed value at 0 (CardEffect322.gd:22-25). Every other card keeps its printed value,
+# since its x value is a counter. A null printed value or x value gives the printed value.
+func run_card_value(card_id: String, printed: Variant, x_value: Variant) -> Variant:
+	if printed == null or x_value == null:
+		return printed
+	var x: int = int(x_value)
+	if card_id == BIRTHDAY_CARD_ID:
+		return x
+	if card_id == BASEBALL_CARD_ID:
+		if x > 0:
+			return x
+		if x < 0:
+			return 0
+		return printed
+	if card_id == AGILE_AGENDA_CARD_ID and x != 0:
+		return x
+	return printed
 
 
 # The text the game writes on the card a card id names, from its dictionary entry, translated as card_view_from_data does.

@@ -164,13 +164,14 @@ export class BridgeClient {
     );
   }
 
-  // Adds a card to the run deck by its id, as the game's own logical add does. With foil, the copy is a foil one. Outside
-  // encounters only.
-  devAddCard(id: string, options: { foil?: boolean; timeoutMs?: number } = {}): Promise<Observation> {
-    const { foil, timeoutMs } = options;
+  // Adds a card to the run deck by its id, as the game's own logical add does. With foil, the copy is a foil one. With
+  // x, the copy's x value is set before the add. Outside encounters only.
+  devAddCard(id: string, options: { foil?: boolean; x?: number; timeoutMs?: number } = {}): Promise<Observation> {
+    const { foil, x, timeoutMs } = options;
     const params: DevAddCardParams = {
       id,
       ...(foil === true ? { foil: true } : {}),
+      ...(x === undefined ? {} : { x }),
       ...(timeoutMs === undefined ? {} : { timeoutMs }),
     };
     return this.request(

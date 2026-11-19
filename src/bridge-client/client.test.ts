@@ -297,6 +297,23 @@ describe("BridgeClient dev methods", () => {
     }
   });
 
+  it("sends dev_add_card with x only when the copy has one", async () => {
+    const bridge = await startFakeBridge((socket, request) => {
+      socket.write(encodeResponse(request.id, OBSERVATION));
+    });
+    const client = await BridgeClient.connect(bridge.port);
+    try {
+      expect(await client.devAddCard("322", { x: 21 })).toEqual(OBSERVATION);
+      expect(await client.devAddCard("322")).toEqual(OBSERVATION);
+      expect(bridge.requests).toEqual([
+        { id: 1, method: "dev_add_card", params: { id: "322", x: 21 } },
+        { id: 2, method: "dev_add_card", params: { id: "322" } },
+      ]);
+    } finally {
+      await client.close();
+    }
+  });
+
   it("sends dev_add_charm with the charm id and returns the settled observation with skippedEffect", async () => {
     const bridge = await startFakeBridge((socket, request) => {
       socket.write(encodeResponse(request.id, { ...OBSERVATION, skippedEffect: true }));
