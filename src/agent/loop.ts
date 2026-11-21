@@ -28,6 +28,7 @@ import {
   type DirectionPrompts,
   type LoggedMove,
   type PastDecision,
+  type PlayerReasoning,
   type RequestMeta,
 } from "./direction.js";
 import type { EndedOutcome, RunOutcome, TurnKind } from "./outcome.js";
@@ -292,6 +293,9 @@ interface DirectionState {
   gameLogDropped: number;
   decisions: PastDecision[];
   startDeck: CardView[] | null;
+  // The player's reasoning and answer text of each accepted decision, by seq, for the director's read_reasoning tool. Kept
+  // for the whole run, never reset.
+  reasoning: Map<number, PlayerReasoning>;
 }
 
 // The phases of the decisions the director reads outside encounters. The encounter phases are covered by the statistics, and
@@ -411,6 +415,7 @@ class AgentRun {
       gameLogDropped: 0,
       decisions: [],
       startDeck: null,
+      reasoning: new Map(),
     };
   }
 
@@ -553,6 +558,7 @@ class AgentRun {
         this.countTaken(actionId);
         await this.recordRound(observation, actionId, actOutcome.result);
         this.recordDecision(observation, decision, actionId, actOutcome.result.log);
+        this.recordReasoning(observation.seq, reply.result);
         return this.acceptedMove(answered, actOutcome, memoryText);
       case "refused":
         return this.refusedMove(answered, actOutcome, memoryText, observation);
@@ -640,6 +646,19 @@ class AgentRun {
       decision,
       takenId: actionId,
       result: log.flatMap((entry) => (entry.kind === "game" && DECISION_RESULT_EVENTS.has(entry.event) ? [renderLogEntry(entry)] : [])),
+    });
+  }
+
+  // Keeps the player's reasoning and answer text of an accepted decision for the director's read_reasoning tool. A blank text
+  // is not kept, and a decision with neither is not recorded.
+  private recordReasoning(seq: number, result: ChatResult): void {
+    const direction = this.direction;
+    if (direction === null || (isEmptyAnswer(result.reasoning) && isEmptyAnswer(result.content))) {
+      return;
+    }
+    direction.reasoning.set(seq, {
+      reasoning: isEmptyAnswer(result.reasoning) ? null : result.reasoning,
+      content: isEmptyAnswer(result.content) ? null : result.content,
     });
   }
 
@@ -1089,6 +1108,7 @@ class AgentRun {
         inView: [...this.memoryLoaded],
         decisions: [...direction.decisions],
         startDeck: direction.startDeck,
+        reasoning: new Map(direction.reasoning),
       },
       direction.deps,
     );

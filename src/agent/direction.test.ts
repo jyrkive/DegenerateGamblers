@@ -8,8 +8,10 @@ import {
   DirectionTrigger,
   GIVE_DIRECTION,
   GIVE_MEMORY_AUDIT,
+  DECISION_REASONING_CHARS,
   MEMORY_AUDIT_REQUEST_HEADING,
   READ_MEMORIES,
+  READ_REASONING,
   SEARCH_MEMORIES,
   auditMessage,
   decisionsSection,
@@ -25,6 +27,7 @@ import {
   type DirectionRequest,
   type LoggedMove,
   type PastDecision,
+  type PlayerReasoning,
   type RequestMeta,
 } from "./direction.js";
 import type { DirectionConfig } from "./config.js";
@@ -193,6 +196,7 @@ function directionRequest(overrides: Partial<DirectionRequest> = {}): DirectionR
     inView: [],
     decisions: [],
     startDeck: null,
+    reasoning: new Map(),
     ...overrides,
   };
 }
@@ -247,7 +251,7 @@ describe("runDirection with memory off", () => {
     expect(outcome).toEqual({ kind: "given", text: "Play safer.", directorText: "Play safer.", notes: [] });
 
     const [first] = h.requests;
-    expect(first?.tools.map((tool) => tool.name)).toEqual([GIVE_DIRECTION]);
+    expect(first?.tools.map((tool) => tool.name)).toEqual([READ_REASONING, GIVE_DIRECTION]);
     expect(first?.model).toBe("test/model");
     expect(first?.maxOutputTokens).toBe(ENABLED_DIRECTION_CONFIG.maxOutputTokens);
     expect(first?.messages.map((message) => message.role)).toEqual(["system", "user"]);
@@ -371,7 +375,12 @@ describe("runDirection with memory on", () => {
     expect(h.turnsOf("direction_review")).toHaveLength(1);
     expect(h.turnsOf("audit_search")).toHaveLength(0);
     const director = h.requestsOf("direction");
-    expect(at(director, 0).tools.map((tool) => tool.name)).toEqual([SEARCH_MEMORIES, READ_MEMORIES, GIVE_DIRECTION]);
+    expect(at(director, 0).tools.map((tool) => tool.name)).toEqual([
+      SEARCH_MEMORIES,
+      READ_MEMORIES,
+      READ_REASONING,
+      GIVE_DIRECTION,
+    ]);
     expect(at(h.requestsOf("direction_review"), 0).tools.map((tool) => tool.name)).toEqual([
       SEARCH_MEMORIES,
       READ_MEMORIES,
@@ -703,6 +712,98 @@ describe("runDirection tool calls per reply", () => {
       'No memory under "notes" matches "x".',
       `${GIVE_DIRECTION} needs a direction: a non-empty string. Call it again with the direction.`,
     ]);
+  });
+});
+
+describe("read_reasoning", () => {
+  const REASONING_HELP = "read_reasoning needs seqs: a list of decision numbers (the #N in the statistics).";
+  // The player's reasoning for decision 3 (no answer text) and for decision 9 (with one).
+  const recorded = new Map<number, PlayerReasoning>([
+    [3, { reasoning: "The foresight card shows a 21 next.", content: null }],
+    [9, { reasoning: "Hit once more.", content: "Hit." }],
+  ]);
+
+  // The tool result the director gets back for one read_reasoning call, with the given reasoning recorded.
+  async function readBack(args: Record<string, unknown>, reasoning: ReadonlyMap<number, PlayerReasoning> = recorded): Promise<string> {
+    const h = harness({ director: [callReply(READ_REASONING, args), give("Go.")] });
+    await runDirection(directionRequest({ reasoning }), h.deps);
+    return at(toolTexts(at(h.requestsOf("direction"), 1)), 0);
+  }
+
+  it("returns the recorded reasoning and answer text of each decision, under its number, in the order asked", async () => {
+    expect(await readBack({ seqs: [9, 3] })).toBe(
+      "### #9\n\nReasoning:\nHit once more.\n\nAnswer:\nHit.\n\n### #3\n\nReasoning:\nThe foresight card shows a 21 next.",
+    );
+  });
+
+  it("reads a decision once when its number is asked twice", async () => {
+    expect(await readBack({ seqs: [3, 3] })).toBe("### #3\n\nReasoning:\nThe foresight card shows a 21 next.");
+  });
+
+  it("shows no reasoning as none recorded when only the answer text is kept", async () => {
+    expect(await readBack({ seqs: [4] }, new Map([[4, { reasoning: null, content: "Stand." }]]))).toBe(
+      "### #4\n\nReasoning:\n(none recorded)\n\nAnswer:\nStand.",
+    );
+  });
+
+  it("names the decision numbers with no reasoning recorded, after the ones it has", async () => {
+    expect(await readBack({ seqs: [4, 3, 5] })).toBe(
+      "### #3\n\nReasoning:\nThe foresight card shows a 21 next.\n\nNo reasoning recorded for: #4, #5.",
+    );
+  });
+
+  it("keeps the end of a decision's text at the per-decision cap, and says how much was shown", async () => {
+    const reasoning = `${"x".repeat(7000)}END`;
+    const body = `Reasoning:\n${reasoning}\n\nAnswer:\nstand`;
+    const result = await readBack({ seqs: [3] }, new Map([[3, { reasoning, content: "stand" }]]));
+    expect(result).toBe(
+      `### #3\n\n(Truncated: the last ${String(DECISION_REASONING_CHARS)} of ${String(body.length)} characters shown.)\n\n${body.slice(-DECISION_REASONING_CHARS)}`,
+    );
+    expect(result.endsWith("END\n\nAnswer:\nstand")).toBe(true);
+  });
+
+  it("reads at most ten decisions a call, and names the rest as not read", async () => {
+    const all = new Map<number, PlayerReasoning>(
+      Array.from({ length: 12 }, (item, index): [number, PlayerReasoning] => [index + 1, { reasoning: `r${String(index + 1)}`, content: null }]),
+    );
+    const seqs = Array.from({ length: 12 }, (item, index) => index + 1);
+    const blocks = seqs.slice(0, 10).map((seq) => `### #${String(seq)}\n\nReasoning:\nr${String(seq)}`);
+    expect(await readBack({ seqs }, all)).toBe(
+      `${blocks.join("\n\n")}\n\nNot read, at most 10 decisions are read per call: #11, #12.`,
+    );
+  });
+
+  it("names the decisions that do not fit in the result cap, after the ones that do", async () => {
+    const long = new Map<number, PlayerReasoning>(
+      Array.from({ length: 10 }, (item, index): [number, PlayerReasoning] => [index + 1, { reasoning: "y".repeat(5000), content: null }]),
+    );
+    const seqs = Array.from({ length: 10 }, (item, index) => index + 1);
+    const block = (seq: number): string => `### #${String(seq)}\n\nReasoning:\n${"y".repeat(5000)}`;
+    expect(await readBack({ seqs }, long)).toBe(
+      `${[1, 2, 3, 4, 5].map(block).join("\n\n")}\n\nNot shown, the result is capped at 30000 characters: #6, #7, #8, #9, #10.`,
+    );
+  });
+
+  it("answers arguments that are not a list of decision numbers with the help text", async () => {
+    expect(await readBack({ seqs: [] })).toBe(REASONING_HELP);
+    expect(await readBack({ seqs: "3" })).toBe(REASONING_HELP);
+    expect(await readBack({ seqs: [0] })).toBe(REASONING_HELP);
+    expect(await readBack({ seqs: [1.5] })).toBe(REASONING_HELP);
+    expect(await readBack({ seqs: ["3"] })).toBe(REASONING_HELP);
+  });
+
+  it("is offered to the director with memory off and on, and never to the memory auditor", async () => {
+    const off = harness({ director: [give("Go.")] });
+    await runDirection(directionRequest(), off.deps);
+    expect(at(off.requests, 0).tools.map((tool) => tool.name)).toEqual([READ_REASONING, GIVE_DIRECTION]);
+
+    const store = memoryStore();
+    const on = harness({ director: [give("Go.")], auditor: [callReply(READ_REASONING, { seqs: [3] }), audit()] }, { store });
+    await runDirection(directionRequest({ reasoning: recorded }), on.deps);
+    store.close();
+    expect(on.requestsOf("direction_review")[0]?.tools.map((tool) => tool.name)).not.toContain(READ_REASONING);
+    const auditorReadBack = toolTexts(at(on.requestsOf("direction_review"), 1));
+    expect(auditorReadBack).toEqual([`Unknown tool: ${READ_REASONING}. Call ${GIVE_MEMORY_AUDIT} with your audit.`]);
   });
 });
 
@@ -1069,6 +1170,11 @@ describe("directionMessage", () => {
     expect(text).toContain("## Latest run summary\n\nThe run so far.");
     expect(text).toContain("## Earlier directions\n\n1. Stop bluffing.\n\n2. Rest first.");
     expect(text).not.toContain("## Memory index");
+  });
+
+  it("says the player's reasoning can be read on demand with read_reasoning", () => {
+    const text = directionMessage(directionRequest(), null, DECISION_CHARS);
+    expect(text).toContain("the player's reasoning is not shown to you, but it can be read on demand with read_reasoning.");
   });
 
   it("says the player can't see nextDraw when nothing in the run has foresight", () => {

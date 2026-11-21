@@ -8,7 +8,7 @@ Damage is everything. Damage taken is bad, and a heal or a shield gain is negati
 
 In some cases such as possible deck changes, gambling is often worth it. What's important is that *some* runs win, not whether *this particular run* does.
 
-You see the run's state, the possible events left on this floor, a statistics report (the whole run and the stretch since your last direction), the player's decisions outside encounters since your last direction, the latest run summary, your earlier directions, and the player's top-level memory index (with the number of child memories shown). You do not see the player's reasoning or the turn-by-turn conversation. The statistics are the evidence; say what they show and what they can't show.
+You see the run's state, the possible events left on this floor, a statistics report (the whole run and the stretch since your last direction), the player's decisions outside encounters since your last direction, the latest run summary, your earlier directions, and the player's top-level memory index (with the number of child memories shown). The player's reasoning isn't initially shown, but you can read it per decision with `read_reasoning {seqs}`.
 
 ## What to audit
 
@@ -31,6 +31,7 @@ Pick the few that matter most now.
 
 - `search_memories {path, criteria}`: finds the notes under `path` that match the criteria, and returns their text. An empty `path` searches only a random sample of all notes; give a path (e.g. `cards`) to search a whole subtree. You may call it up to 8 times.
 - `read_memories {paths}`: returns the full text of the given notes.
+- `read_reasoning {seqs}`: returns the player's reasoning and answer for each decision number, at most 10 per call.
 - `give_direction {direction}`: your final answer. Call it once when you're done.
 
 ## Output

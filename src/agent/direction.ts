@@ -33,6 +33,7 @@ export const SEARCH_MEMORIES = "search_memories";
 export const READ_MEMORIES = "read_memories";
 export const GIVE_DIRECTION = "give_direction";
 export const GIVE_MEMORY_AUDIT = "give_memory_audit";
+export const READ_REASONING = "read_reasoning";
 
 // The first line of the director's request. The viewer and the stub model tell it by its system prompt, not by this line.
 export const DIRECTION_REQUEST_HEADING = "## Direction request";
@@ -42,6 +43,17 @@ export const MEMORY_AUDIT_REQUEST_HEADING = "## Memory audit request";
 
 // The most characters of memory text one tool result carries (search_memories and read_memories).
 export const TOOL_RESULT_CHARS = 30000;
+
+// The most characters of one decision's reasoning and answer that read_reasoning returns, and the most decisions one call reads.
+export const DECISION_REASONING_CHARS = 6000;
+const MAX_REASONING_SEQS = 10;
+
+// The player's reasoning and answer text of one accepted move, as the director reads it through read_reasoning. Each is null
+// when the reply had none.
+export interface PlayerReasoning {
+  reasoning: string | null;
+  content: string | null;
+}
 
 // The text of the system prompt files of the director, of the memory auditor and of the memory search (direction.promptFiles,
 // direction.auditPromptFiles and direction.searchPromptFile, read by the caller).
@@ -96,6 +108,9 @@ export interface DirectionRequest {
   // The run's deck when the decisions section starts: when the last direction was given, or the run's first deck before the
   // first direction. Only the director sees it. Null when unknown.
   startDeck: readonly CardView[] | null;
+  // The player's reasoning and answer text of each accepted decision of the run, by decision seq. Only the director sees it,
+  // through read_reasoning.
+  reasoning: ReadonlyMap<number, PlayerReasoning>;
 }
 
 // A given direction (text is what the player gets: the director's text with the audit items merged in), with the
@@ -306,7 +321,7 @@ function directorSpec(request: DirectionRequest, deps: DirectionDeps): SessionSp
     searchKind: "memory_search",
     systemPrompt: deps.prompts.system,
     userMessage: directionMessage(request, deps.store, deps.config.direction.decisionLogChars),
-    tools: deps.store === null ? [GIVE_TOOL] : [SEARCH_TOOL, READ_TOOL, GIVE_TOOL],
+    tools: deps.store === null ? [READ_REASONING_TOOL, GIVE_TOOL] : [SEARCH_TOOL, READ_TOOL, READ_REASONING_TOOL, GIVE_TOOL],
     final: { spec: GIVE_TOOL, parse: directionText, refused: GIVE_REFUSED, noun: "direction" },
   };
 }
@@ -330,7 +345,7 @@ function auditorSpec(request: DirectionRequest, deps: DirectionDeps, store: Memo
 // notes below each note.
 export function directionMessage(request: DirectionRequest, store: MemoryStore | null, decisionLogChars: number): string {
   const sections = [
-    `${DIRECTION_REQUEST_HEADING}\n\nReview the player's run and answer by calling ${GIVE_DIRECTION}. The statistics are the evidence; the player's reasoning is not shown to you.`,
+    `${DIRECTION_REQUEST_HEADING}\n\nReview the player's run and answer by calling ${GIVE_DIRECTION}. The statistics are the evidence; the player's reasoning is not shown to you, but it can be read on demand with ${READ_REASONING}.`,
     ...directionSections(request, decisionLogChars).map((section) => section.text),
   ];
   if (store !== null) {
@@ -701,6 +716,7 @@ const AUDIT_REFUSED = `${GIVE_MEMORY_AUDIT} needs items: a list of strings, empt
 const NO_MEMORY_TOOLS = "The memory tools are off in this run.";
 const SEARCH_ARGUMENTS = `${SEARCH_MEMORIES} needs path (text; empty for a random sample of all memories) and criteria (text).`;
 const READ_ARGUMENTS = `${READ_MEMORIES} needs paths: a list of memory paths.`;
+const REASONING_ARGUMENTS = `${READ_REASONING} needs seqs: a list of decision numbers (the #N in the statistics).`;
 // The most tool calls one reply runs: a backstop against a flood of searches. The most seen in 377 normal replies was 6.
 const MAX_TOOL_CALLS_PER_REPLY = 8;
 const DUPLICATE_CALL = "Skipped: a duplicate of an earlier call in this reply.";
@@ -731,6 +747,21 @@ const READ_TOOL: ToolSpec = {
       paths: { type: "array", items: { type: "string" }, description: "The paths of the memories to read." },
     },
     required: ["paths"],
+    additionalProperties: false,
+  },
+};
+
+const READ_REASONING_TOOL: ToolSpec = {
+  name: READ_REASONING,
+  description:
+    "Read the player's reasoning and answer for each decision, by its number (the #N in the statistics). " +
+    `At most ${String(MAX_REASONING_SEQS)} numbers per call.`,
+  parameters: {
+    type: "object",
+    properties: {
+      seqs: { type: "array", items: { type: "integer" }, description: "The decision numbers to read." },
+    },
+    required: ["seqs"],
     additionalProperties: false,
   },
 };
@@ -919,9 +950,25 @@ class Conversation<T> {
         return this.search(args);
       case READ_MEMORIES:
         return this.read(args);
+      case READ_REASONING:
+        // Only the director has the tool; the memory auditor's call is an unknown tool.
+        return this.spec.kind === "direction" ? this.readReasoning(args) : this.unknownTool(call.name);
       default:
-        return `Unknown tool: ${call.name}. Call ${this.spec.final.spec.name} with your ${this.spec.final.noun}.`;
+        return this.unknownTool(call.name);
     }
+  }
+
+  private unknownTool(name: string): string {
+    return `Unknown tool: ${name}. Call ${this.spec.final.spec.name} with your ${this.spec.final.noun}.`;
+  }
+
+  // The player's reasoning and answer text of the decisions named. Bad arguments are answered with their help text.
+  private readReasoning(args: unknown): string {
+    const seqs = seqsArguments(args);
+    if (seqs === null) {
+      return REASONING_ARGUMENTS;
+    }
+    return reasoningResult(seqs, this.request.reasoning);
   }
 
   // Finds the memories under a path that match the criteria. An empty path searches a random sample of every memory with
@@ -1139,6 +1186,61 @@ function memoryBlock(memory: Memory): string {
   return `### ${memory.path}: ${memory.title}\n\n${text}`;
 }
 
+// The reasoning of the decisions named, one block each in the order given, within TOOL_RESULT_CHARS. The decisions with no
+// reasoning recorded are named, and so are the ones that do not fit and the ones past the per-call limit.
+function reasoningResult(seqs: readonly number[], reasoning: ReadonlyMap<number, PlayerReasoning>): string {
+  const blocks: string[] = [];
+  const missing: number[] = [];
+  const dropped: number[] = [];
+  let size = 0;
+  for (const seq of seqs.slice(0, MAX_REASONING_SEQS)) {
+    const entry = reasoning.get(seq);
+    if (entry === undefined) {
+      missing.push(seq);
+      continue;
+    }
+    const block = reasoningBlock(seq, entry);
+    if (size + block.length > TOOL_RESULT_CHARS) {
+      dropped.push(seq);
+      continue;
+    }
+    blocks.push(block);
+    size += block.length + BLOCK_GAP.length;
+  }
+  const notes: string[] = [];
+  if (missing.length > 0) {
+    notes.push(`No reasoning recorded for: ${seqList(missing)}.`);
+  }
+  if (dropped.length > 0) {
+    notes.push(`Not shown, the result is capped at ${String(TOOL_RESULT_CHARS)} characters: ${seqList(dropped)}.`);
+  }
+  const unread = seqs.slice(MAX_REASONING_SEQS);
+  if (unread.length > 0) {
+    notes.push(`Not read, at most ${String(MAX_REASONING_SEQS)} decisions are read per call: ${seqList(unread)}.`);
+  }
+  return [...blocks, ...notes].join("\n\n");
+}
+
+// One decision's reasoning as a block: its heading, the reasoning ("(none recorded)" when there is none), then the answer text
+// when there is one. A block longer than DECISION_REASONING_CHARS keeps its end (the conclusion and the answer), with a note of how much was shown.
+function reasoningBlock(seq: number, entry: PlayerReasoning): string {
+  const sections = [`Reasoning:\n${entry.reasoning ?? "(none recorded)"}`];
+  if (entry.content !== null) {
+    sections.push(`Answer:\n${entry.content}`);
+  }
+  const body = sections.join("\n\n");
+  const shown =
+    body.length <= DECISION_REASONING_CHARS
+      ? body
+      : `(Truncated: the last ${String(DECISION_REASONING_CHARS)} of ${String(body.length)} characters shown.)\n\n${body.slice(-DECISION_REASONING_CHARS)}`;
+  return `### #${String(seq)}\n\n${shown}`;
+}
+
+// The decision numbers as a list: "#3, #4".
+function seqList(seqs: readonly number[]): string {
+  return seqs.map((seq) => `#${String(seq)}`).join(", ");
+}
+
 function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
@@ -1176,6 +1278,16 @@ function pathsArguments(args: unknown): string[] | null {
     return null;
   }
   return paths;
+}
+
+// The decision numbers of a read_reasoning call: a non-empty list of whole numbers, each once, in the order given. Null when
+// seqs is not such a list.
+function seqsArguments(args: unknown): number[] | null {
+  const seqs = argumentsRecord(args)?.seqs;
+  if (!Array.isArray(seqs) || seqs.length === 0 || !seqs.every((seq): seq is number => Number.isInteger(seq) && seq > 0)) {
+    return null;
+  }
+  return [...new Set(seqs)];
 }
 
 // The direction in a give_direction call: its trimmed text, or null when it has none.

@@ -3,7 +3,7 @@ import type { ChatMessage, ChatModel, ChatRequest, ChatResult, ToolCall } from "
 import type { ActResult, HitOdds, Observation, RunState } from "../protocol/index.js";
 import { estimatePromptTokens } from "../chat/tokens.js";
 import type { AgentConfig } from "./config.js";
-import { GIVE_DIRECTION, GIVE_MEMORY_AUDIT, SEARCH_MEMORIES } from "./direction.js";
+import { GIVE_DIRECTION, GIVE_MEMORY_AUDIT, READ_REASONING, SEARCH_MEMORIES } from "./direction.js";
 import { SUMMARY_TOOL_NOTE, SUMMARY_TOOL_RETRY_NOTE } from "./prompt.js";
 import { chooseActionTool, viewCardsTool } from "./tool.js";
 import {
@@ -731,12 +731,43 @@ describe("runAgentRun: direction", () => {
     });
     expect(out.summary.outcome).toBe("won");
     expect(out.recorder.turns.map((turn) => turn.kind)).toEqual(["move", "direction", "move"]);
-    expect(requestAt(out.model, 1).tools.map((tool) => tool.name)).toEqual([GIVE_DIRECTION]);
+    expect(requestAt(out.model, 1).tools.map((tool) => tool.name)).toEqual([READ_REASONING, GIVE_DIRECTION]);
     expect(String(messagesAt(out.model, 1).at(-1)?.content)).toContain("### Card effect rates");
     expect(String(messagesAt(out.model, 2).at(-1)?.content)).toContain("## Direction\nPlay safer.");
     expect(directionEvents(out)).toEqual([{ type: "direction", seq: 1, text: "Play safer." }]);
     // With memory off there is no memory audit to wait for.
     expect(out.viewer.events.some((event) => event.type === "direction_waiting")).toBe(false);
+  });
+
+  it("lets the director read the reasoning of an accepted decision, with read_reasoning", async () => {
+    const out = await run({
+      config: enabled,
+      waits: [makeObservation(1, ["a", "b"])],
+      replies: [
+        toolReply("a", { promptTokens: 320, reasoning: "The foresight shows a 21 next." }),
+        callReply(READ_REASONING, { seqs: [1] }),
+        callReply(GIVE_DIRECTION, { direction: "Go." }),
+        toolReply("a"),
+      ],
+      acts: [actOk(makeObservation(2, ["a", "b"])), actOk(terminal(3, "run_won"))],
+    });
+    expect(out.summary.outcome).toBe("won");
+    expect(String(messagesAt(out.model, 2).at(-1)?.content)).toBe("### #1\n\nReasoning:\nThe foresight shows a 21 next.");
+  });
+
+  it("answers read_reasoning for a decision whose reply had no reasoning or answer text with no reasoning recorded", async () => {
+    const out = await run({
+      config: enabled,
+      waits: [makeObservation(1, ["a", "b"])],
+      replies: [
+        toolReply("a", { promptTokens: 320 }),
+        callReply(READ_REASONING, { seqs: [1] }),
+        callReply(GIVE_DIRECTION, { direction: "Go." }),
+        toolReply("a"),
+      ],
+      acts: [actOk(makeObservation(2, ["a", "b"])), actOk(terminal(3, "run_won"))],
+    });
+    expect(String(messagesAt(out.model, 2).at(-1)?.content)).toBe("No reasoning recorded for: #1.");
   });
 
   it("discards a director reply that repeats itself, records it as a turn of its own, and asks the director again", async () => {
