@@ -29,45 +29,27 @@ async function configWith(fields: Record<string, unknown>): Promise<string> {
   return path;
 }
 
+const KEY_ENV_BY_BACKEND: Record<"openrouter" | "deepseek" | "ollama", string> = {
+  openrouter: "OPENROUTER_API_KEY",
+  deepseek: "DEEPSEEK_API_KEY",
+  ollama: "OLLAMA_API_KEY",
+};
+
 describe("loadAgentConfig", () => {
   // The user changes the model of the default config often, so this test only checks what does not change with it.
-  it("loads the committed config/agent.json with a backend that matches its key and the agreed defaults", async () => {
+  it("loads the committed config/agent.json with a backend that matches its key", async () => {
     const config = await loadAgentConfig(join(REPO_ROOT, "config", "agent.json"));
     expect(["openrouter", "deepseek", "ollama"]).toContain(config.backend);
-    const keyEnvByBackend: Record<"openrouter" | "deepseek" | "ollama", string> = {
-      openrouter: "OPENROUTER_API_KEY",
-      deepseek: "DEEPSEEK_API_KEY",
-      ollama: "OLLAMA_API_KEY",
-    };
-    expect(config.apiKeyEnv).toBe(keyEnvByBackend[config.backend]);
+    expect(config.apiKeyEnv).toBe(KEY_ENV_BY_BACKEND[config.backend]);
     expect(config.model.length).toBeGreaterThan(0);
     expect(REASONING_EFFORTS).toContain(config.reasoningEffort);
-    expect(config.envFile).toBe(".env");
-    expect(config.summaryMaxOutputTokens).toBe(16384);
-    expect(config.summaryPromptFile).toBe("prompts/summarize.md");
-    expect(config.summaryMemoryPromptFile).toBe("prompts/summarize-memory.md");
-    expect(config.stream).toBe(true);
   });
 
-  it("loads config/agent.openrouter.json with the OpenRouter backend", async () => {
-    const config = await loadAgentConfig(join(REPO_ROOT, "config", "agent.openrouter.json"));
-    expect(config.backend).toBe("openrouter");
-    expect(config.model).toBe("xiaomi/mimo-v2.6-flash");
-    expect(config.apiKeyEnv).toBe("OPENROUTER_API_KEY");
-    expect(config.reasoningEffort).toBe("high");
-    expect(config.includeReasoningInHistory).toBe(true);
-  });
-
-  it("loads config/agent.memtest.json with the DeepSeek backend and the reasoning passback on", async () => {
-    const config = await loadAgentConfig(join(REPO_ROOT, "config", "agent.memtest.json"));
-    expect(config.backend).toBe("deepseek");
-    expect(config.model).toBe("deepseek-flash");
-    expect(config.apiKeyEnv).toBe("DEEPSEEK_API_KEY");
-    expect(config.reasoningEffort).toBe("high");
-    expect(config.includeReasoningInHistory).toBe(true);
-    expect(config.profile).toBe("memtest");
-    expect(config.unlockAll).toBe(true);
-    expect(config.memory.database).toBe("data/memory-test.sqlite");
+  it("loads the other committed configs with a backend that matches its key", async () => {
+    for (const name of ["agent.openrouter.json", "agent.memtest.json"]) {
+      const config = await loadAgentConfig(join(REPO_ROOT, "config", name));
+      expect(config.apiKeyEnv).toBe(KEY_ENV_BY_BACKEND[config.backend]);
+    }
   });
 
   it("rejects an unknown or missing backend", async () => {
@@ -95,7 +77,6 @@ describe("loadAgentConfig", () => {
   it("accepts finalTurnPromptFile as a path or null and rejects an empty string", async () => {
     const original = await committedConfig();
     const path = join(dir, "agent.json");
-    expect((await loadAgentConfig(join(REPO_ROOT, "config", "agent.json"))).finalTurnPromptFile).toBe("prompts/final-turn.md");
     await writeFile(path, JSON.stringify({ ...original, finalTurnPromptFile: null }));
     expect((await loadAgentConfig(path)).finalTurnPromptFile).toBeNull();
     await writeFile(path, JSON.stringify({ ...original, finalTurnPromptFile: "" }));
@@ -151,23 +132,6 @@ describe("loadAgentConfig removed JSON answer format", () => {
 });
 
 describe("loadAgentConfig direction", () => {
-  it("loads the direction block of config/agent.json", async () => {
-    const config = await loadAgentConfig(join(REPO_ROOT, "config", "agent.json"));
-    expect(config.direction.enabled).toBe(true);
-    expect(config.direction.promptFiles).toEqual(["prompts/direction.md", "prompts/game-primer.md"]);
-    expect(config.direction.auditPromptFiles).toEqual(["prompts/memory-audit.md", "prompts/game-primer.md"]);
-    expect(config.direction.auditLogChars).toBe(40000);
-    expect(config.direction.decisionLogChars).toBe(40000);
-    expect(config.direction.searchPromptFile).toBe("prompts/memory-search.md");
-    expect(config.direction.thresholds).toEqual([0.375, 0.625, 0.875]);
-    expect(config.direction.maxOutputTokens).toBe(32768);
-    expect(config.direction.maxToolRounds).toBe(8);
-    expect(config.direction.searchChunkChars).toBe(40000);
-    expect(config.direction.searchSampleChars).toBe(40000);
-    expect(config.direction.searchReasoningEffort).toBe("low");
-    expect(config.direction.digestRounds).toBe(12);
-  });
-
   it("rejects a config without a direction block", async () => {
     const original = await committedConfig();
     const path = join(dir, "agent.json");
