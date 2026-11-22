@@ -207,10 +207,11 @@ func _append_sleeve_actions(ctx: Dictionary, actions: Array[Dictionary]) -> void
 	var player = _player(ctx)
 	if player == null or _jimbo_blocked(ctx):
 		return
-	for index in player.sleeve_pile.size():
-		if not _can_play_from_sleeve(ctx, player.sleeve_pile[index]):
+	var hand: Array = ctx["views"].valid_cards(player.sleeve_pile)
+	for index in hand.size():
+		var card = hand[index]
+		if not _can_play_from_sleeve(ctx, card):
 			continue
-		var card = player.sleeve_pile[index]
 		var cost := "free" if bool(card.is_foil) else ADVANTAGE_COST_LABEL
 		actions.append({
 			"id": PLAY_HAND_PREFIX + str(index),
@@ -220,9 +221,12 @@ func _append_sleeve_actions(ctx: Dictionary, actions: Array[Dictionary]) -> void
 
 func _sleeve_card(ctx: Dictionary, index: int) -> Variant:
 	var player = _player(ctx)
-	if player == null or index < 0 or index >= player.sleeve_pile.size():
+	if player == null:
 		return null
-	return player.sleeve_pile[index] if is_instance_valid(player.sleeve_pile[index]) else null
+	var hand: Array = ctx["views"].valid_cards(player.sleeve_pile)
+	if index < 0 or index >= hand.size():
+		return null
+	return hand[index]
 
 
 func _can_play_from_sleeve(ctx: Dictionary, card: Variant) -> bool:
@@ -244,17 +248,20 @@ func _can_play_from_sleeve(ctx: Dictionary, card: Variant) -> bool:
 func _append_play_pile_actions(ctx: Dictionary, actions: Array[Dictionary]) -> void:
 	var player = _player(ctx)
 	var opponent = _opponent(ctx)
+	var views = ctx["views"]
 	if player != null:
-		for index in player.play_pile.size():
-			var card = player.play_pile[index]
+		var own_pile: Array = views.valid_cards(player.play_pile)
+		for index in own_pile.size():
+			var card = own_pile[index]
 			if _can_activate(ctx, card):
 				actions.append({
 					"id": ACTIVATE_PLAY_PREFIX + str(index),
 					"label": "Use %s (%s)" % [card.get_card_name(), ADVANTAGE_COST_LABEL],
 				})
 	if opponent != null:
-		for index in opponent.play_pile.size():
-			var card = opponent.play_pile[index]
+		var their_pile: Array = views.valid_cards(opponent.play_pile)
+		for index in their_pile.size():
+			var card = their_pile[index]
 			if _can_activate(ctx, card):
 				actions.append({
 					"id": ACTIVATE_OPPONENT_PLAY_PREFIX + str(index),
@@ -263,9 +270,12 @@ func _append_play_pile_actions(ctx: Dictionary, actions: Array[Dictionary]) -> v
 
 
 func _emit_play_pile(ctx: Dictionary, side: Variant, index: int) -> bool:
-	if side == null or index < 0 or index >= side.play_pile.size() or not is_instance_valid(side.play_pile[index]):
+	if side == null:
 		return false
-	var card = side.play_pile[index]
+	var pile: Array = ctx["views"].valid_cards(side.play_pile)
+	if index < 0 or index >= pile.size():
+		return false
+	var card = pile[index]
 	var legal := _can_activate(ctx, card)
 	if legal:
 		# The bridge's own Exploit. The game does not say which effect ran, and the bridge cannot watch the click
@@ -309,18 +319,26 @@ func _emit_click(card: Variant, legal: bool) -> bool:
 # the game says so and the owner's draw pile has cards. The opponent's charms are not offered: the recipe
 # does not verify that a human can click them.
 func _append_charm_actions(ctx: Dictionary, actions: Array[Dictionary]) -> void:
+	var player = _player(ctx)
+	if player == null or player.draw_pile.is_empty():
+		return
 	var views = ctx["views"]
-	var charms := _clickable_charms(ctx)
+	var charms := _player_charms(ctx)
 	for index in charms.size():
+		if not views.charm_is_clickable(charms[index]):
+			continue
 		actions.append({
 			"id": ACTIVATE_CHARM_PREFIX + str(index),
-			"label": "Use %s (no cost)" % views.charm_view(charms[index], _player(ctx)).get("name", "a charm"),
+			"label": "Use %s (no cost)" % views.charm_view(charms[index], player).get("name", "a charm"),
 		})
 
 
 func _emit_charm(ctx: Dictionary, index: int) -> bool:
-	var charms := _clickable_charms(ctx)
-	if index < 0 or index >= charms.size():
+	var player = _player(ctx)
+	if player == null or player.draw_pile.is_empty():
+		return false
+	var charms := _player_charms(ctx)
+	if index < 0 or index >= charms.size() or not ctx["views"].charm_is_clickable(charms[index]):
 		return false
 	# The bridge's own charm click. The game does not say which effect ran, so the cause of a value change from
 	# it is recorded here.
@@ -340,24 +358,23 @@ func _note_own_click(ctx: Dictionary, card_or_charm: Object, is_player: bool) ->
 	game_log.note_own_click(card_or_charm, is_player)
 
 
-# Player charms in the order of the controller's list, filtered to the clickable ones. Empty when the
-# draw pile is empty, since the click would then be a wasted no-op.
-func _clickable_charms(ctx: Dictionary) -> Array:
+# Player charms in the order of the controller's lucky_charm_list, valid ones only. This is the list the observation
+# shows as encounter.player.luckyCharms (Observer._side_charms), so an activate_charm index is the charm's position in it.
+func _player_charms(ctx: Dictionary) -> Array:
+	var charms: Array = []
 	var player = _player(ctx)
-	var views = ctx["views"]
-	if player == null or player.draw_pile.is_empty() or not is_instance_valid(player):
-		return []
+	if player == null:
+		return charms
 	var controller = player.get_node_or_null(LUCKY_CHARM_CONTROLLER_NODE)
 	if controller == null:
-		return []
+		return charms
 	var charm_list: Variant = controller.get("lucky_charm_list")
-	var clickable: Array = []
 	if typeof(charm_list) != TYPE_ARRAY:
-		return clickable
+		return charms
 	for charm in charm_list:
-		if is_instance_valid(charm) and views.charm_is_clickable(charm):
-			clickable.append(charm)
-	return clickable
+		if is_instance_valid(charm):
+			charms.append(charm)
+	return charms
 
 
 # Relics. Only 001 Bargaining Chip (chips) and 002 Chipotle Pepper (damage) are clickable. Chipotle is

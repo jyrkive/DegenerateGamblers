@@ -193,11 +193,20 @@ func sorted_card_views(cards: Array, reverse: bool) -> Array[Dictionary]:
 	return views
 
 
-func card_views(cards: Array) -> Array[Dictionary]:
-	var views: Array[Dictionary] = []
+# The cards of a pile that are valid instances, in pile order. The observation numbers cards over this list, so an
+# action's index is the card's position in the observed pile.
+func valid_cards(cards: Array) -> Array:
+	var valid: Array = []
 	for card in cards:
 		if is_instance_valid(card):
-			views.append(card_view(card, false))
+			valid.append(card)
+	return valid
+
+
+func card_views(cards: Array) -> Array[Dictionary]:
+	var views: Array[Dictionary] = []
+	for card in valid_cards(cards):
+		views.append(card_view(card, false))
 	return views
 
 

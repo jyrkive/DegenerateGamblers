@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { z } from "zod";
+import type { ReplLimits } from "../repl/session.js";
 
 export const REASONING_EFFORTS = ["max", "xhigh", "high", "medium", "low", "minimal", "none"] as const;
 
@@ -26,6 +27,61 @@ export const memoryConfigSchema = z
   .strict();
 
 export type MemoryConfig = z.infer<typeof memoryConfigSchema>;
+
+// The REPL player (architecture.md section 5.17). database is the environment store's file. memoryLimitMb is the sandbox's heap,
+// scriptCpuMs the CPU time and scriptWallMs the wall time of one script (less the time its acts took). maxScriptsPerReply is
+// the run_code calls one reply runs, and maxIdleScripts the scripts in a row that act nothing before the run ends.
+// maxActsPerScript is the acts one script may make (null is no limit) and maxPickerChain the picks one action may chain.
+// maxCodeChars is the longest code of one call, maxOutputChars the cap of a tool result, maxConsoleEntries the console
+// entries one script keeps and sleepMaxMs the longest sleep. envMaxEntryBytes and envMaxTotalBytes cap one stored value and
+// the whole environment store.
+export const replConfigSchema = z
+  .object({
+    database: z.string().min(1),
+    memoryLimitMb: z.number().int().min(16),
+    scriptCpuMs: z.number().int().min(100),
+    scriptWallMs: z.number().int().min(1000),
+    maxScriptsPerReply: z.number().int().min(1),
+    maxIdleScripts: z.number().int().min(1),
+    maxActsPerScript: z.number().int().min(1).nullable(),
+    maxPickerChain: z.number().int().min(1),
+    maxCodeChars: z.number().int().min(1000),
+    maxOutputChars: z.number().int().min(1000),
+    maxConsoleEntries: z.number().int().min(1),
+    sleepMaxMs: z.number().int().min(1),
+    envMaxEntryBytes: z.number().int().min(1024),
+    envMaxTotalBytes: z.number().int().min(1024),
+  })
+  .strict()
+  .superRefine((value, context) => {
+    if (value.envMaxTotalBytes < value.envMaxEntryBytes) {
+      context.addIssue({
+        code: "custom",
+        path: ["envMaxTotalBytes"],
+        message: "must not be less than envMaxEntryBytes",
+      });
+    }
+  });
+
+export type ReplConfig = z.infer<typeof replConfigSchema>;
+
+// The repl block replay fills in for a stored config that predates the REPL player, and the values config/agent.json ships.
+export const DEFAULT_REPL_CONFIG: ReplConfig = {
+  database: "data/repl.sqlite",
+  memoryLimitMb: 128,
+  scriptCpuMs: 2000,
+  scriptWallMs: 120000,
+  maxScriptsPerReply: 4,
+  maxIdleScripts: 10,
+  maxActsPerScript: null,
+  maxPickerChain: 10,
+  maxCodeChars: 20000,
+  maxOutputChars: 12000,
+  maxConsoleEntries: 200,
+  sleepMaxMs: 10000,
+  envMaxEntryBytes: 65536,
+  envMaxTotalBytes: 1048576,
+};
 
 // The direction agent (architecture.md section 5.16). It uses the backend of the player. model and reasoningEffort are the
 // director's, auditModel and auditReasoningEffort the memory auditor's, and searchModel the memory search's (the search's
@@ -184,6 +240,7 @@ export const agentConfigSchema = z
     windowed: z.boolean(),
     viewer: viewerConfigSchema,
     memory: memoryConfigSchema,
+    repl: replConfigSchema,
     direction: directionConfigSchema,
   })
   .strict()
@@ -200,6 +257,20 @@ export const agentConfigSchema = z
 
 export type AgentConfig = z.infer<typeof agentConfigSchema>;
 export type ViewerConfig = AgentConfig["viewer"];
+
+// The sandbox limits of a config's repl block (session.ts ReplLimits). The rest of the block is read by the loop and the store.
+export function replLimits(config: ReplConfig): ReplLimits {
+  return {
+    memoryLimitMb: config.memoryLimitMb,
+    scriptCpuMs: config.scriptCpuMs,
+    scriptWallMs: config.scriptWallMs,
+    maxActsPerScript: config.maxActsPerScript,
+    maxPickerChain: config.maxPickerChain,
+    maxOutputChars: config.maxOutputChars,
+    maxConsoleEntries: config.maxConsoleEntries,
+    sleepMaxMs: config.sleepMaxMs,
+  };
+}
 
 // The manual play viewer (the launch command) reads only the port and the frame rate of the viewer object. Its other
 // keys belong to the agent and are not checked here.

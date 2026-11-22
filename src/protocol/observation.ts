@@ -99,6 +99,9 @@ export const decisionSchema = z.object({
   prompt: z.string(),
   actions: z.array(legalActionSchema),
   options: z.array(optionViewSchema).optional(),
+  // The id that picks each option, parallel to options, or null when no offered action picks it. Sent only by the handlers
+  // whose action index is not the option's position (architecture.md section 3). Read by the REPL host.
+  optionActions: z.array(z.string().nullable()).optional(),
   shownCards: z.array(shownCardsSchema).optional(),
   offers: z.array(offerSchema).optional(),
 });

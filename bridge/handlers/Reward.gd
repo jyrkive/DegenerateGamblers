@@ -27,22 +27,29 @@ func decision(ctx: Dictionary) -> Dictionary:
 	var chips := _chips(ctx)
 	var actions: Array[Dictionary] = []
 	var options: Array[Dictionary] = []
+	# An absent slot is no option, so the slot is not the option's position. optionActions gives each option's pick.
+	var option_actions: Array = []
 	for index in CARD_PROPERTIES.size():
 		var card = ui.get(CARD_PROPERTIES[index])
 		if not is_instance_valid(card) or not views.is_shown(card):
 			continue
 		options.append(views.card_view(card, false))
+		var action_id := REWARD_PREFIX + str(index)
 		# A shrouded card is taken only after it is revealed. Its real name must not be read before that.
 		if bool(card.card_shrouded):
 			var cost := _reveal_cost(ui, index)
 			if cost >= 0 and chips >= cost:
-				actions.append({"id": REWARD_PREFIX + str(index), "label": "Reveal the mystery card (costs %d chips)" % cost})
+				actions.append({"id": action_id, "label": "Reveal the mystery card (costs %d chips)" % cost})
+				option_actions.append(action_id)
+			else:
+				option_actions.append(null)
 			continue
 		var label := "Take the face-down card" if bool(card.card_facedown) else "Take " + str(card.get_card_name())
-		actions.append({"id": REWARD_PREFIX + str(index), "label": label})
+		actions.append({"id": action_id, "label": label})
+		option_actions.append(action_id)
 	if views.is_usable_button(ui.get(SKIP_BUTTON)):
 		actions.append({"id": SKIP_ACTION, "label": "Skip the rewards"})
-	return {"prompt": "Choose a reward.", "actions": actions, "options": options}
+	return {"prompt": "Choose a reward.", "actions": actions, "options": options, "optionActions": option_actions}
 
 
 # The reward cards on screen. Shrouded and face-down cards are not offered, because their identity is hidden.

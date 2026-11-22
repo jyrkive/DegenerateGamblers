@@ -15,13 +15,15 @@ import { ViewerHub, forwardGameEvent } from "../viewer/hub.js";
 import { startViewerServer, type ViewerServer } from "../viewer/server.js";
 import type { ViewerEventBody } from "../viewer/events.js";
 import { RunArtifacts, readGitCommit, readPromptFiles, type PromptFileHash } from "./artifacts.js";
-import { loadAgentConfig, type AgentConfig } from "./config.js";
+import { loadAgentConfig, replLimits, type AgentConfig } from "./config.js";
 import type { DirectionPrompts } from "./direction.js";
 import { loadEnvFileIfPresent } from "./env.js";
 import { backendLabel, createModel } from "./model.js";
 import type { RunOutcome } from "./outcome.js";
 import { runAgentRun, type RunSummary } from "./loop.js";
-import { alwaysMemoriesSection, buildSystemPrompt, memoryIndexSection } from "./prompt.js";
+import { alwaysMemoriesSection, buildSystemPrompt, memoryIndexSection, restoredEnvSection } from "./prompt.js";
+import { EnvStore } from "../repl/env-store.js";
+import { probeSandbox } from "../repl/sandbox.js";
 
 const REPO_ROOT = fileURLToPath(new URL("../../", import.meta.url));
 const DEFAULT_CONFIG_PATH = join(REPO_ROOT, "config", "agent.json");
@@ -52,6 +54,11 @@ interface AgentSetup {
 // Runs the agent loop for `runs` games in sequence, each with its own launch and artifacts folder. The viewer server
 // (when enabled) starts once, before the first launch, and serves every run. Returns the exit code.
 export async function runAgent(options: AgentOptions): Promise<number> {
+  const probe = probeSandbox();
+  if (!probe.ok) {
+    console.error(`the REPL sandbox is unavailable: ${probe.reason} (no game was launched)`);
+    return EXIT_USAGE;
+  }
   let setup: AgentSetup;
   try {
     setup = await prepareSetup(options);
@@ -74,6 +81,10 @@ export async function runAgent(options: AgentOptions): Promise<number> {
   }
 
   const memory = openMemory(setup.config);
+  const env = EnvStore.open(resolve(REPO_ROOT, setup.config.repl.database), {
+    maxEntryBytes: setup.config.repl.envMaxEntryBytes,
+    maxTotalBytes: setup.config.repl.envMaxTotalBytes,
+  });
   const choices = openChoiceHistory(logs);
   const controller = new AbortController();
   const current: { game: GameLaunch | undefined } = { game: undefined };
@@ -93,7 +104,7 @@ export async function runAgent(options: AgentOptions): Promise<number> {
   try {
     let exitCode = 0;
     for (let runIndex = 1; runIndex <= setup.runs; runIndex += 1) {
-      const outcome = await runOnce(setup, logs, memory, choices, runIndex, controller.signal, hub, (game) => {
+      const outcome = await runOnce(setup, logs, memory, env, choices, runIndex, controller.signal, hub, (game) => {
         current.game = game;
       });
       exitCode = Math.max(exitCode, exitCodeOf(outcome));
@@ -109,6 +120,7 @@ export async function runAgent(options: AgentOptions): Promise<number> {
     process.off("SIGINT", onInterrupt);
     await server?.close();
     memory?.close();
+    env.close();
     logs.close();
   }
 }
@@ -214,6 +226,7 @@ async function runOnce(
   setup: AgentSetup,
   logs: LogStore,
   memory: MemoryStore | null,
+  env: EnvStore,
   choices: ChoiceHistory | null,
   runIndex: number,
   signal: AbortSignal,
@@ -237,7 +250,8 @@ async function runOnce(
   );
   console.log(`artifacts: ${artifacts.dir}`);
   const memoryCount = memory === null ? null : memory.count();
-  const systemPrompt = memory === null ? setup.systemPrompt : buildSystemPrompt([setup.systemPrompt, memoryPromptText(memory)]);
+  const memoryTexts = memory === null ? [] : [memoryPromptText(memory)];
+  const systemPrompt = buildSystemPrompt([setup.systemPrompt, ...memoryTexts, restoredEnvSection(env.list())]);
 
   // The decision frames take the latest game frame from the hub. Frames reach the viewer only when it is enabled.
   const sink = new RunViewer({
@@ -317,6 +331,7 @@ async function runOnce(
         },
         viewer: sink,
         memory: memory === null ? null : { store: memory, runId: artifacts.id },
+        repl: { store: env, limits: replLimits(config.repl) },
         choices,
         runId: artifacts.id,
         deckCounts: () => logs.readDeckCounts(),
@@ -451,6 +466,7 @@ function exitCodeOf(outcome: RunOutcome): number {
     case "agent_error":
     case "rejections":
     case "bridge_error":
+    case "repl_idle":
       return 1;
     case "interrupted":
       return EXIT_INTERRUPTED;

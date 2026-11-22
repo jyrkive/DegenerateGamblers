@@ -21,6 +21,7 @@
 // own merged row. Card ids are three digits, so the suffix cannot collide with an id.
 import { z } from "zod";
 import type { CardStatEvent, CardView, Observation } from "../protocol/index.js";
+import { encounterKeyOf } from "./encounter-key.js";
 import { type ActInput, readLog } from "./stats.js";
 
 // The regular cards, as the user listed them (2026-11-13; ids from CardGroups.gd): the values -11 to 13 of spades, clubs,
@@ -419,15 +420,6 @@ function suitBenefits(suit: string): number {
     default:
       return 0;
   }
-}
-
-// The encounter an observation is in, as a key, or null when it is in none: the floor, the encounter count and the foe's room.
-function encounterKeyOf(observation: Observation): string | null {
-  const { run, encounter } = observation;
-  if (run === null || encounter === null) {
-    return null;
-  }
-  return `${run.floor}:${String(run.encounterCount)}:${encounter.opponent.roomId}`;
 }
 
 // Rebuilds the totals from the stored lines. A line that does not match either kind is skipped.

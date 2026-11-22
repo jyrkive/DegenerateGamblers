@@ -30,6 +30,7 @@
   "httpRetries": 5,
   "promptFiles": [
     "prompts/system.md",
+    "prompts/repl-api.md",
     "prompts/game-primer.md",
     "prompts/memory.md"
   ],
@@ -63,6 +64,22 @@
     "enabled": true,
     "database": "data/memory.sqlite",
     "maxTextChars": 2000
+  },
+  "repl": {
+    "database": "data/repl.sqlite",
+    "memoryLimitMb": 128,
+    "scriptCpuMs": 2000,
+    "scriptWallMs": 120000,
+    "maxScriptsPerReply": 4,
+    "maxIdleScripts": 10,
+    "maxActsPerScript": null,
+    "maxPickerChain": 10,
+    "maxCodeChars": 20000,
+    "maxOutputChars": 12000,
+    "maxConsoleEntries": 200,
+    "sleepMaxMs": 10000,
+    "envMaxEntryBytes": 65536,
+    "envMaxTotalBytes": 1048576
   },
   "direction": {
     "enabled": true,

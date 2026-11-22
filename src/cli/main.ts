@@ -42,6 +42,10 @@ const USAGE = `usage:
   npm run cli -- memory view [--port <n>]
   npm run cli -- memory delete <path> [<path> ...]
   npm run cli -- memory clear
+  npm run cli -- repl list [--database <path> | --config <path>]
+  npm run cli -- repl show <name> [--database <path> | --config <path>]
+  npm run cli -- repl forget <name> [--database <path> | --config <path>]
+  npm run cli -- repl clear [--database <path> | --config <path>]
   npm run cli -- choices
 
 REPL commands:
@@ -111,6 +115,11 @@ async function main(): Promise<void> {
   if (command.kind === "memory-list" || command.kind === "memory-clear" || command.kind === "memory-delete") {
     const { runMemoryCommand } = await import("./memory-commands.js");
     process.exitCode = await runMemoryCommand(command);
+    return;
+  }
+  if (command.kind === "repl-list" || command.kind === "repl-show" || command.kind === "repl-forget" || command.kind === "repl-clear") {
+    const { runReplCommand } = await import("./repl-commands.js");
+    process.exitCode = await runReplCommand(command);
     return;
   }
   if (command.kind === "choices-list") {

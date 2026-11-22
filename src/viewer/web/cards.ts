@@ -1,6 +1,9 @@
 import { clockTime } from "../format.js";
+import type { ScriptEntryView } from "../events.js";
 import {
+  clipScriptEntries,
   phaseLabel,
+  SCRIPT_OUTPUT_LINES,
   type DecisionCard,
   type DirectionCard,
   type FeedCard,
@@ -8,6 +11,8 @@ import {
   type NoticeCard,
   type ProvisionalCard,
   type ResultView,
+  type ScriptCard,
+  type ScriptFinish,
   type SetupCard,
   type SummaryCard,
 } from "../feed.js";
@@ -30,6 +35,8 @@ export function cardElement(card: FeedCard, onSelect: (seq: number) => void): HT
       return setupElement(card);
     case "provisional":
       return provisionalElement(card);
+    case "script":
+      return scriptElement(card, onSelect);
   }
 }
 
@@ -153,6 +160,84 @@ function setupElement(card: SetupCard): HTMLElement {
   const node = el("div", "card notice setup", `${clockTime(card.t)}  Harness chose: ${card.label}`);
   node.dataset.key = card.key;
   return node;
+}
+
+// A run_code call: its code, then what it did in order. While it runs its head says so. Once it ends, the head gives its
+// outcome and timings, then its output (capped at SCRIPT_OUTPUT_LINES; a call that did not run shows why), and a kill
+// reason comes last. An act or a pick row selects the decision it acted on.
+function scriptElement(card: ScriptCard, onSelect: (seq: number) => void): HTMLElement {
+  const node = el("article", "card script");
+  node.dataset.key = card.key;
+
+  const head = el("div", "card-head");
+  head.append(el("span", "", clockTime(card.t)), el("span", "", `#${String(card.seq)}`), el("span", "chip", "script"));
+  const finish = card.finished;
+  if (finish === null) {
+    head.append(el("span", "", "running…"));
+  } else {
+    head.append(el("span", finish.outcome === "ok" ? "" : "bad", outcomeText(finish.outcome)));
+    head.append(el("span", "", `cpu ${String(Math.round(finish.cpuMs))} ms · wall ${wallText(finish.wallMs)}`));
+  }
+  node.append(head, el("pre", "script-code", card.code));
+  if (finish === null) {
+    return node;
+  }
+  // A call that did not run has no entries, and its output says why.
+  const rows: ScriptEntryView[] =
+    finish.entries.length === 0 && finish.outcome === "not_run" && finish.output !== ""
+      ? [{ kind: "text", style: "notice", text: finish.output }]
+      : finish.entries;
+  const clipped = clipScriptEntries(rows, SCRIPT_OUTPUT_LINES);
+  for (const entry of clipped.entries) {
+    node.append(...scriptEntryNodes(entry, onSelect));
+  }
+  if (clipped.hiddenLines > 0) {
+    node.append(el("div", "script-line notice", `… ${String(clipped.hiddenLines)} more lines`));
+  }
+  if (finish.killReason !== null) {
+    node.append(el("div", "warn", `killed: ${finish.killReason} limit`));
+  }
+  return node;
+}
+
+function outcomeText(outcome: ScriptFinish["outcome"]): string {
+  switch (outcome) {
+    case "ok":
+      return "ok";
+    case "error":
+      return "error";
+    case "compile_error":
+      return "compile error";
+    case "killed":
+      return "killed";
+    case "not_run":
+      return "not run";
+  }
+}
+
+// The wall time in seconds with one decimal from a second on, and in whole milliseconds below.
+function wallText(ms: number): string {
+  return ms >= 1000 ? `${(ms / 1000).toFixed(1)} s` : `${String(Math.round(ms))} ms`;
+}
+
+// One entry of a script's output. An act or a pick is a row that selects its decision; its game log stays on that decision
+// card, so it is not repeated here. A text row takes its style as a class, and an error is bad.
+function scriptEntryNodes(entry: ScriptEntryView, onSelect: (seq: number) => void): HTMLElement[] {
+  switch (entry.kind) {
+    case "act":
+    case "pick": {
+      const seq = entry.seq;
+      const text = entry.kind === "pick" ? `→ on_choice: ${entry.label}` : `→ ${entry.label}`;
+      const row = el("div", "script-act", text);
+      row.addEventListener("click", (click) => {
+        click.stopPropagation();
+        onSelect(seq);
+      });
+      return [row];
+    }
+    case "text":
+      return [el("div", entry.style === "error" ? "script-line error bad" : `script-line ${entry.style}`, entry.text)];
+  }
 }
 
 function provisionalHeading(card: ProvisionalCard): string {

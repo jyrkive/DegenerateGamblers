@@ -6,12 +6,14 @@
   "scripts": {
     "build": "tsc -p .",
     "build:web": "tsc -p tsconfig.web.json && tsx src/viewer/copy-web-assets.ts",
-    "typecheck": "tsc -p . --noEmit && tsc -p tsconfig.web.json --noEmit",
+    "typecheck": "tsc -p . --noEmit && tsc -p tsconfig.web.json --noEmit && tsc -p tsconfig.tooling.json --noEmit && tsc -p src/repl/guest/tsconfig.json --noEmit",
     "lint": "eslint . --max-warnings 0",
     "test": "vitest run",
-    "cli": "npm run build:web && tsx src/cli/main.ts"
+    "cli": "npm run build:web && node --no-node-snapshot --import tsx src/cli/main.ts"
   },
   "dependencies": {
+    "isolated-vm": "6.2.0",
+    "typescript": "6.0.3",
     "zod": "4.6.7"
   },
   "devDependencies": {
@@ -20,7 +22,6 @@
     "eslint": "10.12.0",
     "globals": "17.13.0",
     "tsx": "4.23.15",
-    "typescript": "6.0.3",
     "typescript-eslint": "8.71.2",
     "vitest": "5.0.5"
   }

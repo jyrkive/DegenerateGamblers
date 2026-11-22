@@ -12,6 +12,7 @@ import {
   parseTurnRecords,
   readReplaySystemPrompt,
   replayDecision,
+  replayRefusal,
   systemPromptWithMemory,
   systemPromptWithoutMemory,
   type ReplayReport,
@@ -25,9 +26,12 @@ import type { ReplayDecisionOptions } from "./args.js";
 
 const REPO_ROOT = fileURLToPath(new URL("../../", import.meta.url));
 const REPLAY_DIR = join(OUTPUT_DIR, "replay");
+// The exit code of a run that cannot be replayed at all, such as one the REPL player made.
+const EXIT_USAGE = 2;
 
 // Replays one recorded decision through the run's model, with no game and no bridge. Returns the exit code: 1 when the
-// run, its config, the target or the key is missing, or when every model call failed.
+// run, its config, the target or the key is missing, or when every model call failed. It returns 2 for a run that has
+// script turns, which cannot be replayed.
 export async function runReplayDecision(options: ReplayDecisionOptions): Promise<number> {
   const store = LogStore.open(LOGS_DB_PATH, []);
   try {
@@ -49,6 +53,11 @@ async function replayStoredRun(store: LogStore, options: ReplayDecisionOptions):
   const stored = parseRunConfigRecord(run.config);
   const config = stored.config;
   const records = parseTurnRecords(store.readTurnLines(options.runId));
+  const refusal = replayRefusal(records);
+  if (refusal !== null) {
+    console.error(refusal);
+    return EXIT_USAGE;
+  }
   const promptFiles = await readReplaySystemPrompt(config, stored.promptFiles, REPO_ROOT);
   const systemPrompt = options.withMemory
     ? systemPromptWithMemory(promptFiles, readRunStartMemoryPrompt(config, run.startedAt), run.startedAt, stored.memoryCount)

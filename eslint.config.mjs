@@ -52,13 +52,41 @@ export default tseslint.config(
   tseslint.configs.stylisticTypeChecked,
   {
     files: ["src/**/*.ts"],
-    ignores: ["src/viewer/web/**"],
+    ignores: ["src/viewer/web/**", "src/repl/guest/**"],
     languageOptions: {
       ecmaVersion: 2023,
       sourceType: "module",
       globals: globals.node,
       parserOptions: {
         projectService: true,
+        tsconfigRootDir: import.meta.dirname,
+      },
+    },
+    rules: sharedRules,
+  },
+  {
+    // The root vitest config is typed through its own tsconfig, with the same rules.
+    files: ["vitest.config.ts"],
+    languageOptions: {
+      ecmaVersion: 2023,
+      sourceType: "module",
+      globals: globals.node,
+      parserOptions: {
+        project: ["./tsconfig.tooling.json"],
+        tsconfigRootDir: import.meta.dirname,
+      },
+    },
+    rules: sharedRules,
+  },
+  {
+    // The guest prelude runs inside the isolate: no node or browser globals, and its own tsconfig.
+    files: ["src/repl/guest/**/*.ts"],
+    languageOptions: {
+      ecmaVersion: 2023,
+      sourceType: "module",
+      globals: {},
+      parserOptions: {
+        project: ["./src/repl/guest/tsconfig.json"],
         tsconfigRootDir: import.meta.dirname,
       },
     },

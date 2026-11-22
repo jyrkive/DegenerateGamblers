@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { makeObservation } from "../agent/test-support.js";
-import type { ViewerEvent } from "./events.js";
+import type { ScriptEntryView, ViewerEvent } from "./events.js";
 import {
   applyEvent,
+  clipScriptEntries,
   currentDecision,
   decisionCards,
   emptyFeed,
@@ -14,6 +15,7 @@ import {
   selectDecision,
   statusText,
   type FeedState,
+  type ScriptCard,
 } from "./feed.js";
 
 const usage = { promptTokens: 1000, completionTokens: 200, reasoningTokens: 50, cachedTokens: 400 };
@@ -1106,5 +1108,155 @@ describe("manual runs", () => {
     expect(cards[0]?.label).toBe("Take it");
     expect(cards[0]?.result?.refusal).toBe("illegal_action");
     expect(state.touched).toEqual(["d1"]);
+  });
+});
+
+describe("run_code scripts", () => {
+  function scriptCards(state: FeedState): ScriptCard[] {
+    return state.cards.filter((card): card is ScriptCard => card.kind === "script");
+  }
+
+  function codeStarted(seq: number, callId: string, code: string, t: number): ViewerEvent {
+    return { type: "code_started", seq, callId, code, t };
+  }
+
+  function codeFinished(callId: string, overrides: Partial<Extract<ViewerEvent, { type: "code_finished" }>> = {}): ViewerEvent {
+    return {
+      type: "code_finished",
+      seq: 1,
+      callId,
+      outcome: "ok",
+      output: "",
+      entries: [],
+      cpuMs: 3,
+      wallMs: 40,
+      killReason: null,
+      env: { saved: [], forgot: [], notSaved: [] },
+      t: 5,
+      ...overrides,
+    };
+  }
+
+  it("adds a script card when a call starts, and sets the status to acting", () => {
+    const state = run(emptyFeed(), [started(), observation(1, 2), codeStarted(1, "call-1", "await hit();", 3)]);
+    expect(scriptCards(state)).toMatchObject([{ kind: "script", key: "c1", seq: 1, callId: "call-1", code: "await hit();", finished: null }]);
+    expect(state.status).toBe("acting");
+    expect(state.touched).toEqual(["c1"]);
+  });
+
+  it("fills the finish of the card with the same call id, and touches only that card", () => {
+    const state = run(emptyFeed(), [
+      started(),
+      codeStarted(1, "call-1", "console.log('hi');", 3),
+      codeFinished("call-1", {
+        output: "hi",
+        entries: [{ kind: "text", style: "console", text: "hi" }],
+        wallMs: 1200,
+        t: 4,
+      }),
+    ]);
+    expect(scriptCards(state)[0]?.finished).toEqual({
+      outcome: "ok",
+      output: "hi",
+      entries: [{ kind: "text", style: "console", text: "hi" }],
+      cpuMs: 3,
+      wallMs: 1200,
+      killReason: null,
+      env: { saved: [], forgot: [], notSaved: [] },
+    });
+    expect(state.touched).toEqual(["c1"]);
+  });
+
+  it("gives two scripts with one call id two cards, and each finish fills its own", () => {
+    const state = run(emptyFeed(), [
+      started(),
+      codeStarted(1, "call-1", "first();", 2),
+      codeFinished("call-1", { output: "one", t: 3 }),
+      codeStarted(2, "call-1", "second();", 4),
+      codeFinished("call-1", { seq: 2, output: "two", t: 5 }),
+    ]);
+    const cards = scriptCards(state);
+    expect(cards.map((card) => [card.key, card.code])).toEqual([
+      ["c1", "first();"],
+      ["c2", "second();"],
+    ]);
+    expect(cards.map((card) => card.finished?.output)).toEqual(["one", "two"]);
+  });
+
+  it("ignores a finish with no open card of its call id, including a second finish of one call", () => {
+    const state = run(emptyFeed(), [
+      started(),
+      codeStarted(1, "call-1", "x();", 2),
+      codeFinished("call-2", { output: "stray", t: 3 }),
+      codeFinished("call-1", { output: "first", t: 4 }),
+      codeFinished("call-1", { output: "second", t: 5 }),
+    ]);
+    expect(scriptCards(state)).toHaveLength(1);
+    expect(scriptCards(state)[0]?.finished?.output).toBe("first");
+    expect(state.touched).toEqual([]);
+  });
+
+  it("numbers the script cards from one in each run", () => {
+    const first = run(emptyFeed(), [started(), codeStarted(1, "call-1", "a();", 2), codeStarted(1, "call-2", "b();", 3)]);
+    expect(scriptCards(first).map((card) => card.key)).toEqual(["c1", "c2"]);
+    const second = run(first, [started(9000), codeStarted(1, "call-1", "c();", 9001)]);
+    expect(scriptCards(second).map((card) => card.key)).toEqual(["c1"]);
+  });
+
+  it("builds no script card from a list with no code events, as before", () => {
+    const state = run(emptyFeed(), [
+      started(),
+      observation(1, 2),
+      reply(1, 3),
+      { type: "answer", seq: 1, actionId: "a", label: "Hit", invalid: null, t: 4 },
+      { type: "act_result", seq: 1, accepted: true, refusal: null, text: null, lines: [], entries: [], t: 5 },
+    ]);
+    expect(state.cards.map((card) => card.kind)).toEqual(["decision"]);
+    expect(state.scripts).toBe(0);
+  });
+});
+
+describe("clipScriptEntries", () => {
+  const act = (seq: number): ScriptEntryView => ({ kind: "act", seq, actionId: "a", label: "Hit", entries: [] });
+  const text = (value: string): ScriptEntryView => ({ kind: "text", style: "console", text: value });
+  const lines = (count: number): string => {
+    const rows: string[] = [];
+    for (let i = 1; i <= count; i += 1) {
+      rows.push(`line ${String(i)}`);
+    }
+    return rows.join("\n");
+  };
+
+  it("shows everything under the cap, with nothing hidden", () => {
+    const entries = [act(1), text("a\nb")];
+    expect(clipScriptEntries(entries, 25)).toEqual({ entries, hiddenLines: 0 });
+  });
+
+  it("shows everything exactly at the cap", () => {
+    const entries = [act(1), text(lines(24))];
+    expect(clipScriptEntries(entries, 25)).toEqual({ entries, hiddenLines: 0 });
+  });
+
+  it("cuts a text entry that crosses the cap to the lines that fit", () => {
+    const clipped = clipScriptEntries([act(1), text(lines(30))], 25);
+    expect(clipped).toEqual({ entries: [act(1), text(lines(24))], hiddenLines: 6 });
+  });
+
+  it("counts an act or a pick as one line", () => {
+    const clipped = clipScriptEntries([act(1), act(2), act(3)], 2);
+    expect(clipped).toEqual({ entries: [act(1), act(2)], hiddenLines: 1 });
+  });
+
+  it("hides the whole entries after the cap is used, and counts their lines", () => {
+    const entries = [text(lines(25)), act(1), text("x\ny\nz")];
+    expect(clipScriptEntries(entries, 25)).toEqual({ entries: [text(lines(25))], hiddenLines: 4 });
+  });
+
+  it("cuts a text entry to the lines left", () => {
+    expect(clipScriptEntries([text("a\nb\nc\nd")], 2)).toEqual({ entries: [text("a\nb")], hiddenLines: 2 });
+  });
+
+  it("returns no entries and nothing hidden for no entries", () => {
+    expect(clipScriptEntries([], 25)).toEqual({ entries: [], hiddenLines: 0 });
   });
 });

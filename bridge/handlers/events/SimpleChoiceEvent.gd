@@ -107,6 +107,8 @@ func decision(ctx: Dictionary) -> Dictionary:
 	var actions: Array[Dictionary] = []
 	var options: Array[Dictionary] = []
 	var cards: Array = event.get(CARD_ARRAY)
+	# A locked or invalid card is no option, so the card's place is not the option's position. optionActions gives each option's pick.
+	var option_actions: Array = []
 	for index in cards.size():
 		var card = cards[index]
 		if not is_instance_valid(card) or bool(card.card_locked):
@@ -118,11 +120,14 @@ func decision(ctx: Dictionary) -> Dictionary:
 		if _event_name(hosted) == LAYOFFS_EVENT and LAYOFFS_OPTION_SETS.has(option_key):
 			option["cards"] = _option_cards(hosted, option_key, views)
 		options.append(option)
+		var option_action: Variant = null
 		if _is_legal(ctx, hosted, card):
-			actions.append({"id": EVENT_PREFIX + str(index + 1), "label": option_name})
+			option_action = EVENT_PREFIX + str(index + 1)
+			actions.append({"id": option_action, "label": option_name})
+		option_actions.append(option_action)
 	if _leave_method(views, hosted) != "":
 		actions.append({"id": LEAVE_ACTION, "label": "Leave"})
-	var result: Dictionary = {"prompt": "Choose one.", "actions": actions, "options": options}
+	var result: Dictionary = {"prompt": "Choose one.", "actions": actions, "options": options, "optionActions": option_actions}
 	var shown := _shown_cards(hosted, views)
 	if not shown.is_empty():
 		result["shownCards"] = shown

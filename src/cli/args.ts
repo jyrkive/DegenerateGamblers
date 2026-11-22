@@ -100,6 +100,10 @@ export type CliCommand =
   | { kind: "memory-clear" }
   | { kind: "memory-delete"; paths: string[] }
   | { kind: "memory-view"; options: MemoryViewOptions }
+  | { kind: "repl-list"; database: string | undefined; configPath: string | undefined }
+  | { kind: "repl-show"; name: string; database: string | undefined; configPath: string | undefined }
+  | { kind: "repl-forget"; name: string; database: string | undefined; configPath: string | undefined }
+  | { kind: "repl-clear"; database: string | undefined; configPath: string | undefined }
   | { kind: "choices-list" }
   | { kind: "replay-decision"; options: ReplayDecisionOptions };
 
@@ -141,6 +145,9 @@ export function parseCliArgs(argv: readonly string[]): CliCommand {
   }
   if (command === "memory") {
     return parseMemoryCommand(rest);
+  }
+  if (command === "repl") {
+    return parseReplCommand(rest);
   }
   if (command === "choices") {
     if (rest.length > 0) {
@@ -310,6 +317,46 @@ function parseMemoryDelete(args: readonly string[]): CliCommand {
     paths.push(arg);
   }
   return { kind: "memory-delete", paths };
+}
+
+// repl list|show <name>|forget <name>|clear, each with an optional --database <path> or --config <path> (the repl block's
+// database). Both is a usage error.
+function parseReplCommand(args: readonly string[]): CliCommand {
+  const [action, ...rest] = args;
+  if (action !== "list" && action !== "show" && action !== "forget" && action !== "clear") {
+    throw new Error("repl needs an action: repl list, repl show <name>, repl forget <name>, or repl clear");
+  }
+  let database: string | undefined;
+  let configPath: string | undefined;
+  const names: string[] = [];
+  for (let index = 0; index < rest.length; index += 1) {
+    const arg = rest[index] ?? "";
+    if (arg === "--database") {
+      database = readValue(rest, index, arg);
+      index += 1;
+    } else if (arg === "--config") {
+      configPath = readValue(rest, index, arg);
+      index += 1;
+    } else if (arg.startsWith("--")) {
+      throw new Error(`unknown option "${arg}"`);
+    } else {
+      names.push(arg);
+    }
+  }
+  if (database !== undefined && configPath !== undefined) {
+    throw new Error(`repl ${action} takes --database or --config, not both`);
+  }
+  if (action === "list" || action === "clear") {
+    if (names.length > 0) {
+      throw new Error(`repl ${action} takes no name, got "${names[0] ?? ""}"`);
+    }
+    return { kind: action === "list" ? "repl-list" : "repl-clear", database, configPath };
+  }
+  const [name] = names;
+  if (name === undefined || names.length !== 1) {
+    throw new Error(`repl ${action} takes one name, e.g. repl ${action} <name>`);
+  }
+  return { kind: action === "show" ? "repl-show" : "repl-forget", name, database, configPath };
 }
 
 function parseMemoryView(args: readonly string[]): CliCommand {

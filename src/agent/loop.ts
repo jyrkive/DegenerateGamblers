@@ -1,24 +1,34 @@
 import { BridgeError } from "../bridge-client/index.js";
+import { isRecorded, trackedDecisionChoices } from "../choices/choices.js";
+import { countPick, type ChoiceHistory } from "../choices/history.js";
 import { completeGuarded, type DiscardedReply } from "../chat/repetition.js";
 import { estimatePromptTokens } from "../chat/tokens.js";
 import type { ChatDelta, ChatMessage, ChatModel, ChatRequest, ChatResult, ChatUsage, ToolCall, ToolSpec } from "../chat/types.js";
-import type { ActResult, CardView, Decision, GameLogEvent, LogEntry, Observation, Phase, RunState } from "../protocol/index.js";
-import {
-  noopViewerSink,
-  type ActLogEntry,
-  type ReplyUsage,
-  type ViewerEventBody,
-  type ViewerSink,
-} from "../viewer/events.js";
-import { activeConditions, conditionsHold, isAlwaysMemory } from "../memory/conditions.js";
-import type { MemoryStore } from "../memory/store.js";
-import type { Memory, MemoryOpLog, MemoryOpOutcome, MemoryOpParse, MemoryRef } from "../memory/types.js";
-import { isRecorded, trackedDecisionChoices } from "../choices/choices.js";
-import { countPick, type ChoiceHistory } from "../choices/history.js";
 import type { ChoicePick } from "../logs/store.js";
-import { choiceHistorySection } from "../choices/prompt.js";
-import { parseToolAnswer, type ToolAnswerParse, type ViewRequest } from "./answer.js";
+import { activeConditions, conditionsHold, isAlwaysMemory } from "../memory/conditions.js";
+import { parseMemoryOps } from "../memory/ops.js";
+import type { MemoryStore } from "../memory/store.js";
+import type { Memory, MemoryOpLog, MemoryOpOutcome, MemoryRef } from "../memory/types.js";
+import type { EnvStore } from "../repl/env-store.js";
+import type { MoveRecord } from "../repl/history.js";
+import type { OutputEntry } from "../repl/output.js";
+import type { KillReason } from "../repl/sandbox.js";
+import {
+  type ActRecord as ScriptAct,
+  type CurrentState,
+  type EnvChanges,
+  type HostActResult,
+  type MemoryOp as ReplMemoryOp,
+  type ReplHost,
+  type ReplLimits,
+  ReplSession,
+  type RunEnd,
+  type ScriptOutcome,
+} from "../repl/session.js";
+import type { ActResult, CardView, Decision, GameLogEvent, LogEntry, Observation, Phase, RunState } from "../protocol/index.js";
+import { noopViewerSink, type ActLogEntry, type ReplyUsage, type ViewerEventBody, type ViewerSink } from "../viewer/events.js";
 import type { AgentConfig } from "./config.js";
+import { CardStatsTracker } from "./card-stats.js";
 import { estimateDiscardedUsage } from "./pricing.js";
 import {
   DirectionTrigger,
@@ -34,31 +44,26 @@ import {
 import type { EndedOutcome, RunOutcome, TurnKind } from "./outcome.js";
 import {
   autoLoadedSection,
+  CALL_RUN_CODE,
   directionSection,
   finalAction,
   finalPromptText,
-  finalTurnToolResult,
+  finalReAsk,
+  joinSections,
   memoryIndexSection,
-  memoryResultSection,
-  moveMessage,
-  notExecutedResult,
+  NEW_RUN,
+  notRunText,
+  ONLY_RUN_CODE,
   renderLogEntry,
-  resultSection,
+  resetMessage,
   setupSection,
-  SUMMARY_TOOL_RESULT,
-  SUMMARY_TOOL_RETRY_NOTE,
-  summaryMessage,
+  SUMMARY_NUDGE,
   summaryRequestText,
-  TOOL_TIMEOUT_RESULT,
-  toolMemoryReAskMessage,
-  toolReAskMessage,
 } from "./prompt.js";
-import { CardStatsTracker } from "./card-stats.js";
-import { pileView, type ModelViewOptions } from "./model-view.js";
+import { actLogEntries, codeFinishedEvent } from "./script-view.js";
 import { chooseDeck, chooseDifficulty, chooseWeightedDeck, type SetupChoice } from "./setup.js";
-import { parseSummaryReply } from "./summary.js";
 import { RoundStatsTracker } from "./stats.js";
-import { chooseActionTool, VIEW_CARDS, viewCardsTool } from "./tool.js";
+import { RUN_CODE, runCodeTool } from "./tool.js";
 
 // Waits after a timed-out act or wait before the run gives up on the bridge.
 export const STALL_RETRIES = 3;
@@ -77,6 +82,7 @@ export interface AgentBridge {
 
 type RefusalCode = "illegal_action" | "action_rejected";
 
+// What a turn's act did. Acts made by a script are recorded on the script, so a model turn's act is only ever not attempted.
 export type ActRecord =
   | { result: "ok"; log: string[] }
   | { result: RefusalCode | "timeout" | "error"; error: string }
@@ -90,7 +96,24 @@ export interface TurnUsage {
   costUsd: number | null;
 }
 
-// One line of turns.jsonl: one model request, including re-asks (attempt > 1). `appended` is the user message that
+// One run_code call of a reply: its code, how its script ended ("not_run" when the call was refused before it ran), what it
+// printed and what it did. The output is the tool result the model got.
+export interface ScriptRecord {
+  callId: string;
+  code: string;
+  outcome: ScriptOutcome | "not_run";
+  output: string;
+  entries: OutputEntry[];
+  acts: ScriptAct[];
+  memoryOps: MemoryOpLog[];
+  cpuMs: number;
+  wallMs: number;
+  hostMs: number;
+  killReason: KillReason | null;
+  env: EnvChanges;
+}
+
+// One line of turns.jsonl: one model request, including re-asks (attempt > 1). `appended` is the user messages that
 // opened this request; the model's reply is in `content` and, when returned, `reasoning`.
 export interface TurnRecord {
   kind: TurnKind;
@@ -104,8 +127,10 @@ export interface TurnRecord {
   reasoning: string | null;
   // The calls the reply asked for, with the raw argument text; absent when it asked for none.
   toolCalls?: readonly { name: string; arguments: string }[];
-  // The text each call of the reply got, in call order. Set only when the reply made a view_cards call, so the record
-  // shows what the view calls returned; otherwise the history's tool messages are the record.
+  // The run_code calls of the reply, in call order, with what each did; absent when the reply made none.
+  scripts?: ScriptRecord[];
+  // Old runs only: the text each tool call got, one per call, as the loop stored it before the REPL player. The loop no
+  // longer writes it; replay reads it from the old runs.
   toolResults?: string[];
   finishReason: string | null;
   usage: TurnUsage | null;
@@ -117,9 +142,9 @@ export interface TurnRecord {
   parseError: string | null;
   modelError: string | null;
   act: ActRecord;
-  // The memory ops this request's answer ran, in order; empty when none ran.
+  // The memory ops of the turn. Memory ops run inside scripts, so they are on the scripts; this list stays empty.
   memoryOps: MemoryOpLog[];
-  // The memories auto-loaded before the move, by path. Set on the move's first request only.
+  // The memories auto-loaded before the request, by path. Set on the request's first attempt only.
   memoryLoaded: string[];
   // Set on a reply the repetition guard threw away (architecture.md section 5.11), with the stream that repeated itself. Such
   // a turn counts for its cost only: its text is never replayed or sent back to the model.
@@ -129,7 +154,7 @@ export interface TurnRecord {
 // Where the loop writes its artifacts. RunArtifacts satisfies it.
 export interface RunRecorder {
   appendTurn(record: TurnRecord): Promise<void>;
-  // One entry of the run's records, kind taken from its kind field (e.g. a round's statistics, §5.16).
+  // One entry of the run's records, kind taken from its kind field (e.g. a round's statistics, section 5.16).
   appendRecord(entry: unknown): Promise<void>;
   writeDebug(data: unknown): Promise<void>;
 }
@@ -185,10 +210,9 @@ export interface AgentLoopDeps {
   log: (line: string) => void;
   // Receives the events the viewer shows. Optional: without it nothing is emitted.
   viewer?: ViewerSink;
-  // Null when memory is off: no index, no auto-load, and the ops in an answer are ignored.
+  // Null when memory is off: no index, no auto-load, and the memory host call throws.
   memory: AgentMemory | null;
-  // How often each offered choice was taken in past runs. Null when the choice history is off: the agent is then
-  // asked without the counts, and nothing is said about experimenting.
+  // How often each offered choice was taken in past runs. Null when the choice history is off.
   choices: ChoiceHistory | null;
   // Called with the choices the run made, so they can be stored for the runs to come. Optional: without it the run's
   // own picks are counted in the history it is shown, but not kept.
@@ -200,9 +224,11 @@ export interface AgentLoopDeps {
   deckCounts?: () => ReadonlyMap<string, number>;
   // A random number in [0, 1), for startingDeck mode weighted. Defaults to Math.random.
   random?: () => number;
-  // The texts of the direction agent's prompt files (architecture.md section 5.16): the director's system prompt, the memory
-  // auditor's and the memory search's. Required when config.direction.enabled is set; null otherwise.
+  // The texts of the direction agent's prompt files (architecture.md section 5.16). Required when config.direction.enabled
+  // is set; null otherwise.
   directionPrompts: DirectionPrompts | null;
+  // The REPL's environment store and its sandbox limits (config.repl). The caller opens the store and closes it.
+  repl: { store: EnvStore; limits: ReplLimits };
 }
 
 export function runAgentRun(deps: AgentLoopDeps): Promise<RunSummary> {
@@ -245,58 +271,37 @@ interface Reply {
   result: ChatResult;
 }
 
-// The answer to one decision: the reply that gave it, the action it chose, and what its memory ops did.
-interface Answered {
-  reply: Reply;
-  actionId: string;
-  label: string;
-  memory: MemoryOpOutcome[];
-  // The choose_action call that gave the answer.
-  toolCall: ToolCall;
-  // The view_cards calls of the reply; empty when it made none.
-  views: readonly ViewRequest[];
+// The result of running a reply's calls: the records of its run_code calls, and how many of them ran.
+interface CallsRun {
+  records: ScriptRecord[];
+  ran: number;
 }
 
-// What a re-ask carries into a new answer: the messages that asked, and the invalid answers counted so far. After a
-// views-only round the messages are none, because the view results are already in the history.
-interface Carried {
-  appended: ChatMessage[];
-  invalidAnswers: number;
-}
-
-// An accepted summary: its text without the memory block, and what the block's ops did.
-interface Summarized {
-  text: string;
-  memory: MemoryOpOutcome[];
-}
-
-const NOT_ATTEMPTED: ActRecord = { result: "not_attempted" };
-
-// The view of the first move after a summary: both decks and all four draw and discard piles, because the history
-// before it is gone.
-const AFTER_SUMMARY_VIEW: ModelViewOptions = { decks: true, piles: true, sleeve: true };
+// The kinds of turn that run scripts: a play turn, a summary, or the final turn.
+type CallMode = "play" | "summary" | "final";
 
 // The direction agent's state for one run (architecture.md section 5.16). The trigger marks the prompt-token thresholds
-// crossed in the current history segment, the trackers build the round statistics and the card effect rates from the
-// observations and acts, and deps is what the director's and the memory auditor's conversations run with. gameLog holds the
-// accepted moves since the last direction given, for the memory auditor (trimmed from the front to the auditLogChars
-// limit as it grows), and gameLogDropped how many moves that trimming has dropped since. decisions holds the accepted
-// decisions of the player outside encounters since the last direction given, oldest first, for the director (the render trims
-// it to decisionLogChars). startDeck is the run's deck when the decisions log starts: the run's first deck before the first
-// direction, then the deck the observation of the last direction given had. Null until a run deck is seen.
+// crossed in the current history segment, the card tracker builds the card effect rates from the observations and acts, and
+// deps is what the director's and the memory auditor's conversations run with. gameLog holds the accepted moves since the last
+// direction given, for the memory auditor (trimmed from the front to the auditLogChars limit as it grows), and gameLogDropped
+// how many moves that trimming has dropped since. decisions holds the accepted decisions of the player outside encounters
+// since the last direction given, oldest first. startDeck is the run's deck when the decisions log starts. Null until a run
+// deck is seen. reasoning keeps the player's text of each accepted act, by seq, for the director's read_reasoning tool.
 interface DirectionState {
   trigger: DirectionTrigger;
-  stats: RoundStatsTracker;
   cards: CardStatsTracker;
   deps: DirectionDeps;
   gameLog: LoggedMove[];
   gameLogDropped: number;
   decisions: PastDecision[];
   startDeck: CardView[] | null;
-  // The player's reasoning and answer text of each accepted decision, by seq, for the director's read_reasoning tool. Kept
-  // for the whole run, never reset.
   reasoning: Map<number, PlayerReasoning>;
 }
+
+const NOT_ATTEMPTED: ActRecord = { result: "not_attempted" };
+const INTERRUPTED: Stop = { outcome: "interrupted", message: "interrupted" };
+const EMPTY_ANSWER = "the answer was empty.";
+const NO_OUTPUT = "the script printed nothing.";
 
 // The phases of the decisions the director reads outside encounters. The encounter phases are covered by the statistics, and
 // the other phases are not decisions.
@@ -310,39 +315,60 @@ const DECISION_PHASES: ReadonlySet<Phase> = new Set<Phase>([
 ]);
 
 // The game log events a decision's result keeps for the director: what the move did to the deck, chips, hp and advantage.
-// The rest of the log (dialogue, phase changes, the draws of a new encounter) is noise for it.
 const DECISION_RESULT_EVENTS: ReadonlySet<GameLogEvent> = new Set<GameLogEvent>(["deck", "chips", "hp", "advantage"]);
 
-// State of one run and the play loop. The history is one growing chat: the system message, then each move's user
-// message and the model's reply. It is replaced only by a summary.
+// State of one run and the play loop. The model is never shown an observation: it reads the state through a script, and the
+// history is one growing chat of the scripts it ran. It is replaced only by a summary.
 class AgentRun {
   private readonly deps: AgentLoopDeps;
   private readonly startedAt = Date.now();
   private readonly systemMessage: ChatMessage;
   private readonly viewer: ViewerSink;
+  private readonly tools: readonly ToolSpec[] = [runCodeTool()];
+  // The round statistics of the run (section 5.16), kept in every run. They are stored as the run's records.
+  private readonly stats: RoundStatsTracker;
+  private readonly direction: DirectionState | null;
+  // The memory index the system prompt shows. A summary message repeats the index only when it has changed since.
+  private readonly indexAtStart: string | null;
+  // The choices the run has made, kept so they can be stored when the run ends.
+  private readonly picks: ChoicePick[] = [];
+  // The directions given so far, oldest first, as the player got them. A summary reset repeats the latest one.
+  private readonly directions: string[] = [];
+  // The director's own texts, oldest first: what the director is shown as its earlier directions.
+  private readonly directorTexts: string[] = [];
+  // The memory paths loaded in the current history: auto-loaded, saved, or loaded by a script. Cleared at a summary reset.
+  private readonly memoryLoaded = new Set<string>();
+  // The accepted acts of the run, oldest first, as the REPL's state shows them.
+  private readonly moves: MoveRecord[] = [];
+  private session: ReplSession | null = null;
   private history: ChatMessage[];
-  // The result text of the last act (its tool result, with the memory block of its answer). The history already holds
-  // it as a tool message, so it is repeated only in the move that follows a summary, which drops that message.
-  private pendingResult: string | null = null;
+  // The sections the next request's user message is made of, joined into one message. The first request opens with NEW_RUN.
+  private queued: string[] = [NEW_RUN];
+  // Which kind of turn is running: a play turn, a summary, or the final turn. Actions are blocked in a summary.
+  private mode: "play" | "summary" | "final" = "play";
+  // Set when the final turn's action is performed. The final turn ends then.
+  private finalDone = false;
+  private stop: Stop | null = null;
+  // The settled observation the run is on, and the REPL state built from it.
+  private observation: Observation | null = null;
+  private state: CurrentState | null = null;
+  // The seq whose choices were last counted as offered, so a screen is counted once.
+  private countedSeq = -1;
   // Set once a reply reports prompt tokens at or above summarizeAtTokens. The summary runs before the next move.
   private summarizeDue = false;
-  // The direction agent, or null when it is off. Nothing about the run is recorded for it then.
-  private readonly direction: DirectionState | null;
   // Set once a direction threshold is crossed. The direction is asked at the next move, unless a summary runs first.
   private directionDue = false;
-  // The directions given so far, oldest first, as the player got them (the director's text with the memory audit merged
-  // in). A summary reset repeats the latest one, since the history drops it.
-  private readonly directions: string[] = [];
-  // The director's own texts, oldest first, without the audit items: what the director is shown as its earlier directions.
-  private readonly directorTexts: string[] = [];
   // The seq of the last round before the last direction given (0 for none): the statistics report counts from it.
   private directionSince = 0;
   // The text of the latest summary, which the director is shown. Null before the first summary.
   private latestSummary: string | null = null;
-  // The encounter whose decks the run has shown (see encounterKey), and whether the run's decks have been shown: on the
-  // first move whose observation has a run, not on the title screen before it.
-  private encounterShown: string | null = null;
-  private runDeckShown = false;
+  // The output of the last script of play, which the summary reset repeats. Null when the last script was a summary's.
+  private lastScriptOutput: string | null = null;
+  // The memory ops of the script being run, in order.
+  private scriptMemoryOps: MemoryOpLog[] = [];
+  // Scripts in a row that act nothing, and replies in a row that were not valid.
+  private idleScripts = 0;
+  private invalidReplies = 0;
   private decisions = 0;
   private reAsks = 0;
   private rejections = 0;
@@ -352,27 +378,18 @@ class AgentRun {
   private readonly tokens: RunTokens = { prompt: 0, completion: 0, reasoning: 0, cached: 0 };
   private costUsd = 0;
   private costWarned = false;
-  private lastObservation: Observation | null = null;
   // The floors the run has entered (the stopAfterFloors limit, architecture.md section 5.1), and the last non-empty
   // run.floor they were counted from.
   private floorsEntered = 0;
   private lastFloor = "";
-  // The memory paths loaded in the current history: auto-loaded, saved, or loaded by an op. Cleared at a summary reset.
-  private readonly memoryLoaded = new Set<string>();
-  // The memory index the system prompt shows. A summary message repeats the index only when it has changed since.
-  private readonly indexAtStart: string | null;
-  // With startingDeck mode harness: the next starting-screen action is the deck, or the difficulty (or confirm) after it.
+  // With startingDeck mode harness or weighted: the next starting-screen action is the deck, or the difficulty after it.
   private setupStage: "deck" | "difficulty" = "deck";
   // Starting-screen actions taken since the last model decision. Capped at MAX_SETUP_ACTIONS_IN_A_ROW.
   private setupActions = 0;
-  // The labels of the setup actions the model has not been shown yet. The first move after setup opens with them.
+  // The labels of the setup actions the model has not been shown yet. The first request after setup opens with them.
   private pendingSetup: string[] = [];
-  // How many past runs the choice history covers.
-  private readonly choiceRuns: number;
-  // The choices the run has made, kept so they can be stored when the run ends.
-  private readonly picks: ChoicePick[] = [];
-  // The tools offered on every request of the run.
-  private readonly tools: readonly ToolSpec[];
+  // The reply that asked for the script being run, so the director's reasoning can be read from it.
+  private pendingReply: ChatResult | null = null;
 
   constructor(deps: AgentLoopDeps) {
     this.deps = deps;
@@ -380,12 +397,11 @@ class AgentRun {
     this.systemMessage = { role: "system", content: deps.systemPrompt };
     this.history = [this.systemMessage];
     this.indexAtStart = deps.memory === null ? null : memoryIndexSection(deps.memory.store.list());
-    this.choiceRuns = deps.choices?.runs ?? 0;
-    this.tools = [chooseActionTool(deps.memory !== null), viewCardsTool()];
+    this.stats = new RoundStatsTracker({ persist: (record) => deps.artifacts.appendRecord(record) });
     this.direction = this.directionState(deps);
   }
 
-  // The direction agent's state, or null when it is off. The round statistics start empty: a run's directions are not
+  // The direction agent's state, or null when it is off. The card statistics start empty: a run's directions are not
   // resumed from the log.
   private directionState(deps: AgentLoopDeps): DirectionState | null {
     const { direction } = deps.config;
@@ -398,7 +414,6 @@ class AgentRun {
     }
     return {
       trigger: new DirectionTrigger(direction.thresholds, deps.config.summarizeAtTokens),
-      stats: new RoundStatsTracker({ persist: (record) => deps.artifacts.appendRecord(record) }),
       cards: new CardStatsTracker({ persist: (record) => deps.artifacts.appendRecord(record) }),
       deps: {
         config: deps.config,
@@ -419,8 +434,7 @@ class AgentRun {
     };
   }
 
-  // Sets the start of the decisions log to the run's deck, when no start is set yet and the observation has a deck. Called on
-  // each observation, so the first deck of the run is kept until a direction is given (directionFor sets it then).
+  // Sets the start of the decisions log to the run's deck, when no start is set yet and the observation has a deck.
   private captureStartDeck(observation: Observation): void {
     const direction = this.direction;
     const deck = observation.run?.deck ?? [];
@@ -430,9 +444,19 @@ class AgentRun {
   }
 
   async run(): Promise<RunSummary> {
-    const stop = await this.play();
-    this.flushPicks();
-    return this.summarize(stop);
+    const session = new ReplSession(this.replHost(), this.deps.repl.limits, {
+      store: this.deps.repl.store,
+      runId: this.deps.runId ?? "",
+    });
+    this.session = session;
+    try {
+      const stop = await this.play();
+      this.flushPicks();
+      return this.summarize(stop);
+    } finally {
+      this.session = null;
+      await session.dispose();
+    }
   }
 
   // Hands the run's own picks to the sink, so the runs to come count this one too. A failure is logged and swallowed:
@@ -464,65 +488,184 @@ class AgentRun {
     return this.deps.signal.aborted;
   }
 
+  // The REPL's host: the state, the blocks, the run's end, the acts, a fresh observation, a sleep and the memory ops.
+  private replHost(): ReplHost {
+    return {
+      current: () => this.currentState(),
+      blocked: () => this.blockedReason(),
+      runEnd: () => this.runEnd(),
+      act: (actionId) => this.performAct(actionId),
+      observe: () => this.deps.bridge.observe(),
+      sleep: (ms) => sleepFor(ms),
+      memory: (op, args) => this.memoryHost(op, args),
+    };
+  }
+
+  private replSession(): ReplSession {
+    if (this.session === null) {
+      throw new Error("the REPL session is not open");
+    }
+    return this.session;
+  }
+
+  private settledObservation(): Observation {
+    if (this.observation === null) {
+      throw new Error("the run has no settled observation yet");
+    }
+    return this.observation;
+  }
+
+  private currentState(): CurrentState {
+    if (this.state === null) {
+      throw new Error("the run has no state yet");
+    }
+    return this.state;
+  }
+
+  // Makes an observation the run's state: the round statistics read it, its offers are counted once, and the REPL's
+  // state is rebuilt from it.
+  private setObservation(observation: Observation): void {
+    const previousSeq = this.observation?.seq ?? null;
+    this.observation = observation;
+    if (observation.seq !== previousSeq) {
+      this.emit({ type: "observation", seq: observation.seq, observation });
+    }
+    this.stats.observe(observation);
+    this.captureStartDeck(observation);
+    if (observation.seq !== this.countedSeq) {
+      this.countedSeq = observation.seq;
+      if (observation.decision !== null) {
+        this.countOffered(observation.decision, observation.run?.floor);
+      }
+    }
+    this.state = {
+      seq: observation.seq,
+      observation,
+      moves: [...this.moves],
+      rounds: [...this.stats.rounds],
+      timesTaken: this.timesTakenMap(),
+    };
+  }
+
+  // How often each offered choice was taken, by `kind:id`, for the offers of the REPL's state (null when the choice history
+  // is off).
+  private timesTakenMap(): ReadonlyMap<string, number> | null {
+    const history = this.deps.choices;
+    if (history === null) {
+      return null;
+    }
+    const taken = new Map<string, number>();
+    for (const byName of history.stats.values()) {
+      for (const stat of byName.values()) {
+        if (stat.id !== "") {
+          taken.set(`${stat.kind}:${stat.id}`, stat.taken);
+        }
+      }
+    }
+    return taken;
+  }
+
+  // The next settled observation, from the one given (an act's, say) when that is settled already, else from a wait. It
+  // becomes the run's state. A timed-out wait is retried first (recoverStall).
+  private async settleFrom(first: Observation | null): Promise<Step<Observation>> {
+    let observation: Observation | null = first;
+    for (;;) {
+      if (observation !== null && isSettled(observation)) {
+        this.setObservation(observation);
+        return { ok: true, value: observation };
+      }
+      const next = await this.awaitSettled();
+      if (!next.ok) {
+        return next;
+      }
+      observation = next.value;
+    }
+  }
+
   private async play(): Promise<Stop> {
-    const first = await this.awaitSettled();
+    const first = await this.settleFrom(null);
     if (!first.ok) {
       return first.stop;
     }
-    let observation = first.value;
     for (;;) {
-      this.lastObservation = observation;
-      this.direction?.stats.observe(observation);
-      this.captureStartDeck(observation);
-      if (this.isAborted()) {
-        return { outcome: "interrupted", message: "interrupted" };
+      if (this.stop !== null) {
+        return this.stop;
       }
-      if (observation.phase === "run_won" || observation.phase === "run_lost") {
-        return this.endRun(observation);
+      const observation = this.settledObservation();
+      const ended = endedOutcome(observation.phase);
+      if (ended !== null) {
+        return this.endRun(ended);
       }
-      if (observation.phase === "unknown") {
-        return this.dumpAndStop("the bridge reported phase unknown", observation);
-      }
-      const limitStop = this.floorLimitStop(observation);
-      if (limitStop !== null) {
-        return limitStop;
-      }
-      if (this.decisions >= this.deps.config.maxDecisions) {
-        return { outcome: "max_decisions", message: `reached ${String(this.decisions)} accepted actions` };
+      const limit = await this.stateStop(observation);
+      if (limit !== null) {
+        return limit;
       }
       const decision = observation.decision;
-      if (!observation.settled || decision === null) {
-        const next = await this.awaitSettled();
-        if (!next.ok) {
-          return next.stop;
-        }
-        observation = next.value;
-        continue;
-      }
-      if (decision.actions.length === 0) {
-        return this.dumpAndStop("the settled decision offers no actions", observation);
+      if (decision === null) {
+        return this.dumpAndStop("the settled observation has no decision", observation);
       }
       if (observation.phase === "deck_selection" && this.deps.config.startingDeck.mode !== "model") {
         const setup = await this.chooseSetup(observation, decision);
         if (!setup.ok) {
           return setup.stop;
         }
-        observation = setup.value;
         continue;
       }
       this.setupActions = 0;
-      const step = await this.decide(observation, decision);
-      if (!step.ok) {
-        return step.stop;
+      const setupText = this.takePendingSetup();
+      let loaded: string[];
+      if (this.summarizeDue) {
+        const summary = await this.summarizeHistory(observation);
+        if (!summary.ok) {
+          return summary.stop;
+        }
+        loaded = this.resetHistory(summary.value, observation, setupText, null);
+      } else {
+        if (setupText !== null) {
+          this.queued.push(setupText);
+        }
+        if (this.directionDue) {
+          const section = await this.directionFor(observation);
+          if (section !== null) {
+            this.queued.push(section);
+          }
+        }
+        const recalled = this.recall(observation);
+        if (recalled.text !== null) {
+          this.queued.push(recalled.text);
+        }
+        loaded = recalled.paths;
       }
-      observation = step.value;
+      const turn = await this.playTurn(observation, loaded);
+      if (!turn.ok) {
+        return turn.stop;
+      }
     }
+  }
+
+  // The stops that end the run before a decision is asked: an unknown phase, the floor limit, the decision limit, and a
+  // settled decision that offers nothing.
+  private async stateStop(observation: Observation): Promise<Stop | null> {
+    if (observation.phase === "unknown") {
+      return this.dumpAndStop("the bridge reported phase unknown", observation);
+    }
+    const floor = this.floorLimitStop(observation);
+    if (floor !== null) {
+      return floor;
+    }
+    if (this.decisions >= this.deps.config.maxDecisions) {
+      return { outcome: "max_decisions", message: `reached ${String(this.decisions)} accepted actions` };
+    }
+    if (observation.decision !== null && observation.decision.actions.length === 0) {
+      return this.dumpAndStop("the settled decision offers no actions", observation);
+    }
+    return null;
   }
 
   // The stopAfterFloors limit (architecture.md section 5.1). Each change of the non-empty run.floor is a floor entered,
   // the Tavern being the first. The run stops once it has entered the limit and is at land_card_choice (the next floor
   // is picked there), or once it has entered more floors than the limit (a floor entered without a land_card_choice,
-  // such as the Secret Passage). Checked before any decision is asked, so the model is never asked about that screen.
+  // such as the Secret Passage).
   private floorLimitStop(observation: Observation): Stop | null {
     const floor = observation.run?.floor ?? "";
     if (floor !== "" && floor !== this.lastFloor) {
@@ -539,50 +682,745 @@ class AgentRun {
     return this.floorsEntered >= limit && observation.phase === "land_card_choice" ? floorStop(limit) : null;
   }
 
-  // One decision: ask the model for its answer, then act on the chosen id. Returns the observation to continue from.
-  private async decide(observation: Observation, decision: Decision): Promise<Step<Observation>> {
-    // The choices of the screen are on offer from here on, whether or not the model's answer is accepted.
-    this.countOffered(decision, observation.run?.floor);
-    const asked = await this.answer(observation, decision, "move");
+  // One play turn: the queued sections open the request as one user message, and the reply's scripts run. A reply is valid
+  // when a run_code script ran in it. A reply that called no tool is asked for run_code again. A reply whose calls ran no
+  // script is answered by its tool messages alone, and counts as invalid.
+  private async playTurn(observation: Observation, loaded: string[]): Promise<Step<void>> {
+    const appended: ChatMessage[] = this.queued.length === 0 ? [] : [userMessage(joinSections(this.queued))];
+    this.queued = [];
+    this.history.push(...appended);
+    const asked = await this.request("script", observation, appended, loaded);
     if (!asked.ok) {
       return asked;
     }
-    const answered = asked.value;
-    const { reply, actionId, memory } = answered;
-    // The memory block of the answer's ops joins the act's tool result, so it shows even when the act times out or is
-    // refused, and nothing waits for the next move.
-    const memoryText = memoryResultSection(memory);
-    const actOutcome = await this.act(actionId);
-    switch (actOutcome.kind) {
-      case "ok":
+    const reply = asked.value;
+    this.history.push(assistantMessage(reply.result, this.deps.config.includeReasoningInHistory));
+    const { records, ran } = await this.runCalls(reply.result.toolCalls, "play", reply.result);
+    if (ran === 0) {
+      return this.invalidReply(reply, records);
+    }
+    this.invalidReplies = 0;
+    await this.deps.artifacts.appendTurn(answeredTurn(reply, null, null, NOT_ATTEMPTED, records));
+    return { ok: true, value: undefined };
+  }
+
+  // A reply that ran no script is invalid. It is recorded with its reason, and past maxInvalidRetries invalid replies in a
+  // row the run stops. A reply with no call is asked for run_code again (CALL_RUN_CODE); the others go on from the tool
+  // messages that answered their calls.
+  private async invalidReply(reply: Reply, records: readonly ScriptRecord[]): Promise<Step<void>> {
+    const noCall = reply.result.toolCalls.length === 0;
+    const error = noCall ? "the reply did not call run_code." : "no run_code script ran in the reply.";
+    this.emit({ type: "answer", seq: reply.base.seq, actionId: null, label: null, invalid: error });
+    await this.deps.artifacts.appendTurn(answeredTurn(reply, null, error, NOT_ATTEMPTED, records));
+    this.invalidReplies += 1;
+    if (this.invalidReplies > this.deps.config.maxInvalidRetries) {
+      return {
+        ok: false,
+        stop: { outcome: "agent_error", message: `no valid reply after ${String(this.invalidReplies)} invalid replies: ${error}` },
+      };
+    }
+    this.reAsks += 1;
+    this.notice(`invalid reply for decision #${String(reply.base.seq)}: ${error}`, reply.base.seq);
+    if (noCall) {
+      this.queued.push(CALL_RUN_CODE);
+    }
+    return { ok: true, value: undefined };
+  }
+
+  // Runs the calls of a reply in order and answers every call: a call that is not run_code gets the only-tool reason, a
+  // run_code call that is not run gets its reason, and each run gets its output. Returns the records of the run_code calls
+  // and how many of them ran.
+  private async runCalls(calls: readonly ToolCall[], mode: CallMode, result: ChatResult): Promise<CallsRun> {
+    const records: ScriptRecord[] = [];
+    let runs = 0;
+    let ran = 0;
+    for (const call of calls) {
+      if (call.name !== RUN_CODE) {
+        this.history.push(toolResultMessage(call, notRunText(ONLY_RUN_CODE)));
+        continue;
+      }
+      runs += 1;
+      const code = codeOf(call);
+      if (code === null) {
+        const text = notRunText("code must be a string");
+        this.history.push(toolResultMessage(call, text));
+        records.push(this.notRun(call.id, "", text));
+        continue;
+      }
+      const reason = this.notRunReason(code, runs);
+      if (reason !== null) {
+        const text = notRunText(reason);
+        this.history.push(toolResultMessage(call, text));
+        records.push(this.notRun(call.id, code, text));
+        continue;
+      }
+      ran += 1;
+      const record = await this.runScript(call, code, mode, result);
+      records.push(record);
+      this.history.push(toolResultMessage(call, record.output === "" ? NO_OUTPUT : record.output));
+    }
+    return { records, ran };
+  }
+
+  // A run_code call that did not run: its record, and the code_started and code_finished events the viewer shows it with.
+  private notRun(callId: string, code: string, text: string): ScriptRecord {
+    const record = notRunRecord(callId, code, text);
+    const seq = this.settledObservation().seq;
+    this.emit({ type: "code_started", seq, callId, code });
+    this.emit(codeFinishedEvent(seq, callId, record));
+    return record;
+  }
+
+  // Why a run_code call is not run, or null when it runs: too many calls in the reply, code too long, or the run has ended.
+  private notRunReason(code: string, runs: number): string | null {
+    const limits = this.deps.config.repl;
+    if (runs > limits.maxScriptsPerReply) {
+      return `at most ${String(limits.maxScriptsPerReply)} scripts per reply`;
+    }
+    if (code.length > limits.maxCodeChars) {
+      return `code is longer than ${String(limits.maxCodeChars)} characters`;
+    }
+    if (this.runEnd() !== null) {
+      return "the run has ended";
+    }
+    return null;
+  }
+
+  // One script, run through the session. Its reasoning is kept for the director. A play script's output is the last script
+  // output. A play or summary script that acts nothing counts toward maxIdleScripts; a final script counts nothing. The
+  // script's code and its end are emitted around it, at the seq the script starts from.
+  private async runScript(call: ToolCall, code: string, mode: CallMode, result: ChatResult): Promise<ScriptRecord> {
+    this.scriptMemoryOps = [];
+    this.pendingReply = result;
+    const seq = this.settledObservation().seq;
+    this.emit({ type: "code_started", seq, callId: call.id, code });
+    const outcome = await this.replSession().runScript(code);
+    this.pendingReply = null;
+    this.emit(codeFinishedEvent(seq, call.id, outcome));
+    for (const act of outcome.acts) {
+      if (act.accepted) {
+        this.recordReasoning(act.seq, result, code);
+      }
+    }
+    if (mode === "play") {
+      this.lastScriptOutput = outcome.output;
+    }
+    if (mode !== "final") {
+      this.noteIdle(outcome.acts);
+    }
+    return {
+      callId: call.id,
+      code,
+      outcome: outcome.outcome,
+      output: outcome.output,
+      entries: [...outcome.entries],
+      acts: [...outcome.acts],
+      memoryOps: [...this.scriptMemoryOps],
+      cpuMs: outcome.cpuMs,
+      wallMs: outcome.wallMs,
+      hostMs: outcome.hostMs,
+      killReason: outcome.killReason,
+      env: outcome.env,
+    };
+  }
+
+  // Counts a script that acted nothing toward maxIdleScripts; one that acted resets the count. Past the limit the run stops.
+  private noteIdle(acts: readonly ScriptAct[]): void {
+    if (acts.some((act) => act.accepted)) {
+      this.idleScripts = 0;
+      return;
+    }
+    this.idleScripts += 1;
+    const limit = this.deps.config.repl.maxIdleScripts;
+    if (this.idleScripts >= limit && this.stop === null) {
+      this.stop = { outcome: "repl_idle", message: `${String(limit)} scripts in a row made no action` };
+    }
+  }
+
+  // The end of a won or lost run: the final turn, if it is on and the budget is not spent. A failure there is noted in the
+  // summary message; the outcome stays won or lost.
+  private async endRun(outcome: EndedOutcome): Promise<Stop> {
+    const message = outcome === "won" ? "the run was won" : "the run was lost";
+    const prompt = this.deps.finalTurnPrompt;
+    if (prompt === null || this.overBudget()) {
+      return { outcome, message };
+    }
+    const finished = await this.finalTurn(this.settledObservation(), outcome, prompt);
+    if (finished.ok) {
+      return { outcome, message };
+    }
+    this.notice(`final turn failed: ${finished.stop.message}`);
+    return { outcome, message: `${message}; the final turn failed: ${finished.stop.message}` };
+  }
+
+  // The final turn, on the terminal observation: the final action is the only one offered, and the final prompt is its
+  // message. A summary runs first when one is due, and the final prompt then ends the reset message. The scripts run, and
+  // the turn ends when the final action is performed. Otherwise the final action is asked for again, up to maxInvalidRetries
+  // times.
+  private async finalTurn(observation: Observation, outcome: EndedOutcome, template: string): Promise<Step<void>> {
+    const action = finalAction(outcome);
+    const prompt = finalPromptText(template, outcome);
+    let appended: ChatMessage[] = [userMessage(prompt)];
+    if (this.summarizeDue) {
+      const summary = await this.summarizeHistory(observation);
+      if (!summary.ok) {
+        return { ok: false, stop: summary.stop };
+      }
+      this.resetHistory(summary.value, observation, this.takePendingSetup(), prompt);
+      appended = [];
+    }
+    this.setObservation(finalObservationOf(observation, outcome, template));
+    this.mode = "final";
+    try {
+      let invalid = 0;
+      for (;;) {
+        this.history.push(...appended);
+        const asked = await this.request("final", observation, appended, []);
+        if (!asked.ok) {
+          return asked;
+        }
+        const reply = asked.value;
+        this.history.push(assistantMessage(reply.result, this.deps.config.includeReasoningInHistory));
+        const { records } = await this.runCalls(reply.result.toolCalls, "final", reply.result);
+        if (this.finalDone) {
+          await this.deps.artifacts.appendTurn(answeredTurn(reply, action.id, null, NOT_ATTEMPTED, records));
+          return { ok: true, value: undefined };
+        }
+        const error = `the reply did not end with ${action.id}().`;
+        await this.deps.artifacts.appendTurn(answeredTurn(reply, null, error, NOT_ATTEMPTED, records));
+        invalid += 1;
+        if (invalid > this.deps.config.maxInvalidRetries) {
+          return {
+            ok: false,
+            stop: { outcome: "agent_error", message: `no final action after ${String(invalid)} invalid replies: ${error}` },
+          };
+        }
+        this.reAsks += 1;
+        this.notice(`re-asking the final turn: ${error}`, observation.seq);
+        appended = [userMessage(finalReAsk(action.id))];
+      }
+    } finally {
+      this.mode = "play";
+    }
+  }
+
+  // Asks for a plain-text summary of the history. Scripts may run in it: memory ops work, acts are blocked, and a script that
+  // acts nothing counts toward maxIdleScripts. A reply with calls and no text is asked for the text again, once its calls
+  // ran (it is not an invalid reply). The run stops when a script in the summary stops it.
+  private async summarizeHistory(observation: Observation): Promise<Step<string>> {
+    const { config } = this.deps;
+    const memoryOn = this.deps.memory !== null;
+    let appended: ChatMessage[] = [
+      userMessage(summaryRequestText(this.deps.summaryPrompt, memoryOn ? this.deps.summaryMemoryPrompt : null)),
+    ];
+    this.mode = "summary";
+    try {
+      for (;;) {
+        this.history.push(...appended);
+        const asked = await this.request("summary", observation, appended, []);
+        if (!asked.ok) {
+          return asked;
+        }
+        const reply = asked.value;
+        this.history.push(assistantMessage(reply.result, config.includeReasoningInHistory));
+        const { records } = await this.runCalls(reply.result.toolCalls, "summary", reply.result);
+        const text = (reply.result.content ?? "").trim();
+        await this.deps.artifacts.appendTurn(answeredTurn(reply, null, null, NOT_ATTEMPTED, records));
+        if (this.stop !== null) {
+          return { ok: false, stop: this.stop };
+        }
+        if (text !== "") {
+          this.summaries += 1;
+          this.emit({ type: "summary", index: this.summaries, text });
+          return { ok: true, value: text };
+        }
+        this.reAsks += 1;
+        this.notice(`the summary came with no text: asking for it as plain text`, observation.seq);
+        appended = [userMessage(SUMMARY_NUDGE)];
+      }
+    } finally {
+      this.mode = "play";
+    }
+  }
+
+  // The history after a summary: the single message that holds the summary, the last script output, the latest direction,
+  // the index when it changed, the memories due now, the setup, and the final prompt (null outside the final turn). Returns
+  // the paths of the memories auto-loaded for it.
+  private resetHistory(summary: string, observation: Observation, setup: string | null, finalPrompt: string | null): string[] {
+    this.memoryLoaded.clear();
+    const recalled = this.recall(observation);
+    const latest = this.directions.at(-1);
+    const reset: ChatMessage = userMessage(
+      joinSections([
+        resetMessage(
+          summary,
+          this.lastScriptOutput,
+          this.changedIndex(),
+          recalled.text,
+          latest === undefined ? null : directionSection(latest),
+          setup,
+        ),
+        finalPrompt,
+      ]),
+    );
+    this.history = [this.systemMessage, reset];
+    this.queued = [];
+    this.lastScriptOutput = null;
+    this.summarizeDue = false;
+    this.directionDue = false;
+    this.latestSummary = summary;
+    this.direction?.trigger.resetSegment();
+    this.notice(`summary ${String(this.summaries)} written; the history was replaced before decision #${String(observation.seq)}`, observation.seq);
+    return recalled.paths;
+  }
+
+  // One model request of the given kind, with the appended messages already in the history. An empty reply is sent again
+  // unchanged, and counts as an invalid reply. A reply that ends the budget stops the run.
+  private async request(kind: TurnKind, observation: Observation, appended: ChatMessage[], loaded: string[]): Promise<Step<Reply>> {
+    const { config } = this.deps;
+    for (let attempt = 1; ; attempt += 1) {
+      if (this.isAborted()) {
+        return { ok: false, stop: INTERRUPTED };
+      }
+      const messages = [...this.history];
+      const request: ChatRequest = {
+        model: config.model,
+        messages,
+        reasoningEffort: config.reasoningEffort,
+        maxOutputTokens: kind === "summary" ? config.summaryMaxOutputTokens : config.maxOutputTokens,
+        temperature: config.temperature,
+        providerRouting: config.providerRouting,
+        tools: this.tools,
+        stream: config.stream,
+      };
+      const base: RequestBase = {
+        kind,
+        seq: observation.seq,
+        phase: observation.phase,
+        attempt,
+        model: config.model,
+        historyLength: messages.length,
+        appended,
+        memoryLoaded: attempt === 1 ? loaded : [],
+      };
+      const called = await this.callModel(request, base);
+      if (!called.ok) {
+        return called;
+      }
+      const reply: Reply = { base, result: called.value };
+      if (kind !== "summary") {
+        const promptTokens = promptTokensOf(reply.result, messages);
+        if (promptTokens >= config.summarizeAtTokens) {
+          this.summarizeDue = true;
+        }
+        if (this.direction?.trigger.update(promptTokens) === true) {
+          this.directionDue = true;
+        }
+      }
+      if (this.overBudget()) {
+        await this.deps.artifacts.appendTurn(answeredTurn(reply, null, null, NOT_ATTEMPTED));
+        return { ok: false, stop: this.budgetStop() };
+      }
+      if (reply.result.toolCalls.length === 0 && isEmptyAnswer(reply.result.content)) {
+        this.emit({ type: "answer", seq: observation.seq, actionId: null, label: null, invalid: EMPTY_ANSWER });
+        await this.deps.artifacts.appendTurn(answeredTurn(reply, null, EMPTY_ANSWER, NOT_ATTEMPTED));
+        this.invalidReplies += 1;
+        if (this.invalidReplies > config.maxInvalidRetries) {
+          return {
+            ok: false,
+            stop: { outcome: "agent_error", message: `no valid reply after ${String(this.invalidReplies)} invalid replies: ${EMPTY_ANSWER}` },
+          };
+        }
+        this.reAsks += 1;
+        this.notice(`resending the ${kind} request for decision #${String(observation.seq)}: ${EMPTY_ANSWER}`, observation.seq);
+        continue;
+      }
+      return { ok: true, value: reply };
+    }
+  }
+
+  // Records the act a script made: the round statistics and the card rates, the move, the decision for the director, and the
+  // counts. A refused act changes nothing and counts toward maxConsecutiveRejections.
+  private async performAct(actionId: string): Promise<HostActResult> {
+    const before = this.settledObservation();
+    const decision = before.decision;
+    const label = decision?.actions.find((action) => action.id === actionId)?.label ?? actionId;
+    if (this.mode === "final") {
+      this.finalDone = true;
+      this.emit({ type: "answer", seq: before.seq, actionId, label, invalid: null });
+      return { accepted: true, label, log: [] };
+    }
+    const attempt = await this.act(actionId);
+    switch (attempt.kind) {
+      case "ok": {
         this.countTaken(actionId);
-        await this.recordRound(observation, actionId, actOutcome.result);
-        this.recordDecision(observation, decision, actionId, actOutcome.result.log);
-        this.recordReasoning(observation.seq, reply.result);
-        return this.acceptedMove(answered, actOutcome, memoryText);
-      case "refused":
-        return this.refusedMove(answered, actOutcome, memoryText, observation);
+        await this.recordRound(before, actionId, attempt.result);
+        if (decision !== null) {
+          this.recordDecision(before, decision, actionId, attempt.result.log);
+        }
+        this.moves.push({ seq: before.seq, phase: before.phase, actionId, label, log: attempt.result.log });
+        this.logMove({ seq: before.seq, phase: before.phase, label, log: attempt.log });
+        this.decisions += 1;
+        this.consecutiveRejections = 0;
+        this.emit({ type: "answer", seq: before.seq, actionId, label, invalid: null });
+        this.emit({
+          type: "act_result",
+          seq: before.seq,
+          accepted: true,
+          refusal: null,
+          text: null,
+          lines: attempt.log,
+          entries: attempt.entries,
+        });
+        this.deps.log(`#${String(before.seq)} ${before.phase} -> ${actionId} (decision ${String(this.decisions)}, cost ${formatUsd(this.costUsd)})`);
+        const settled = await this.settleFrom(attempt.observation);
+        if (!settled.ok) {
+          this.stop = this.stop ?? settled.stop;
+        } else {
+          this.stopForLimits(settled.value);
+        }
+        return { accepted: true, label, log: attempt.result.log };
+      }
+      case "refused": {
+        this.rejections += 1;
+        this.consecutiveRejections += 1;
+        this.emit({ type: "answer", seq: before.seq, actionId, label, invalid: null });
+        this.emit({ type: "act_result", seq: before.seq, accepted: false, refusal: attempt.refusal, text: attempt.text, lines: [], entries: [] });
+        this.deps.log(`#${String(before.seq)} ${actionId} refused (${String(this.consecutiveRejections)} in a row): ${attempt.refusal}: ${attempt.text}`);
+        if (this.consecutiveRejections >= this.deps.config.maxConsecutiveRejections) {
+          this.stop = this.stop ?? {
+            outcome: "rejections",
+            message: `${String(this.consecutiveRejections)} refused actions in a row; last: ${attempt.refusal}: ${attempt.text}`,
+          };
+        }
+        const settled = await this.settleFrom(null);
+        if (!settled.ok) {
+          this.stop = this.stop ?? settled.stop;
+        }
+        return { accepted: false, code: attempt.refusal, text: attempt.text };
+      }
       case "timeout": {
-        const message = describe(actOutcome.error);
-        // The timed-out act still answers the choose call, so the history keeps every call the reply made.
-        const text = joinSections(TOOL_TIMEOUT_RESULT, memoryText);
-        const toolResults = this.answerToolCalls(answered, text, observation);
-        this.pendingResult = text;
-        await this.deps.artifacts.appendTurn(
-          answeredTurn(reply, actionId, null, { result: "timeout", error: message }, memory, toolResults),
-        );
-        return this.recoverStall(actOutcome.error, `act ${actionId}`);
+        const recovered = await this.recoverStall(attempt.error, `act ${actionId}`);
+        if (recovered.ok) {
+          const settled = await this.settleFrom(recovered.value);
+          if (!settled.ok) {
+            this.stop = this.stop ?? settled.stop;
+          }
+        } else {
+          this.stop = this.stop ?? recovered.stop;
+        }
+        return { accepted: false, code: "timeout", text: "the action timed out; the game was waited on" };
       }
       case "failed": {
-        const message = describe(actOutcome.error);
-        await this.deps.artifacts.appendTurn(answeredTurn(reply, actionId, null, { result: "error", error: message }, memory));
-        return { ok: false, stop: { outcome: "bridge_error", message } };
+        const message = describe(attempt.error);
+        this.stop = this.stop ?? { outcome: "bridge_error", message };
+        return { accepted: false, code: "error", text: message };
       }
     }
   }
 
-  // Counts the choices of the screen the run is answering, so the agent sees its own picks in the counts it is shown
-  // later in the run. The choices of the screen are all counted as offered, whether or not the model answers.
+  // Ends the run when a limit is reached by an act: the decision limit or the floor limit.
+  private stopForLimits(observation: Observation): void {
+    if (this.stop !== null) {
+      return;
+    }
+    if (this.decisions >= this.deps.config.maxDecisions) {
+      this.stop = { outcome: "max_decisions", message: `reached ${String(this.decisions)} accepted actions` };
+      return;
+    }
+    this.stop = this.floorLimitStop(observation);
+  }
+
+  // What the REPL may do now: nothing during a summary, and nothing while the harness chooses the deck. The final turn's
+  // action is always allowed.
+  private blockedReason(): string | null {
+    if (this.mode === "summary") {
+      return "no actions during a summary";
+    }
+    if (this.mode === "final") {
+      return null;
+    }
+    const observation = this.settledObservation();
+    if (observation.phase === "deck_selection" && this.deps.config.startingDeck.mode !== "model") {
+      return "the harness chooses the deck";
+    }
+    return null;
+  }
+
+  // The run's end as the REPL sees it: stopped once the loop has stopped the run, over once the game has ended.
+  private runEnd(): RunEnd | null {
+    if (this.mode === "final" && !this.finalDone) {
+      return null;
+    }
+    if (this.stop !== null || this.isAborted()) {
+      return { kind: "stopped" };
+    }
+    const phase = this.observation?.phase;
+    if (phase === "run_won") {
+      return { kind: "over", outcome: "won" };
+    }
+    if (phase === "run_lost") {
+      return { kind: "over", outcome: "lost" };
+    }
+    return null;
+  }
+
+  // One memory op from a script, through the parser the reply's memory list used to use. The op is applied at once; a
+  // failure throws to the script with its reason.
+  private memoryHost(op: ReplMemoryOp, args: readonly unknown[]): unknown {
+    const memory = this.deps.memory;
+    if (memory === null) {
+      throw new Error("memory is off");
+    }
+    const [parsed] = parseMemoryOps([rawMemoryOp(op, args)]);
+    if (parsed === undefined) {
+      throw new Error("the memory op was not read");
+    }
+    if (!parsed.ok) {
+      this.scriptMemoryOps.push({ op: parsed.op, path: parsed.path, ok: false, error: parsed.error });
+      throw new Error(parsed.error);
+    }
+    const outcome = memory.store.apply(parsed.op, { runId: memory.runId, model: this.deps.config.model });
+    const logged = memoryLogOf(outcome);
+    this.scriptMemoryOps.push(logged);
+    this.emit({ type: "memory", seq: this.settledObservation().seq, loaded: [], ops: [logged] });
+    if (!outcome.ok) {
+      throw new Error(outcome.error);
+    }
+    if (outcome.op === "save" || outcome.op === "load") {
+      this.memoryLoaded.add(outcome.path);
+    }
+    return this.memoryResult(memory, op, outcome);
+  }
+
+  // What a memory op hands the script: nothing for the writes, the memory with its conditions and children for a load, and
+  // the entries found for a list.
+  private memoryResult(memory: AgentMemory, op: ReplMemoryOp, outcome: Extract<MemoryOpOutcome, { ok: true }>): unknown {
+    switch (op) {
+      case "save":
+      case "edit":
+      case "conditions":
+      case "delete":
+        return null;
+      case "load": {
+        const listed = memory.store.apply({ op: "list", path: outcome.path, pattern: null }, { runId: memory.runId, model: this.deps.config.model });
+        const children = listed.ok ? (listed.entries ?? []) : [];
+        return {
+          path: outcome.path,
+          title: outcome.title ?? "",
+          text: outcome.text ?? "",
+          conditions: memory.store.get(outcome.path)?.conditions ?? [],
+          children: children.map((child) => ({ path: child.path, title: child.title })),
+        };
+      }
+      case "list":
+        return (outcome.entries ?? []).map((entry) => ({ path: entry.path, title: entry.title, conditions: entry.conditions }));
+    }
+  }
+
+  // Asks the model for the answer to a turn and returns the reply. A failure stops the run, and is recorded as a turn.
+  private async callModel(request: ChatRequest, base: RequestBase): Promise<Step<ChatResult>> {
+    this.emit({ type: "request_started", seq: base.seq, kind: base.kind, attempt: base.attempt });
+    // Streamed text goes to the viewer only; it is never written to the run's events or artifacts.
+    const onDelta = (delta: ChatDelta): void => {
+      this.emit({
+        type: "reply_delta",
+        seq: base.seq,
+        kind: base.kind,
+        attempt: base.attempt,
+        httpAttempt: delta.httpAttempt,
+        reasoning: delta.reasoning,
+        content: delta.content,
+      });
+    };
+    try {
+      const result = await completeGuarded(
+        this.deps.model,
+        request,
+        this.deps.signal,
+        onDelta,
+        this.deps.config.repetitionRetries,
+        (discarded) => this.discardReply(base, request, discarded),
+      );
+      this.requests += 1;
+      this.addUsage(result.usage);
+      this.emit({
+        type: "reply",
+        seq: base.seq,
+        kind: base.kind,
+        attempt: base.attempt,
+        reasoning: result.reasoning,
+        content: result.content,
+        usage: toReplyUsage(result.usage),
+        latencyMs: result.latencyMs,
+        provider: result.provider,
+      });
+      return { ok: true, value: result };
+    } catch (error: unknown) {
+      if (this.isAborted()) {
+        return { ok: false, stop: INTERRUPTED };
+      }
+      const message = `model request failed: ${describe(error)}`;
+      await this.deps.artifacts.appendTurn(failedTurn(base, message));
+      return { ok: false, stop: { outcome: "agent_error", message } };
+    }
+  }
+
+  // One request of the direction agent (the director's, the memory auditor's, or a memory search of either): sent through
+  // the model with the viewer events of a turn, whatever its kind, and counted in the run's requests and cost. A failure is
+  // thrown to the caller, which records it as a turn.
+  private async completeDirector(request: ChatRequest, meta: RequestMeta): Promise<ChatResult> {
+    this.emit({ type: "request_started", seq: meta.seq, kind: meta.kind, attempt: meta.attempt });
+    const onDelta = (delta: ChatDelta): void => {
+      this.emit({
+        type: "reply_delta",
+        seq: meta.seq,
+        kind: meta.kind,
+        attempt: meta.attempt,
+        httpAttempt: delta.httpAttempt,
+        reasoning: delta.reasoning,
+        content: delta.content,
+      });
+    };
+    // A discarded director reply is recorded without the appended messages, which the answered turn records.
+    const base: RequestBase = {
+      kind: meta.kind,
+      seq: meta.seq,
+      phase: meta.phase,
+      attempt: meta.attempt,
+      model: request.model,
+      historyLength: request.messages.length,
+      appended: [],
+      memoryLoaded: [],
+    };
+    const result = await completeGuarded(
+      this.deps.model,
+      request,
+      this.deps.signal,
+      onDelta,
+      this.deps.config.repetitionRetries,
+      (discarded) => this.discardReply(base, request, discarded),
+    );
+    this.requests += 1;
+    this.addUsage(result.usage);
+    this.emit({
+      type: "reply",
+      seq: meta.seq,
+      kind: meta.kind,
+      attempt: meta.attempt,
+      reasoning: result.reasoning,
+      content: result.content,
+      usage: toReplyUsage(result.usage),
+      latencyMs: result.latencyMs,
+      provider: result.provider,
+    });
+    return result;
+  }
+
+  // The direction due before this turn, asked of the director and the memory auditor, which run in parallel: its section for
+  // the message, or null when none is due, the budget is spent, or neither gives one (the reason is noted). A direction given
+  // is recorded and shown to the viewer; the statistics, the game log and the decisions section count from here on.
+  private async directionFor(observation: Observation): Promise<string | null> {
+    const direction = this.direction;
+    if (direction === null || !this.directionDue) {
+      return null;
+    }
+    this.directionDue = false;
+    if (this.overBudget()) {
+      return null;
+    }
+    const outcome = await runDirection(
+      {
+        seq: observation.seq,
+        phase: observation.phase,
+        observation,
+        report: [
+          this.stats.report(observation, {
+            since: this.directionSince,
+            digestRounds: this.deps.config.direction.digestRounds,
+          }),
+          direction.cards.report(observation),
+        ].join("\n\n"),
+        summary: this.latestSummary,
+        earlier: [...this.directorTexts],
+        gameLog: [...direction.gameLog],
+        gameLogDropped: direction.gameLogDropped,
+        inView: [...this.memoryLoaded],
+        decisions: [...direction.decisions],
+        startDeck: direction.startDeck,
+        reasoning: new Map(direction.reasoning),
+      },
+      direction.deps,
+    );
+    if (outcome.kind === "none") {
+      this.notice(`no direction for decision #${String(observation.seq)}: ${outcome.reason}`, observation.seq);
+      return null;
+    }
+    for (const note of outcome.notes) {
+      this.notice(`direction for decision #${String(observation.seq)}: ${note}`, observation.seq);
+    }
+    this.directions.push(outcome.text);
+    if (outcome.directorText !== null) {
+      this.directorTexts.push(outcome.directorText);
+    }
+    this.directionSince = this.stats.rounds.at(-1)?.seq ?? 0;
+    // The next audit reads the moves from here on, and the director's next decisions section starts here.
+    direction.gameLog = [];
+    direction.gameLogDropped = 0;
+    direction.decisions = [];
+    // The next decision is asked on this observation, so its deck is the deck at the start of the next decisions log.
+    direction.startDeck = observation.run === null || observation.run.deck.length === 0 ? null : [...observation.run.deck];
+    this.emit({ type: "direction", seq: this.directions.length, text: outcome.text });
+    this.deps.log(`direction ${String(this.directions.length)} (decision #${String(observation.seq)}): ${outcome.text}`);
+    return directionSection(outcome.text);
+  }
+
+  // The memories due before a turn: those whose conditions hold now, that are not loaded yet, and that are not always
+  // memories (the system prompt shows those). Emits the recall event and returns the section and the paths.
+  private recall(observation: Observation): { text: string | null; paths: string[] } {
+    const memory = this.deps.memory;
+    if (memory === null) {
+      return { text: null, paths: [] };
+    }
+    const active = activeConditions(observation);
+    const due = memory.store
+      .list()
+      .filter(
+        (entry) =>
+          !isAlwaysMemory(entry.conditions) &&
+          conditionsHold(entry.conditions, active) &&
+          !this.memoryLoaded.has(entry.path),
+      );
+    if (due.length === 0) {
+      return { text: null, paths: [] };
+    }
+    const paths = due.map((entry) => entry.path);
+    for (const path of paths) {
+      this.memoryLoaded.add(path);
+    }
+    this.emit({ type: "memory", seq: observation.seq, loaded: due.map(refOf), ops: [] });
+    return { text: autoLoadedSection(due), paths };
+  }
+
+  // The memory index when it differs from the one the system prompt shows; null when it is unchanged or memory is off.
+  private changedIndex(): string | null {
+    const memory = this.deps.memory;
+    if (memory === null) {
+      return null;
+    }
+    const current = memoryIndexSection(memory.store.list());
+    return current === this.indexAtStart ? null : current;
+  }
+
+  // Takes the setup section for the next request and clears it, so it is shown once.
+  private takePendingSetup(): string | null {
+    const section = setupSection(this.pendingSetup);
+    this.pendingSetup = [];
+    return section;
+  }
+
+  // Counts the choices of the screen the run is on, so the agent sees its own picks in the counts it is shown later in the run.
+  // The choices of the screen are all counted as offered, whether or not the run takes one.
   private countOffered(decision: Decision, floor: string | undefined): void {
     const history = this.deps.choices;
     if (history === null) {
@@ -611,17 +1449,32 @@ class AgentRun {
     }
   }
 
-  // Records the act for the round statistics (architecture.md section 5.16). The act's odds are read here and nowhere else:
-  // they never reach the prompt, the history or the turn records. A failure is noted and the run goes on.
+  // Counts the choice the run just took. A refused action took nothing, so it is not counted.
+  private countTaken(actionId: string): void {
+    const history = this.deps.choices;
+    if (history === null) {
+      return;
+    }
+    for (const pick of this.picks) {
+      if (pick.actionId === actionId && !pick.taken) {
+        pick.taken = true;
+        countPick(history, { ...pick, offered: false });
+      }
+    }
+  }
+
+  // Records the act for the round statistics (architecture.md section 5.16), and for the card rates when the director is on.
+  // The act's odds are read here and nowhere else: they never reach the REPL state the model reads. A failure is noted and
+  // the run goes on.
   private async recordRound(observation: Observation, actionId: string, result: ActResult): Promise<void> {
+    try {
+      await this.stats.recordAct({ observation, actionId, result });
+    } catch (error: unknown) {
+      this.notice(`round statistics could not be recorded: ${describe(error)}`, observation.seq);
+    }
     const direction = this.direction;
     if (direction === null) {
       return;
-    }
-    try {
-      await direction.stats.recordAct({ observation, actionId, result });
-    } catch (error: unknown) {
-      this.notice(`round statistics could not be recorded: ${describe(error)}`, observation.seq);
     }
     try {
       await direction.cards.recordAct({ observation, actionId, result });
@@ -649,31 +1502,32 @@ class AgentRun {
     });
   }
 
-  // Keeps the player's reasoning and answer text of an accepted decision for the director's read_reasoning tool. A blank text
-  // is not kept, and a decision with neither is not recorded.
-  private recordReasoning(seq: number, result: ChatResult): void {
+  // Keeps the player's reasoning and answer text, and the code it ran, for an accepted act: the director's read_reasoning tool
+  // reads them. A blank text is not kept; the code always is.
+  private recordReasoning(seq: number, result: ChatResult, code: string): void {
     const direction = this.direction;
-    if (direction === null || (isEmptyAnswer(result.reasoning) && isEmptyAnswer(result.content))) {
+    if (direction === null) {
       return;
     }
+    const codeBlock = `\`\`\`ts\n${code}\n\`\`\``;
+    const content = isEmptyAnswer(result.content) ? codeBlock : `${String(result.content)}\n\n${codeBlock}`;
     direction.reasoning.set(seq, {
       reasoning: isEmptyAnswer(result.reasoning) ? null : result.reasoning,
-      content: isEmptyAnswer(result.content) ? null : result.content,
+      content,
     });
   }
 
-  // Counts the choice the run just took. A refused action took nothing, so it is not counted.
-  private countTaken(actionId: string): void {
-    const history = this.deps.choices;
-    if (history === null) {
+  // Keeps an accepted move for the memory auditor's game log. Refused moves and the harness's setup moves are not kept.
+  // The log is trimmed from the front to the auditLogChars limit as it grows, and the moves dropped are counted.
+  private logMove(move: LoggedMove): void {
+    const direction = this.direction;
+    if (direction === null) {
       return;
     }
-    for (const pick of this.picks) {
-      if (pick.actionId === actionId && !pick.taken) {
-        pick.taken = true;
-        countPick(history, { ...pick, offered: false });
-      }
-    }
+    direction.gameLog.push(move);
+    const kept = keepNewestMoves(direction.gameLog, this.deps.config.direction.auditLogChars);
+    direction.gameLogDropped += direction.gameLog.length - kept.length;
+    direction.gameLog = kept;
   }
 
   // The deck to take: by priority in mode harness, or at random weighted towards the least taken decks in mode weighted.
@@ -686,9 +1540,9 @@ class AgentRun {
     return chooseDeck(actions, startingDeck.priority);
   }
 
-  // One starting-screen action with startingDeck mode harness or weighted (architecture.md section 4). The model is not asked and the
-  // history does not change: the action is taken, shown to the viewer as a setup event, and the observation it returns
-  // is the next one to continue from. The deck comes first, then the difficulty (or confirm_deck) on the next screen.
+  // One starting-screen action with startingDeck mode harness or weighted (architecture.md section 4). The model is not asked:
+  // the action is taken, shown to the viewer as a setup event, and the observation it returns is the next one to continue
+  // from. The deck comes first, then the difficulty (or confirm_deck) on the next screen.
   private async chooseSetup(observation: Observation, decision: Decision): Promise<Step<Observation>> {
     const offered = decision.actions.map((action) => action.id).join(", ");
     if (this.setupStage === "deck") {
@@ -748,7 +1602,7 @@ class AgentRun {
         }
         this.emit({ type: "setup", seq: observation.seq, actionId, label, reason: choice.reason });
         this.deps.log(`#${String(observation.seq)} ${observation.phase} -> ${actionId} (harness: ${choice.reason})`);
-        return { ok: true, value: outcome.observation };
+        return this.settleFrom(outcome.observation);
       case "refused":
         return {
           ok: false,
@@ -761,764 +1615,6 @@ class AgentRun {
     }
   }
 
-  // Asks the model for one decision's answer and returns the chosen action. The move and the final turn both come
-  // through here: the request is re-asked on an invalid answer and resent on an empty one. The caller records the
-  // answer's turn and acts on it (or does not).
-  private async answer(
-    observation: Observation,
-    decision: Decision,
-    kind: TurnKind,
-    carried: Carried | null = null,
-  ): Promise<Step<Answered>> {
-    const { config } = this.deps;
-    const legalIds = decision.actions.map((action) => action.id);
-    let appended: ChatMessage[];
-    let invalidAnswers: number;
-    let loaded: string[] = [];
-    if (carried === null) {
-      this.emit({ type: "observation", seq: observation.seq, observation });
-      const opened = await this.openMove(observation, kind === "move");
-      if (!opened.ok) {
-        return opened;
-      }
-      appended = [opened.value.message];
-      loaded = opened.value.loaded;
-      invalidAnswers = 0;
-    } else {
-      appended = carried.appended;
-      invalidAnswers = carried.invalidAnswers;
-    }
-
-    for (let attempt = 1; ; attempt += 1) {
-      if (this.isAborted()) {
-        return { ok: false, stop: { outcome: "interrupted", message: "interrupted" } };
-      }
-      const messages = [...this.history];
-      const request: ChatRequest = {
-        model: config.model,
-        messages,
-        reasoningEffort: config.reasoningEffort,
-        maxOutputTokens: config.maxOutputTokens,
-        temperature: config.temperature,
-        providerRouting: config.providerRouting,
-        tools: this.tools,
-        stream: config.stream,
-      };
-      const base: RequestBase = {
-        kind,
-        seq: observation.seq,
-        phase: observation.phase,
-        attempt,
-        model: config.model,
-        historyLength: messages.length,
-        appended,
-        memoryLoaded: attempt === 1 ? loaded : [],
-      };
-
-      const called = await this.callModel(request, base);
-      if (!called.ok) {
-        return called;
-      }
-      const reply: Reply = { base, result: called.value };
-      const promptTokens = promptTokensOf(reply.result, messages);
-      if (promptTokens >= config.summarizeAtTokens) {
-        this.summarizeDue = true;
-      }
-      if (this.direction?.trigger.update(promptTokens) === true) {
-        this.directionDue = true;
-      }
-
-      // An empty answer is retried with the identical request: nothing is added to the history, so the model sees
-      // the same conversation again. A reply with a call is not empty, whatever its content.
-      const empty = reply.result.toolCalls.length === 0 && isEmptyAnswer(reply.result.content);
-      if (empty) {
-        const emptyError = "the answer was empty.";
-        this.emit({ type: "answer", seq: observation.seq, actionId: null, label: null, invalid: emptyError });
-        await this.deps.artifacts.appendTurn(answeredTurn(reply, null, emptyError, NOT_ATTEMPTED));
-        if (this.overBudget()) {
-          return { ok: false, stop: this.budgetStop() };
-        }
-        invalidAnswers += 1;
-        if (invalidAnswers > config.maxInvalidRetries) {
-          return {
-            ok: false,
-            stop: {
-              outcome: "agent_error",
-              message: `no valid answer after ${String(attempt)} requests: ${emptyError}`,
-            },
-          };
-        }
-        this.reAsks += 1;
-        this.notice(`retrying decision #${String(observation.seq)} with the same request: ${emptyError}`, observation.seq);
-        continue;
-      }
-
-      this.history.push(assistantMessage(reply.result, config.includeReasoningInHistory));
-
-      // One choose_action call is the answer, and its arguments are checked as an answer object. The view_cards calls are
-      // answered from the observation the decision was asked on, or from the one the act leaves.
-      const calls = reply.result.toolCalls;
-      const parsed = parseToolAnswer(calls, legalIds);
-      if (this.overBudget()) {
-        await this.deps.artifacts.appendTurn(
-          answeredTurn(reply, chosenIdOfTool(parsed), parseErrorOf(parsed), NOT_ATTEMPTED),
-        );
-        return { ok: false, stop: this.budgetStop() };
-      }
-      if (!parsed.ok) {
-        this.emit({ type: "answer", seq: observation.seq, actionId: null, label: null, invalid: parsed.error });
-        // Every call the reply made is answered, so the history keeps the conversation a provider expects.
-        for (const call of calls) {
-          this.history.push(toolResultMessage(call, notExecutedResult(parsed.error)));
-        }
-        await this.deps.artifacts.appendTurn(answeredTurn(reply, null, parsed.error, NOT_ATTEMPTED));
-        invalidAnswers += 1;
-        if (invalidAnswers > config.maxInvalidRetries) {
-          return {
-            ok: false,
-            stop: {
-              outcome: "agent_error",
-              message: `no valid answer after ${String(attempt)} requests: ${parsed.error}`,
-            },
-          };
-        }
-        this.reAsks += 1;
-        this.notice(`re-asking for decision #${String(observation.seq)}: ${parsed.error}`, observation.seq);
-        const reask: ChatMessage = { role: "user", content: toolReAskMessage(parsed.error, legalIds) };
-        this.history.push(reask);
-        appended = [reask];
-        continue;
-      }
-
-      if (!("call" in parsed)) {
-        // A views-only round: the calls are answered and the model is asked again. It is not an invalid answer, and it
-        // does not count toward maxInvalidRetries.
-        const views = parsed.views;
-        const texts = this.answerCalls(calls, (call) => this.viewResult(call, views, observation));
-        await this.deps.artifacts.appendTurn(answeredTurn(reply, null, null, NOT_ATTEMPTED, [], texts));
-        appended = [];
-        continue;
-      }
-
-      const actionId = parsed.actionId;
-      const label = decision.actions.find((action) => action.id === actionId)?.label ?? actionId;
-      this.emit({ type: "answer", seq: observation.seq, actionId, label, invalid: null });
-      const memory = this.applyMemory(parsed.memory, observation.seq);
-      return { ok: true, value: { reply, actionId, label, memory, toolCall: parsed.call, views: parsed.views } };
-    }
-  }
-
-  // The run has ended at a won or lost phase. The model gets one last turn when the final turn is on and the budget
-  // is not spent. A failure there is noted in the summary message; the outcome stays won or lost.
-  private async endRun(observation: Observation): Promise<Stop> {
-    const outcome: EndedOutcome = observation.phase === "run_won" ? "won" : "lost";
-    const message = outcome === "won" ? "the run was won" : "the run was lost";
-    const prompt = this.deps.finalTurnPrompt;
-    if (prompt === null || this.overBudget()) {
-      return { outcome, message };
-    }
-    const finished = await this.finalTurn(observation, outcome, prompt);
-    if (finished.ok) {
-      return { outcome, message };
-    }
-    this.notice(`final turn failed: ${finished.stop.message}`);
-    return { outcome, message: `${message}; the final turn failed: ${finished.stop.message}` };
-  }
-
-  // The final turn: the usual move message, with the observation's decision replaced by the final prompt and its one
-  // action. The chosen id is recorded but never sent to the bridge, so the game is not acted on.
-  private async finalTurn(observation: Observation, outcome: EndedOutcome, template: string): Promise<Step<void>> {
-    const action = finalAction(outcome);
-    const decision: Decision = {
-      phase: observation.phase,
-      prompt: finalPromptText(template, outcome),
-      actions: [action],
-    };
-    const finalObservation: Observation = { ...observation, decision };
-    const asked = await this.answer(finalObservation, decision, "final");
-    if (!asked.ok) {
-      return asked;
-    }
-    const firstResults = this.recordFinalToolResults(asked.value, finalObservation);
-    await this.deps.artifacts.appendTurn(
-      answeredTurn(asked.value.reply, asked.value.actionId, null, NOT_ATTEMPTED, asked.value.memory, firstResults),
-    );
-    // A failed memory op is sent back once. The re-ask counts toward maxInvalidRetries; the outcome never changes.
-    const failed = asked.value.memory.some((op) => !op.ok);
-    if (!failed || this.deps.config.maxInvalidRetries < 1 || this.overBudget()) {
-      return { ok: true, value: undefined };
-    }
-    const reask: ChatMessage = { role: "user", content: toolMemoryReAskMessage(asked.value.memory, action.id) };
-    this.history.push(reask);
-    this.reAsks += 1;
-    this.notice("re-asking the final turn: a memory op failed", observation.seq);
-    const again = await this.answer(finalObservation, decision, "final", { appended: [reask], invalidAnswers: 1 });
-    if (!again.ok) {
-      return again;
-    }
-    const againResults = this.recordFinalToolResults(again.value, finalObservation);
-    await this.deps.artifacts.appendTurn(
-      answeredTurn(again.value.reply, again.value.actionId, null, NOT_ATTEMPTED, again.value.memory, againResults),
-    );
-    return { ok: true, value: undefined };
-  }
-
-  // Answers the final turn's calls: the action is recorded, but the game is not acted on. The view calls read the final
-  // observation. Returns null when the turn made no view call (see answerToolCalls).
-  private recordFinalToolResults(answer: Answered, observation: Observation): string[] | null {
-    const text = joinSections(finalTurnToolResult(answer.actionId, answer.label), memoryResultSection(answer.memory));
-    return this.answerToolCalls(answer, text, observation);
-  }
-
-  // Answers every call of a reply, in call order: the choose call gets chooseText and each view call its pile text,
-  // read from the observation given. Returns the texts for the turn record when the reply made a view call, and null
-  // otherwise, so a reply with only the choose call keeps the record it always had.
-  private answerToolCalls(answered: Answered, chooseText: string, observation: Observation): string[] | null {
-    const { toolCall, views } = answered;
-    const texts = this.answerCalls(answered.reply.result.toolCalls, (call) =>
-      call === toolCall ? chooseText : this.viewResult(call, views, observation),
-    );
-    return views.length === 0 ? null : texts;
-  }
-
-  // Pushes one tool message per call, in call order, with the text textOf gives it. Returns the texts.
-  private answerCalls(calls: readonly ToolCall[], textOf: (call: ToolCall) => string): string[] {
-    return calls.map((call) => {
-      const text = textOf(call);
-      this.history.push(toolResultMessage(call, text));
-      return text;
-    });
-  }
-
-  // The tool result of one view_cards call, read from the observation given. A refused call gets its reason as its result,
-  // and the run goes on. A view is noted to the log and the viewer.
-  private viewResult(call: ToolCall, views: readonly ViewRequest[], observation: Observation): string {
-    const request = views.find((view) => view.call === call);
-    if (request === undefined) {
-      return notExecutedResult(`the ${VIEW_CARDS} call was not read.`);
-    }
-    if ("error" in request) {
-      this.notice(`view refused: ${request.error}`, observation.seq);
-      return notExecutedResult(request.error);
-    }
-    const shown = pileView(observation, request.pile);
-    if (!shown.ok) {
-      this.notice(`view refused: ${shown.error}`, observation.seq);
-      return notExecutedResult(shown.error);
-    }
-    this.notice(`viewed ${request.pile} (${String(shown.count)} ${shown.count === 1 ? "card" : "cards"})`, observation.seq);
-    return shown.text;
-  }
-
-  // Opens the next move in the history with the pending result, the setup, the direction when one is due, the memories
-  // auto-loaded for it, the choice history and the observation. When a summary is due, the history is replaced first,
-  // and the same message opens the new history; the summary comes first, so no direction is asked then. directing is
-  // false for the final turn, which is not a move.
-  private async openMove(
-    observation: Observation,
-    directing: boolean,
-  ): Promise<Step<{ message: ChatMessage; loaded: string[] }>> {
-    const previous = this.takePendingResult();
-    const setup = this.takePendingSetup();
-    const choices = this.choiceSection(observation);
-    // The decks show on the first move with a run and on the first move of each encounter; the sleeve only on the first
-    // move of each encounter, because it is empty until one starts (architecture.md section 5.15). The piles show only on
-    // the first move after a summary. encounterIsNew records the encounter it sees.
-    const firstRunMove = observation.run !== null && !this.runDeckShown;
-    if (observation.run !== null) {
-      this.runDeckShown = true;
-    }
-    const newEncounter = this.encounterIsNew(observation);
-    if (!this.summarizeDue) {
-      const direct = this.recall(observation);
-      const direction = directing ? await this.directionFor(observation) : null;
-      // The previous result is the last act's tool message, which is already in the history.
-      const show: ModelViewOptions = { decks: firstRunMove || newEncounter, piles: false, sleeve: newEncounter };
-      const opening: ChatMessage = {
-        role: "user",
-        content: moveMessage(observation, null, direct.text, setup, choices, show, direction),
-      };
-      this.history.push(opening);
-      return { ok: true, value: { message: opening, loaded: direct.paths } };
-    }
-    const summary = await this.summarizeHistory(observation);
-    if (!summary.ok) {
-      return summary;
-    }
-    // The summary replaces the history, so the memories loaded in it are out of view and may load again.
-    this.memoryLoaded.clear();
-    const recalled = this.recall(observation);
-    // The reset repeats the last act's result as text: the history's tool message is dropped.
-    const pending = moveMessage(observation, previous, recalled.text, setup, choices, AFTER_SUMMARY_VIEW);
-    const memory = memoryResultSection(summary.value.memory);
-    // The reset repeats the latest direction too, since the history it was in is dropped.
-    const latest = this.directions.at(-1);
-    const reset: ChatMessage = {
-      role: "user",
-      content: summaryMessage(
-        summary.value.text,
-        pending,
-        this.changedIndex(),
-        memory,
-        latest === undefined ? null : directionSection(latest),
-      ),
-    };
-    this.history = [this.systemMessage, reset];
-    this.summarizeDue = false;
-    // A new history segment: every direction threshold may fire again, and the summary is what the director sees.
-    this.latestSummary = summary.value.text;
-    this.direction?.trigger.resetSegment();
-    this.directionDue = false;
-    this.notice(
-      `summary ${String(this.summaries)} written; the history was replaced before decision #${String(observation.seq)}`,
-      observation.seq,
-    );
-    return { ok: true, value: { message: reset, loaded: recalled.paths } };
-  }
-
-  // The direction due before this move, asked of the director and the memory auditor, which run in parallel: its section
-  // for the move's message, or null when none is due, the budget is spent, or neither gives one (the reason is noted). A
-  // direction given with one party failed says so in a notice (one per note of the outcome). A direction given is recorded
-  // and shown to the viewer; the statistics, the game log and the decisions section count from here on.
-  private async directionFor(observation: Observation): Promise<string | null> {
-    const direction = this.direction;
-    if (direction === null || !this.directionDue) {
-      return null;
-    }
-    this.directionDue = false;
-    if (this.overBudget()) {
-      return null;
-    }
-    const outcome = await runDirection(
-      {
-        seq: observation.seq,
-        phase: observation.phase,
-        observation,
-        report: [
-          direction.stats.report(observation, {
-            since: this.directionSince,
-            digestRounds: this.deps.config.direction.digestRounds,
-          }),
-          direction.cards.report(observation),
-        ].join("\n\n"),
-        summary: this.latestSummary,
-        earlier: [...this.directorTexts],
-        gameLog: [...direction.gameLog],
-        gameLogDropped: direction.gameLogDropped,
-        inView: [...this.memoryLoaded],
-        decisions: [...direction.decisions],
-        startDeck: direction.startDeck,
-        reasoning: new Map(direction.reasoning),
-      },
-      direction.deps,
-    );
-    if (outcome.kind === "none") {
-      this.notice(`no direction for decision #${String(observation.seq)}: ${outcome.reason}`, observation.seq);
-      return null;
-    }
-    for (const note of outcome.notes) {
-      this.notice(`direction for decision #${String(observation.seq)}: ${note}`, observation.seq);
-    }
-    this.directions.push(outcome.text);
-    if (outcome.directorText !== null) {
-      this.directorTexts.push(outcome.directorText);
-    }
-    this.directionSince = direction.stats.rounds.at(-1)?.seq ?? 0;
-    // The next audit reads the moves from here on, and the director's next decisions section starts here.
-    direction.gameLog = [];
-    direction.gameLogDropped = 0;
-    direction.decisions = [];
-    // The next decision is asked on this observation, so its deck is the deck at the start of the next decisions log.
-    direction.startDeck = observation.run === null || observation.run.deck.length === 0 ? null : [...observation.run.deck];
-    this.emit({ type: "direction", seq: this.directions.length, text: outcome.text });
-    this.deps.log(`direction ${String(this.directions.length)} (decision #${String(observation.seq)}): ${outcome.text}`);
-    return directionSection(outcome.text);
-  }
-
-  // Whether the observation is on an encounter whose decks the run has not shown yet. Records the encounter when it is.
-  private encounterIsNew(observation: Observation): boolean {
-    const key = encounterKey(observation);
-    if (key === null || key === this.encounterShown) {
-      return false;
-    }
-    this.encounterShown = key;
-    return true;
-  }
-
-  // The result text of the last act, and clears it.
-  private takePendingResult(): string | null {
-    const pending = this.pendingResult;
-    this.pendingResult = null;
-    return pending;
-  }
-
-  // The setup section for the move that follows the harness's setup actions. Once taken, it is not shown again.
-  private takePendingSetup(): string | null {
-    const section = setupSection(this.pendingSetup);
-    this.pendingSetup = [];
-    return section;
-  }
-
-  // The choice history section for a move: how often each offered choice has been taken in past runs. Null when the
-  // screen offers no tracked choice, or when the choice history is off.
-  private choiceSection(observation: Observation): string | null {
-    const history = this.deps.choices;
-    if (history === null) {
-      return null;
-    }
-    const choices = trackedDecisionChoices(observation.decision, observation.run?.floor);
-    if (choices === null) {
-      return null;
-    }
-    return choiceHistorySection({ choices, history, runs: this.choiceRuns });
-  }
-
-  // The memories due before a move: those whose conditions hold now, that are not loaded yet, and that are not always
-  // memories (the system prompt shows those). Emits the recall event and returns the section and the paths.
-  private recall(observation: Observation): { text: string | null; paths: string[] } {
-    const memory = this.deps.memory;
-    if (memory === null) {
-      return { text: null, paths: [] };
-    }
-    const active = activeConditions(observation);
-    const due = memory.store
-      .list()
-      .filter(
-        (entry) =>
-          !isAlwaysMemory(entry.conditions) &&
-          conditionsHold(entry.conditions, active) &&
-          !this.memoryLoaded.has(entry.path),
-      );
-    if (due.length === 0) {
-      return { text: null, paths: [] };
-    }
-    const paths = due.map((entry) => entry.path);
-    for (const path of paths) {
-      this.memoryLoaded.add(path);
-    }
-    this.emit({ type: "memory", seq: observation.seq, loaded: due.map(refOf), ops: [] });
-    return { text: autoLoadedSection(due), paths };
-  }
-
-  // Applies one answer's memory ops in order and returns what each did. The ops are independent of the move. With memory
-  // off they are ignored, with a note.
-  private applyMemory(ops: readonly MemoryOpParse[], seq: number): MemoryOpOutcome[] {
-    if (ops.length === 0) {
-      return [];
-    }
-    const memory = this.deps.memory;
-    if (memory === null) {
-      this.notice("memory ops ignored: memory is off", seq);
-      return [];
-    }
-    const author = { runId: memory.runId, model: this.deps.config.model };
-    const outcomes = ops.map((entry): MemoryOpOutcome => {
-      if (!entry.ok) {
-        return { ok: false, op: entry.op, path: entry.path, error: entry.error };
-      }
-      return memory.store.apply(entry.op, author);
-    });
-    for (const outcome of outcomes) {
-      if (outcome.ok && (outcome.op === "save" || outcome.op === "load")) {
-        this.memoryLoaded.add(outcome.path);
-      }
-    }
-    this.emit({ type: "memory", seq, loaded: [], ops: outcomes.map(memoryLogOf) });
-    return outcomes;
-  }
-
-  // The memory index when it differs from the one the system prompt shows; null when it is unchanged or memory is off.
-  private changedIndex(): string | null {
-    const memory = this.deps.memory;
-    if (memory === null) {
-      return null;
-    }
-    const current = memoryIndexSection(memory.store.list());
-    return current === this.indexAtStart ? null : current;
-  }
-
-  // Asks for a plain-text summary of the history. The reply may start with a memory block (section 5.1), whose ops run
-  // only once the summary is accepted. An empty summary is retried, then the run stops. A reply that calls a tool is an
-  // invalid summary too: each call gets a tool result, then the text is asked for again.
-  private async summarizeHistory(observation: Observation): Promise<Step<Summarized>> {
-    const { config } = this.deps;
-    const memoryOn = this.deps.memory !== null;
-    const prompt: ChatMessage = {
-      role: "user",
-      content: summaryRequestText(this.deps.summaryPrompt, memoryOn ? this.deps.summaryMemoryPrompt : null),
-    };
-    // The prompt opens the summary in the history, so a retry after a forbidden call does not repeat the instruction.
-    this.history.push(prompt);
-    let appended: ChatMessage[] = [prompt];
-    let invalidSummaries = 0;
-    for (let attempt = 1; ; attempt += 1) {
-      if (this.isAborted()) {
-        return { ok: false, stop: { outcome: "interrupted", message: "interrupted" } };
-      }
-      const messages = [...this.history];
-      const request: ChatRequest = {
-        model: config.model,
-        messages,
-        reasoningEffort: config.reasoningEffort,
-        maxOutputTokens: config.summaryMaxOutputTokens,
-        temperature: config.temperature,
-        providerRouting: config.providerRouting,
-        tools: this.tools,
-        stream: config.stream,
-      };
-      const base: RequestBase = {
-        kind: "summary",
-        seq: observation.seq,
-        phase: observation.phase,
-        attempt,
-        model: config.model,
-        historyLength: messages.length,
-        appended,
-        memoryLoaded: [],
-      };
-      const called = await this.callModel(request, base);
-      if (!called.ok) {
-        return called;
-      }
-      const reply: Reply = { base, result: called.value };
-      if (reply.result.toolCalls.length > 0) {
-        const callError = "the summary called a tool.";
-        this.history.push(assistantMessage(reply.result, config.includeReasoningInHistory));
-        for (const call of reply.result.toolCalls) {
-          this.history.push(toolResultMessage(call, SUMMARY_TOOL_RESULT));
-        }
-        await this.deps.artifacts.appendTurn(answeredTurn(reply, null, callError, NOT_ATTEMPTED));
-        if (this.overBudget()) {
-          return { ok: false, stop: this.budgetStop() };
-        }
-        invalidSummaries += 1;
-        if (invalidSummaries > config.maxInvalidRetries) {
-          return {
-            ok: false,
-            stop: {
-              outcome: "agent_error",
-              message: `no summary after ${String(attempt)} requests: ${callError}`,
-            },
-          };
-        }
-        const note: ChatMessage = { role: "user", content: SUMMARY_TOOL_RETRY_NOTE };
-        this.history.push(note);
-        appended = [note];
-        continue;
-      }
-      const parsed = parseSummaryReply(called.value.content ?? "", memoryOn);
-      const emptyError = parsed.text === "" ? "the summary was empty." : null;
-      if (this.overBudget()) {
-        await this.deps.artifacts.appendTurn(answeredTurn(reply, null, emptyError, NOT_ATTEMPTED));
-        return { ok: false, stop: this.budgetStop() };
-      }
-      // An empty summary is retried, so its block's ops are not applied: the retry would apply them a second time.
-      const memory = emptyError === null ? this.applyMemory(parsed.memory, observation.seq) : [];
-      await this.deps.artifacts.appendTurn(answeredTurn(reply, null, emptyError, NOT_ATTEMPTED, memory));
-      if (emptyError === null) {
-        this.summaries += 1;
-        this.emit({ type: "summary", index: this.summaries, text: parsed.text });
-        return { ok: true, value: { text: parsed.text, memory } };
-      }
-      invalidSummaries += 1;
-      if (invalidSummaries > config.maxInvalidRetries) {
-        return {
-          ok: false,
-          stop: {
-            outcome: "agent_error",
-            message: `no summary after ${String(attempt)} requests: ${emptyError}`,
-          },
-        };
-      }
-    }
-  }
-
-  // One request of the direction agent (the director's, the memory auditor's, or a memory search of either): sent through
-  // the model with the viewer events of a move's request, whatever its kind, and counted in the run's requests and cost.
-  // A failure is thrown to the caller, which records it as a turn.
-  private async completeDirector(request: ChatRequest, meta: RequestMeta): Promise<ChatResult> {
-    this.emit({ type: "request_started", seq: meta.seq, kind: meta.kind, attempt: meta.attempt });
-    const onDelta = (delta: ChatDelta): void => {
-      this.emit({
-        type: "reply_delta",
-        seq: meta.seq,
-        kind: meta.kind,
-        attempt: meta.attempt,
-        httpAttempt: delta.httpAttempt,
-        reasoning: delta.reasoning,
-        content: delta.content,
-      });
-    };
-    // A director request's discarded reply is recorded without the appended messages, which the answered turn records.
-    const base: RequestBase = {
-      kind: meta.kind,
-      seq: meta.seq,
-      phase: meta.phase,
-      attempt: meta.attempt,
-      model: request.model,
-      historyLength: request.messages.length,
-      appended: [],
-      memoryLoaded: [],
-    };
-    const result = await completeGuarded(
-      this.deps.model,
-      request,
-      this.deps.signal,
-      onDelta,
-      this.deps.config.repetitionRetries,
-      (discarded) => this.discardReply(base, request, discarded),
-    );
-    this.requests += 1;
-    this.addUsage(result.usage);
-    this.emit({
-      type: "reply",
-      seq: meta.seq,
-      kind: meta.kind,
-      attempt: meta.attempt,
-      reasoning: result.reasoning,
-      content: result.content,
-      usage: toReplyUsage(result.usage),
-      latencyMs: result.latencyMs,
-      provider: result.provider,
-    });
-    return result;
-  }
-
-  // One model request. A failed request is recorded and stops the run; the caller records successful replies.
-  private async callModel(request: ChatRequest, base: RequestBase): Promise<Step<ChatResult>> {
-    this.emit({ type: "request_started", seq: base.seq, kind: base.kind, attempt: base.attempt });
-    // Streamed text goes to the viewer only; it is never written to the run's events or artifacts.
-    const onDelta = (delta: ChatDelta): void => {
-      this.emit({
-        type: "reply_delta",
-        seq: base.seq,
-        kind: base.kind,
-        attempt: base.attempt,
-        httpAttempt: delta.httpAttempt,
-        reasoning: delta.reasoning,
-        content: delta.content,
-      });
-    };
-    try {
-      const result = await completeGuarded(
-        this.deps.model,
-        request,
-        this.deps.signal,
-        onDelta,
-        this.deps.config.repetitionRetries,
-        (discarded) => this.discardReply(base, request, discarded),
-      );
-      this.requests += 1;
-      this.addUsage(result.usage);
-      this.emit({
-        type: "reply",
-        seq: base.seq,
-        kind: base.kind,
-        attempt: base.attempt,
-        reasoning: result.reasoning,
-        content: result.content,
-        usage: toReplyUsage(result.usage),
-        latencyMs: result.latencyMs,
-        provider: result.provider,
-      });
-      return { ok: true, value: result };
-    } catch (error: unknown) {
-      if (this.isAborted()) {
-        return { ok: false, stop: { outcome: "interrupted", message: "interrupted" } };
-      }
-      const message = `model request failed: ${describe(error)}`;
-      await this.deps.artifacts.appendTurn(failedTurn(base, message));
-      return { ok: false, stop: { outcome: "agent_error", message } };
-    }
-  }
-
-  private async acceptedMove(
-    answered: Answered,
-    outcome: Extract<ActAttempt, { kind: "ok" }>,
-    memoryText: string | null,
-  ): Promise<Step<Observation>> {
-    const { reply, actionId, label, memory } = answered;
-    const result = resultSection({ kind: "accepted", actionId, label }, outcome.log);
-    // The act's result answers the choose call. The pending result keeps it for a summary reset, which drops the tool
-    // message. The view calls are read from the settled observation, the one the next move starts from.
-    const text = joinSections(result, memoryText);
-    const toolResults = this.answerToolCalls(answered, text, outcome.observation);
-    this.pendingResult = text;
-    await this.deps.artifacts.appendTurn(
-      answeredTurn(reply, actionId, null, { result: "ok", log: outcome.log }, memory, toolResults),
-    );
-    this.emit({
-      type: "act_result",
-      seq: reply.base.seq,
-      accepted: true,
-      refusal: null,
-      text: null,
-      lines: result.split("\n"),
-      entries: outcome.entries,
-    });
-    this.logMove({ seq: reply.base.seq, phase: reply.base.phase, label, log: outcome.log });
-    this.decisions += 1;
-    this.consecutiveRejections = 0;
-    this.deps.log(
-      `#${String(reply.base.seq)} ${reply.base.phase} -> ${actionId} (decision ${String(this.decisions)}, cost ${formatUsd(this.costUsd)})`,
-    );
-    return { ok: true, value: outcome.observation };
-  }
-
-  // Keeps an accepted move for the memory auditor's game log. Refused moves and the harness's setup moves are not kept.
-  // The log is trimmed from the front to the auditLogChars limit as it grows, and the moves dropped are counted.
-  private logMove(move: LoggedMove): void {
-    const direction = this.direction;
-    if (direction === null) {
-      return;
-    }
-    direction.gameLog.push(move);
-    const kept = keepNewestMoves(direction.gameLog, this.deps.config.direction.auditLogChars);
-    direction.gameLogDropped += direction.gameLog.length - kept.length;
-    direction.gameLog = kept;
-  }
-
-  private async refusedMove(
-    answered: Answered,
-    outcome: Extract<ActAttempt, { kind: "refused" }>,
-    memoryText: string | null,
-    observation: Observation,
-  ): Promise<Step<Observation>> {
-    const { reply, actionId, memory } = answered;
-    const result = resultSection({ kind: "refused", refusal: outcome.refusal, text: outcome.text }, []);
-    // A refused act leaves the game where it was, so the view calls read the observation the decision was asked on.
-    const text = joinSections(result, memoryText);
-    const toolResults = this.answerToolCalls(answered, text, observation);
-    this.pendingResult = text;
-    await this.deps.artifacts.appendTurn(
-      answeredTurn(reply, actionId, null, { result: outcome.refusal, error: outcome.text }, memory, toolResults),
-    );
-    this.emit({
-      type: "act_result",
-      seq: reply.base.seq,
-      accepted: false,
-      refusal: outcome.refusal,
-      text: outcome.text,
-      lines: result.split("\n"),
-      entries: [],
-    });
-    this.rejections += 1;
-    this.consecutiveRejections += 1;
-    this.deps.log(
-      `#${String(reply.base.seq)} ${actionId} refused (${String(this.consecutiveRejections)} in a row): ${outcome.refusal}: ${outcome.text}`,
-    );
-    if (this.consecutiveRejections >= this.deps.config.maxConsecutiveRejections) {
-      return {
-        ok: false,
-        stop: {
-          outcome: "rejections",
-          message: `${String(this.consecutiveRejections)} refused actions in a row; last: ${outcome.refusal}: ${outcome.text}`,
-        },
-      };
-    }
-    return this.awaitSettled();
-  }
-
   private async act(actionId: string): Promise<ActAttempt> {
     try {
       const result = await this.deps.bridge.act(actionId);
@@ -1527,7 +1623,7 @@ class AgentRun {
         result,
         observation: result.observation,
         log: result.log.map(renderLogEntry),
-        entries: result.log.map((entry) => ({ kind: entry.kind, text: renderLogEntry(entry) })),
+        entries: actLogEntries(result.log),
       };
     } catch (error: unknown) {
       if (isBridgeError(error, "timeout")) {
@@ -1646,9 +1742,13 @@ class AgentRun {
       tokens: { ...this.tokens },
       costUsd: this.costUsd,
       wallMs: Date.now() - this.startedAt,
-      finalRun: finalRunOf(this.lastObservation?.run ?? null),
+      finalRun: finalRunOf(this.observation?.run ?? null),
     };
   }
+}
+
+function userMessage(content: string): ChatMessage {
+  return { role: "user", content };
 }
 
 function assistantMessage(result: ChatResult, includeReasoning: boolean): ChatMessage {
@@ -1671,26 +1771,109 @@ function toolResultMessage(call: ToolCall, content: string): ChatMessage {
   return message;
 }
 
-// Joins the non-empty sections of one message with a blank line between them.
-function joinSections(...parts: (string | null)[]): string {
-  return parts.filter((part): part is string => part !== null && part !== "").join("\n\n");
-}
-
 function isEmptyAnswer(content: string | null): boolean {
   return content === null || content.trim() === "";
 }
 
-function parseErrorOf(parsed: { ok: true } | { ok: false; error: string }): string | null {
-  return parsed.ok ? null : parsed.error;
+// The code a run_code call carries, or null when its arguments are not an object with a string code.
+function codeOf(call: ToolCall): string | null {
+  const args: unknown = parseArguments(call.arguments);
+  if (typeof args !== "object" || args === null || !("code" in args)) {
+    return null;
+  }
+  return typeof args.code === "string" ? args.code : null;
 }
 
+function parseArguments(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+}
+
+// The record of a run_code call that did not run: its code, and the text it was answered with.
+function notRunRecord(callId: string, code: string, text: string): ScriptRecord {
+  return {
+    callId,
+    code,
+    outcome: "not_run",
+    output: text,
+    entries: [],
+    acts: [],
+    memoryOps: [],
+    cpuMs: 0,
+    wallMs: 0,
+    hostMs: 0,
+    killReason: null,
+    env: { saved: [], forgot: [], notSaved: [] },
+  };
+}
+
+// The raw memory op the parser reads, from the args of a guest memory call (the path comes first).
+function rawMemoryOp(op: ReplMemoryOp, args: readonly unknown[]): unknown {
+  const path = args[0];
+  switch (op) {
+    case "save":
+      return { op, path, title: args[1], text: args[2], conditions: args[3] };
+    case "edit":
+      return { op, path, old: args[1], new: args[2] };
+    case "conditions":
+      return { op, path, ...conditionFields(args[1]) };
+    case "delete":
+    case "load":
+      return { op, path };
+    case "list":
+      return { op, path, pattern: args[1] };
+  }
+}
+
+// The add and remove lists of a conditions change, as the parser reads them.
+function conditionFields(change: unknown): { add: unknown; remove: unknown } {
+  const add = typeof change === "object" && change !== null && "add" in change ? change.add : undefined;
+  const remove = typeof change === "object" && change !== null && "remove" in change ? change.remove : undefined;
+  return { add, remove };
+}
+
+// The terminal observation the final turn runs on: the run's own observation, with the final action as its only decision.
+function finalObservationOf(observation: Observation, outcome: EndedOutcome, template: string): Observation {
+  return {
+    ...observation,
+    decision: { phase: observation.phase, prompt: finalPromptText(template, outcome), actions: [finalAction(outcome)] },
+  };
+}
+
+function sleepFor(ms: number): Promise<void> {
+  return new Promise<void>((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
+// Whether an observation is one the loop can act on: settled with a decision, or a screen that ends the run or is unknown.
+function isSettled(observation: Observation): boolean {
+  if (observation.phase === "run_won" || observation.phase === "run_lost" || observation.phase === "unknown") {
+    return true;
+  }
+  return observation.settled && observation.decision !== null;
+}
+
+function endedOutcome(phase: Phase): EndedOutcome | null {
+  if (phase === "run_won") {
+    return "won";
+  }
+  if (phase === "run_lost") {
+    return "lost";
+  }
+  return null;
+}
+
+// The turn of a request whose reply the loop read (or refused): the chosen id, the parse error, the act and the scripts it ran.
 function answeredTurn(
   reply: Reply,
   chosenActionId: string | null,
   parseError: string | null,
   act: ActRecord,
-  memory: readonly MemoryOpOutcome[] = [],
-  toolResults: string[] | null = null,
+  scripts: readonly ScriptRecord[] = [],
 ): TurnRecord {
   const { base, result } = reply;
   const record: TurnRecord = {
@@ -1706,32 +1889,18 @@ function answeredTurn(
     parseError,
     modelError: null,
     act,
-    memoryOps: memory.map(memoryLogOf),
+    memoryOps: [],
   };
   if (result.toolCalls.length > 0) {
     record.toolCalls = result.toolCalls.map((call) => ({ name: call.name, arguments: call.arguments }));
   }
-  if (toolResults !== null) {
-    record.toolResults = toolResults;
+  if (scripts.length > 0) {
+    record.scripts = [...scripts];
   }
   return record;
 }
 
-// The action a tool-mode answer chose; null for an invalid reply and for a views-only round.
-function chosenIdOfTool(parsed: ToolAnswerParse): string | null {
-  return "actionId" in parsed ? parsed.actionId : null;
-}
-
-// Names the encounter a screen is on: the floor, the encounter count and the foe's room. Null when the screen is not an
-// encounter. Two screens of one encounter share the key.
-function encounterKey(observation: Observation): string | null {
-  const { run, encounter } = observation;
-  if (encounter === null) {
-    return null;
-  }
-  return `${run?.floor ?? ""}:${String(run?.encounterCount ?? 0)}:${encounter.opponent.roomId}`;
-}
-
+// Names the memory an op's outcome is about, as the viewer and the turn record keep it.
 function memoryLogOf(outcome: MemoryOpOutcome): MemoryOpLog {
   if (outcome.ok) {
     return outcome.created === undefined

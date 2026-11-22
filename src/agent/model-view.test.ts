@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { JsonRecord } from "../protocol/index.js";
-import { HIDDEN_PILES, modelObservation, pileView } from "./model-view.js";
+import { modelObservation } from "./model-view.js";
 import { cardView, encounterState, makeObservation, runState, sideState } from "./test-support.js";
 
 const SHOW_ALL = { decks: true, piles: true, sleeve: true };
+const HIDDEN = { decks: false, piles: false, sleeve: false };
 
 // The record at a path of keys in a model view. The path must lead to records.
 function recordAt(view: JsonRecord, ...path: string[]): JsonRecord {
@@ -46,7 +47,7 @@ describe("modelObservation", () => {
         opponent: { name: "Foe", roomId: "foe", standsAt: null, deck: [cardView("o1")] },
       }),
     });
-    const hidden = modelObservation(observation, HIDDEN_PILES);
+    const hidden = modelObservation(observation, HIDDEN);
     expect(hidden.run).not.toHaveProperty("deck");
     expect(recordAt(hidden, "encounter", "opponent")).toMatchObject({ name: "Foe", roomId: "foe" });
     expect(recordAt(hidden, "encounter", "opponent")).not.toHaveProperty("deck");
@@ -75,7 +76,7 @@ describe("modelObservation", () => {
         }),
       }),
     });
-    const hidden = modelObservation(observation, HIDDEN_PILES);
+    const hidden = modelObservation(observation, HIDDEN);
     expect(hidden.encounter).toMatchObject({
       player: { nextDraw: { id: "n1" } },
       opponentSide: { nextDraw: null },
@@ -101,7 +102,7 @@ describe("modelObservation", () => {
         opponentSide: sideState({ hand: [cardView("o1")] }),
       }),
     });
-    const hidden = modelObservation(observation, HIDDEN_PILES);
+    const hidden = modelObservation(observation, HIDDEN);
     expect(recordAt(hidden, "encounter", "player")).not.toHaveProperty("hand");
     expect(recordAt(hidden, "encounter", "opponentSide")).toMatchObject({ hand: [{ id: "o1" }] });
 
@@ -118,7 +119,7 @@ describe("modelObservation", () => {
       run: runState("Floor 1", 1, { relics: [relic("r1")], luckyCharms: [charm] }),
       encounter: encounterState({ player: sideState({ relics: [relic("r1")], luckyCharms: [{ ...charm, clickable: false }] }) }),
     });
-    const sameView = modelObservation(same, HIDDEN_PILES);
+    const sameView = modelObservation(same, HIDDEN);
     expect(sameView.run).not.toHaveProperty("relics");
     expect(sameView.run).not.toHaveProperty("luckyCharms");
 
@@ -126,10 +127,10 @@ describe("modelObservation", () => {
       run: runState("Floor 1", 1, { relics: [relic("r1"), relic("r2")] }),
       encounter: encounterState({ player: sideState({ relics: [relic("r1")] }) }),
     });
-    expect(modelObservation(differing, HIDDEN_PILES).run).toMatchObject({ relics: [{ id: "r1" }, { id: "r2" }] });
+    expect(modelObservation(differing, HIDDEN).run).toMatchObject({ relics: [{ id: "r1" }, { id: "r2" }] });
 
     const outside = makeObservation(7, [], { run: runState("Floor 1", 1, { relics: [relic("r1")] }) });
-    expect(modelObservation(outside, HIDDEN_PILES).run).toMatchObject({ relics: [{ id: "r1" }] });
+    expect(modelObservation(outside, HIDDEN).run).toMatchObject({ relics: [{ id: "r1" }] });
   });
 
   it("drops the floor's rooms and events, which only the director reads", () => {
@@ -154,183 +155,24 @@ describe("modelObservation", () => {
       encounter: encounterState({ player: sideState({ drawPile: [cardView("p1")], drawCount: 1 }) }),
     });
     const before = JSON.stringify(observation);
-    modelObservation(observation, HIDDEN_PILES);
+    modelObservation(observation, HIDDEN);
     expect(JSON.stringify(observation)).toBe(before);
   });
 });
 
-describe("pileView", () => {
-  it("shows the deck with its count and no sorting note", () => {
-    const observation = makeObservation(9, [], {
-      run: runState("Floor 1", 1, { deck: [cardView("c1"), cardView("c2")] }),
+describe("modelObservation and optionActions", () => {
+  it("strips the decision's optionActions, which only the REPL host reads", () => {
+    const observation = makeObservation(1, ["reward:0"], {
+      decision: {
+        phase: "reward",
+        prompt: "Pick one",
+        actions: [{ id: "reward:0", label: "Take it" }],
+        options: [{ name: "Pick", text: "Keep it" }],
+        optionActions: ["reward:0"],
+      },
     });
-    const view = pileView(observation, "deck");
-    expect(view).toEqual({
-      ok: true,
-      count: 2,
-      text: [
-        "## Deck (2 cards)",
-        "```json",
-        JSON.stringify([
-          { id: "c1", name: "card c1", suit: "hearts", value: 5, x: 1 },
-          { id: "c2", name: "card c2", suit: "hearts", value: 5, x: 1 },
-        ]),
-        "```",
-      ].join("\n"),
-    });
-  });
-
-  it("notes that a draw pile is sorted and not in draw order, with the count", () => {
-    const observation = makeObservation(10, [], {
-      encounter: encounterState({ player: sideState({ drawPile: [cardView("p1")] }) }),
-    });
-    const view = pileView(observation, "draw_pile");
-    expect(view).toMatchObject({ ok: true, count: 1 });
-    expect(view.ok && view.text.split("\n")[0]).toBe("## Draw pile (1 card, sorted, not in draw order)");
-  });
-
-  it("names the opponent's draw pile, and sends an empty one with the shuffle sentence", () => {
-    const observation = makeObservation(11, [], {
-      encounter: encounterState({ opponentSide: sideState({ drawPile: [] }) }),
-    });
-    const view = pileView(observation, "opponent_draw_pile");
-    expect(view).toEqual({
-      ok: true,
-      count: 0,
-      text: [
-        "## Opponent draw pile (0 cards, sorted, not in draw order)",
-        "```json",
-        "[]",
-        "```",
-        "A hit shuffles the discard pile into the draw pile.",
-      ].join("\n"),
-    });
-  });
-
-  it("shows the sleeve in the hand's order, with no sorting note or shuffle line", () => {
-    const observation = makeObservation(17, [], {
-      encounter: encounterState({
-        player: sideState({ hand: [cardView("h2"), cardView("h1")] }),
-      }),
-    });
-    expect(pileView(observation, "sleeve")).toEqual({
-      ok: true,
-      count: 2,
-      text: [
-        "## Sleeve (2 cards)",
-        "```json",
-        JSON.stringify([
-          { id: "h2", name: "card h2", suit: "hearts", value: 5, x: 1 },
-          { id: "h1", name: "card h1", suit: "hearts", value: 5, x: 1 },
-        ]),
-        "```",
-      ].join("\n"),
-    });
-  });
-
-  it("shows both discard piles in reverse of the order the bridge sends", () => {
-    const observation = makeObservation(16, [], {
-      encounter: encounterState({
-        player: sideState({ discardPile: [cardView("d1"), cardView("d2")] }),
-        opponentSide: sideState({ discardPile: [cardView("o1"), cardView("o2")] }),
-      }),
-    });
-    const ids = (pile: "discard_pile" | "opponent_discard_pile"): string[] => {
-      const result = pileView(observation, pile);
-      if (!result.ok) {
-        throw new Error(result.error);
-      }
-      return [...result.text.matchAll(/"id":"(\w+)"/g)].map((match) => match[1] ?? "");
-    };
-    expect(ids("discard_pile")).toEqual(["d2", "d1"]);
-    expect(ids("opponent_discard_pile")).toEqual(["o2", "o1"]);
-    const shown = modelObservation(observation, { decks: false, piles: true, sleeve: false });
-    expect(shown.encounter).toMatchObject({
-      player: { discardPile: [{ id: "d2" }, { id: "d1" }] },
-      opponentSide: { discardPile: [{ id: "o2" }, { id: "o1" }] },
-    });
-    expect(observation.encounter?.player.discardPile.map((card) => (card as { id: string }).id)).toEqual(["d1", "d2"]);
-  });
-
-  it("shows a discard pile with its count and neither the sorting note nor the shuffle line, even when empty", () => {
-    const observation = makeObservation(16, [], {
-      encounter: encounterState({
-        player: sideState({ discardPile: [cardView("d1"), cardView("d2")] }),
-        opponentSide: sideState({ discardPile: [] }),
-      }),
-    });
-    expect(pileView(observation, "discard_pile")).toEqual({
-      ok: true,
-      count: 2,
-      text: [
-        "## Discard pile (2 cards)",
-        "```json",
-        JSON.stringify([
-          { id: "d2", name: "card d2", suit: "hearts", value: 5, x: 1 },
-          { id: "d1", name: "card d1", suit: "hearts", value: 5, x: 1 },
-        ]),
-        "```",
-      ].join("\n"),
-    });
-    expect(pileView(observation, "opponent_discard_pile")).toEqual({
-      ok: true,
-      count: 0,
-      text: ["## Opponent discard pile (0 cards)", "```json", "[]", "```"].join("\n"),
-    });
-  });
-
-  it("shows the opponent's deck with hidden cards and no sorting note", () => {
-    const observation = makeObservation(12, [], {
-      encounter: encounterState({
-        opponent: { name: "Foe", roomId: "foe", standsAt: null, deck: [{ hidden: true }] },
-      }),
-    });
-    const view = pileView(observation, "opponent_deck");
-    expect(view).toEqual({
-      ok: true,
-      count: 1,
-      text: ["## Opponent deck (1 card)", "```json", '[{"hidden":true}]', "```"].join("\n"),
-    });
-  });
-
-  it("refuses the deck when no run is in progress", () => {
-    expect(pileView(makeObservation(13, []), "deck")).toEqual({
-      ok: false,
-      error: "the deck is not shown: no run is in progress.",
-    });
-  });
-
-  it("refuses the draw piles, the discard piles and the opponent's deck outside an encounter", () => {
-    const observation = makeObservation(14, []);
-    expect(pileView(observation, "draw_pile")).toEqual({
-      ok: false,
-      error: "the draw pile is shown only during an encounter.",
-    });
-    expect(pileView(observation, "sleeve")).toEqual({
-      ok: false,
-      error: "the sleeve is shown only during an encounter.",
-    });
-    expect(pileView(observation, "discard_pile")).toEqual({
-      ok: false,
-      error: "the discard pile is shown only during an encounter.",
-    });
-    expect(pileView(observation, "opponent_discard_pile")).toEqual({
-      ok: false,
-      error: "the opponent discard pile is shown only during an encounter.",
-    });
-    expect(pileView(observation, "opponent_deck")).toEqual({
-      ok: false,
-      error: "the opponent deck is shown only during an encounter.",
-    });
-  });
-
-  it("refuses a draw pile that is hidden right now, as the Moon's is", () => {
-    const observation = makeObservation(15, [], {
-      encounter: encounterState({ player: sideState({ drawPile: null }) }),
-    });
-    expect(pileView(observation, "draw_pile")).toEqual({
-      ok: false,
-      error: "the draw pile is hidden right now, so it cannot be viewed.",
-    });
+    const decision = recordAt(modelObservation(observation, HIDDEN), "decision");
+    expect(decision).not.toHaveProperty("optionActions");
+    expect(decision.options).toBeDefined();
   });
 });

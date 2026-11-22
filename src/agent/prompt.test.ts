@@ -1,26 +1,26 @@
 import { describe, expect, it } from "vitest";
-import { cardView, encounterState, makeObservation, runState, sideState } from "./test-support.js";
-import { HIDDEN_PILES, modelObservation } from "./model-view.js";
+import type { Memory } from "../memory/types.js";
+import type { EnvKind, EnvSummary } from "../repl/env-store.js";
 import {
   alwaysMemoriesSection,
   autoLoadedSection,
   buildSystemPrompt,
+  CALL_RUN_CODE,
   directorIndexSection,
+  finalReAsk,
   fullMemoryIndexSection,
   memoryIndexSection,
-  memoryResultSection,
-  moveMessage,
-  observationSection,
+  NEW_RUN,
+  notRunText,
+  ONLY_RUN_CODE,
   renderLogEntry,
+  resetMessage,
+  restoredEnvSection,
   resultSection,
   setupSection,
-  SUMMARY_TOOL_NOTE,
-  summaryMessage,
+  SUMMARY_NUDGE,
   summaryRequestText,
-  toolMemoryReAskMessage,
-  toolReAskMessage,
 } from "./prompt.js";
-import type { Memory, MemoryOpOutcome } from "../memory/types.js";
 
 function memory(path: string, title: string, text: string, conditions: Memory["conditions"] = []): Memory {
   return {
@@ -41,63 +41,7 @@ describe("buildSystemPrompt", () => {
   });
 });
 
-describe("move messages", () => {
-  const observation = makeObservation(7, ["a"]);
-  const view = modelObservation(observation, HIDDEN_PILES);
-
-  it("opens with the observation alone when there is no previous result", () => {
-    expect(moveMessage(observation, null)).toBe(observationSection(view));
-    expect(observationSection(view).startsWith('## Observation\n```json\n{"seq":7,"settled":true,')).toBe(true);
-  });
-
-  it("ends the observation with the instruction to call choose_action exactly once", () => {
-    const section = observationSection(view);
-    expect(section.endsWith("Call choose_action exactly once with one of decision.actions[].id.")).toBe(true);
-    expect(section).not.toContain("JSON object");
-  });
-
-  it("sends the observation as compact JSON inside the fence", () => {
-    const section = moveMessage(observation, null);
-    expect(section).not.toContain("\n  ");
-    expect(section).toContain(`\`\`\`json\n${JSON.stringify(view)}\n\`\`\``);
-  });
-
-  it("shows the deck only when the show options ask for it", () => {
-    const withDeck = makeObservation(8, ["a"], { run: runState("Floor 1", 1, { deck: [cardView("c1")] }) });
-    expect(moveMessage(withDeck, null)).not.toContain('"deck"');
-    expect(moveMessage(withDeck, null, null, null, null, { decks: true, piles: false, sleeve: false })).toContain(
-      '"deck":[{"id":"c1","name":"card c1","suit":"hearts","value":5,"x":1}]',
-    );
-  });
-
-  it("shows neither the draw piles, the discard piles nor the sleeve in a normal move, and each when shown", () => {
-    const withPiles = makeObservation(9, ["a"], {
-      encounter: encounterState({
-        player: sideState({ hand: [cardView("h1")], drawPile: [cardView("p1")], discardPile: [cardView("p2")] }),
-      }),
-    });
-    const normal = moveMessage(withPiles, null);
-    expect(normal).not.toContain("drawPile");
-    expect(normal).not.toContain("discardPile");
-    expect(normal).not.toContain('"hand":[{"id":"h1"');
-    const shown = moveMessage(withPiles, null, null, null, null, { decks: false, piles: true, sleeve: true });
-    expect(shown).toContain('"drawPile":[{"id":"p1"');
-    expect(shown).toContain('"discardPile":[{"id":"p2"');
-    expect(shown).toContain('"hand":[{"id":"h1"');
-  });
-
-  it("puts the previous result before the observation", () => {
-    const result = resultSection({ kind: "accepted", actionId: "a", label: "label a" }, ["- x"]);
-    expect(moveMessage(observation, result)).toBe(`${result}\n\n${observationSection(view)}`);
-  });
-
-  it("puts the setup section after the result and before the memories and the observation", () => {
-    const setup = setupSection(["Play the Glitched deck"]) ?? "";
-    expect(moveMessage(observation, "RESULT", "MEMORIES", setup)).toBe(
-      `RESULT\n\n${setup}\n\nMEMORIES\n\n${observationSection(view)}`,
-    );
-  });
-
+describe("result and setup sections", () => {
   it("builds the setup section from the labels, or nothing when there are none", () => {
     expect(setupSection([])).toBeNull();
     expect(setupSection(["Play the Glitched deck", "Difficulty: Play It Safe"])).toBe(
@@ -166,31 +110,63 @@ describe("move messages", () => {
     );
   });
 
-  it("asks for the tool answer again with the valid ids", () => {
-    expect(toolReAskMessage("the answer contained no tool call.", ["a", "b"])).toBe(
-      "Your answer was invalid: the answer contained no tool call. Valid ids: a, b. Call choose_action exactly once with one of them.",
+  it("composes the summary request from the summary prompt, then the memory prompt after a blank line", () => {
+    expect(summaryRequestText("Summarize.\n", null)).toBe("Summarize.");
+    expect(summaryRequestText("Summarize.\n", "Write memory first.\n")).toBe("Summarize.\n\nWrite memory first.");
+  });
+});
+
+function envSummary(name: string, kind: EnvKind, bytes: number, broken: boolean): EnvSummary {
+  return {
+    name,
+    kind,
+    bytes,
+    broken,
+    runId: null,
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+  };
+}
+
+describe("run_code messages", () => {
+  it("has the fixed texts of a run's messages", () => {
+    expect(NEW_RUN).toBe("New run.");
+    expect(CALL_RUN_CODE).toBe("Call run_code.");
+    expect(ONLY_RUN_CODE).toBe("the only tool is run_code");
+    expect(SUMMARY_NUDGE).toBe("Now write the summary as plain text.");
+    expect(notRunText(ONLY_RUN_CODE)).toBe("not run: the only tool is run_code");
+    expect(finalReAsk("grieve")).toBe("End the turn with `grieve()`.");
+  });
+
+  it("says nothing is stored when the environment is empty", () => {
+    expect(restoredEnvSection([])).toBe("## Restored environment\nNothing is stored yet.");
+  });
+
+  it("lists each restored name with its kind, size and a broken flag", () => {
+    const entries = [envSummary("total", "data", 12, false), envSummary("helper", "function", 40, true)];
+    expect(restoredEnvSection(entries)).toBe(
+      "## Restored environment\n- total: data, 12 bytes\n- helper: function, 40 bytes, broken",
     );
   });
 
-  it("builds the summary message from the summary and the pending move", () => {
-    expect(summaryMessage("S", "P")).toBe("## Summary of the run so far\n\nS\n\nP");
+  it("counts the restored names past the first hundred and points at env.list()", () => {
+    const many = Array.from({ length: 102 }, (item, index) => envSummary(`n${String(index)}`, "data", 1, false));
+    const lines = restoredEnvSection(many).split("\n");
+    expect(lines).toHaveLength(1 + 100 + 1);
+    expect(lines.at(-1)).toBe("… and 2 more (env.list() shows all)");
   });
 
-  it("puts the memory block of a summary's ops after the summary and before the index", () => {
-    expect(summaryMessage("S", "P", "## Memory index\nx", "## Memory\n- saved x")).toBe(
-      "## Summary of the run so far\n\nS\n\n## Memory\n- saved x\n\n## Memory index\nx\n\nP",
+  it("opens the history after a summary with the summary, then the last output when there is one", () => {
+    expect(resetMessage("S", "out", null, null, null, null)).toBe(
+      "## Summary of the run so far\n\nS\n\n## Last script output\n\nout",
     );
-    expect(summaryMessage("S", "P", null, "## Memory\n- saved x")).toBe(
-      "## Summary of the run so far\n\nS\n\n## Memory\n- saved x\n\nP",
-    );
+    expect(resetMessage("S", null, null, null, null, null)).toBe("## Summary of the run so far\n\nS");
   });
 
-  it("composes the summary request with the memory prompt after a blank line, then the note that asks for plain text", () => {
-    expect(summaryRequestText("Summarize.\n", null)).toBe(`Summarize.\n\n${SUMMARY_TOOL_NOTE}`);
-    expect(summaryRequestText("Summarize.\n", "Write memory first.\n")).toBe(
-      `Summarize.\n\nWrite memory first.\n\n${SUMMARY_TOOL_NOTE}`,
-    );
-    expect(SUMMARY_TOOL_NOTE).toBe("Write the summary as plain text. Do not call any tool in this request.");
+  it("orders the reset sections: direction, index, memories, then setup", () => {
+    expect(
+      resetMessage("S", null, "## Memory index\nx", "## Memories\n\n### a", "## Direction\nd", "## Setup\ns"),
+    ).toBe("## Summary of the run so far\n\nS\n\n## Direction\nd\n\n## Memory index\nx\n\n## Memories\n\n### a\n\n## Setup\ns");
   });
 });
 
@@ -253,87 +229,6 @@ describe("memory sections", () => {
   it("lists the auto-loaded memories in full under one heading", () => {
     expect(autoLoadedSection([memory("a", "A", "text a"), memory("a/b", "B", "text b")])).toBe(
       "## Memories\n\n### a: A\n\ntext a\n\n### a/b: B\n\ntext b",
-    );
-  });
-
-  it("shows the outcomes of the ops in the Result, with a load's text, and nothing without ops", () => {
-    expect(memoryResultSection([])).toBeNull();
-    const outcomes: MemoryOpOutcome[] = [
-      { ok: true, op: "save", path: "a" },
-      { ok: true, op: "load", path: "b", title: "B", text: "one\ntwo" },
-      { ok: false, op: "edit", path: "c", error: "no memory" },
-    ];
-    expect(memoryResultSection(outcomes)).toBe(
-      "## Memory\n- saved a\n- loaded b: B\n  one\n  two\n- error in op 3: no memory",
-    );
-  });
-
-  it("names the parents a save created in its line, and leaves the line bare when it created none", () => {
-    expect(
-      memoryResultSection([
-        { ok: true, op: "save", path: "cards/glitched_card", created: ["cards"] },
-        { ok: true, op: "save", path: "cards/bard" },
-        { ok: true, op: "save", path: "floor/tavern/rules", created: ["floor", "floor/tavern"] },
-      ]),
-    ).toBe(
-      "## Memory\n- saved cards/glitched_card (created cards)\n- saved cards/bard\n- saved floor/tavern/rules (created floor, floor/tavern)",
-    );
-  });
-
-  it("shows a list's header with its pattern and note count, then one indented line per child", () => {
-    expect(
-      memoryResultSection([
-        {
-          ok: true,
-          op: "list",
-          path: "cards",
-          pattern: "*",
-          entries: [
-            { path: "cards/bard", title: "Bard", conditions: [{ kind: "card_owned", id: "185" }] },
-            { path: "cards/knife", title: "Knife", conditions: [] },
-          ],
-        },
-        { ok: true, op: "list", path: "cards", entries: [{ path: "cards/bard", title: "Bard", conditions: [] }] },
-        { ok: true, op: "list", path: "", entries: [] },
-        { ok: true, op: "list", path: "rules", pattern: "zz*", entries: [] },
-      ]),
-    ).toBe(
-      "## Memory\n- listed cards matching *: 2 notes\n  cards/bard: Bard [card_owned:185]\n  cards/knife: Knife [no conditions]\n- listed cards: 1 note\n  cards/bard: Bard [no conditions]\n- listed (top level): 0 notes\n- listed rules matching zz*: 0 notes",
-    );
-  });
-
-  it("says what a conditions op added and removed, or that it changed nothing", () => {
-    expect(
-      memoryResultSection([
-        {
-          ok: true,
-          op: "conditions",
-          path: "cards/glitched_card",
-          added: [{ kind: "card_offered", id: "166" }],
-          removed: [{ kind: "card_owned", id: "166" }],
-        },
-        { ok: true, op: "conditions", path: "cards/bard", added: [], removed: [] },
-        { ok: true, op: "conditions", path: "cards/x", added: [{ kind: "always", id: null }], removed: [] },
-        {
-          ok: true,
-          op: "conditions",
-          path: "cards/y",
-          added: [{ kind: "chip_owned", id: "305" }],
-          removed: [{ kind: "card_owned", id: "1" }, { kind: "card_owned", id: "2" }],
-        },
-      ]),
-    ).toBe(
-      "## Memory\n- conditions cards/glitched_card: added card_offered 166; removed card_owned 166\n- conditions cards/bard: no change\n- conditions cards/x: added always\n- conditions cards/y: added chip_owned 305; removed card_owned 1, card_owned 2",
-    );
-  });
-
-  it("asks for the corrected ops through the tool in the final turn's re-ask, naming only the failed ones", () => {
-    const outcomes: MemoryOpOutcome[] = [
-      { ok: true, op: "save", path: "a" },
-      { ok: false, op: "delete", path: "b", error: "has child memories" },
-    ];
-    expect(toolMemoryReAskMessage(outcomes, "rejoice")).toBe(
-      'Some of your memory operations failed:\n- error in op 2: has child memories\nCall choose_action again with actionId "rejoice" and the corrected memory operations.',
     );
   });
 });

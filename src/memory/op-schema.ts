@@ -1,7 +1,7 @@
 import { CONDITION_KINDS } from "./types.js";
 
-// The JSON Schema of the memory ops an answer may carry (architecture.md section 5.7). The choose_action tool offers it
-// as the shape of its memory argument.
+// The JSON Schema of the memory ops an answer may carry (architecture.md section 5.7). Only the legacy choose_action
+// tool (src/agent/replay-legacy.ts, kept for replay-decision) offers it, as the shape of its memory argument.
 
 // One memory op's shape in strict mode: every property is required, and the ones an op does not use are null.
 function memoryOpShape(op: string, used: Record<string, object>): object {

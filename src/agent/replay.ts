@@ -9,22 +9,20 @@ import {
   type MemoryOpParse,
 } from "../memory/types.js";
 import { legalActionSchema, type LegalAction, type Phase } from "../protocol/index.js";
-import { parseToolAnswer } from "./answer.js";
 import { readPromptFiles, type PromptFileHash } from "./artifacts.js";
 import { estimatePromptTokens } from "../chat/tokens.js";
-import { agentConfigSchema, DISABLED_DIRECTION_CONFIG, type AgentConfig } from "./config.js";
+import { agentConfigSchema, DEFAULT_REPL_CONFIG, DISABLED_DIRECTION_CONFIG, type AgentConfig } from "./config.js";
 import type { TurnRecord } from "./loop.js";
 import { TURN_KINDS, type TurnKind } from "./outcome.js";
+import { alwaysMemoriesSection, buildSystemPrompt, memoryIndexSection, resultSection } from "./prompt.js";
 import {
-  alwaysMemoriesSection,
-  buildSystemPrompt,
-  memoryIndexSection,
+  chooseActionTool,
   memoryResultSection,
   notExecutedResult,
-  resultSection,
+  parseToolAnswer,
   TOOL_TIMEOUT_RESULT,
-} from "./prompt.js";
-import { chooseActionTool, viewCardsTool } from "./tool.js";
+  viewCardsTool,
+} from "./replay-legacy.js";
 
 // The context variants replay-decision rebuilds (architecture.md is the source of truth for the loop's history shape).
 export const REPLAY_VARIANTS = ["fresh", "summary", "full"] as const;
@@ -226,9 +224,11 @@ const REMOVED_CONFIG_KEYS: readonly string[] = ["answerFormat", "structuredOutpu
 // from before the director's decisions section gets the disabled block's decisionLogChars.
 export function parseRunConfigRecord(value: unknown): StoredRunConfig {
   const parsed = runConfigRecordSchema.safeParse(
-    withRepetitionRetries(
-      withPricing(
-        withFloorLimit(withDirectionModels(withDecisionLogChars(withAuditSettings(withDisabledDirection(withoutRemovedConfigKeys(value)))))),
+    withDefaultRepl(
+      withRepetitionRetries(
+        withPricing(
+          withFloorLimit(withDirectionModels(withDecisionLogChars(withAuditSettings(withDisabledDirection(withoutRemovedConfigKeys(value)))))),
+        ),
       ),
     ),
   );
@@ -373,6 +373,19 @@ function withFloorLimit(value: unknown): unknown {
   return { ...value, config: { ...config, stopAfterFloors: null } };
 }
 
+// The record with the default repl block added to its config when the config has none (a stored config from before the
+// REPL player). A config that has the block is returned as it is.
+function withDefaultRepl(value: unknown): unknown {
+  if (typeof value !== "object" || value === null || !("config" in value)) {
+    return value;
+  }
+  const { config } = value;
+  if (typeof config !== "object" || config === null || "repl" in config) {
+    return value;
+  }
+  return { ...value, config: { ...config, repl: DEFAULT_REPL_CONFIG } };
+}
+
 // The record with repetitionRetries set to null when its config has none (a stored config from before the repetition
 // guard). A config that has the key is returned as it is.
 function withRepetitionRetries(value: unknown): unknown {
@@ -427,10 +440,22 @@ export interface ReplayWindow {
   firstPostSummaryMoveIndex: number;
 }
 
+// The refusal for a run that has script turns (the REPL player's): replay-decision rebuilds only the requests of the
+// choose_action player, so it cannot replay them. Null when the run has none.
+export function replayRefusal(records: readonly TurnRecord[]): string | null {
+  return records.some((record) => record.kind === "script")
+    ? "replay-decision works only on runs from before the REPL player (this run's turns are run_code scripts)"
+    : null;
+}
+
 // The target is the last move record with the given seq: a decision that was re-asked has one record per attempt.
 // The window starts at the first move after the last summary before the target, or at the run's first move when there
 // is no summary.
 export function selectReplayTarget(records: readonly TurnRecord[], seq: number): ReplayWindow {
+  const refusal = replayRefusal(records);
+  if (refusal !== null) {
+    throw new Error(refusal);
+  }
   let targetIndex = -1;
   for (let index = 0; index < records.length; index += 1) {
     const record = records[index];

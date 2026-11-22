@@ -17,6 +17,8 @@
   --summary-soft: #182540;
   --direction: #5fc9b8;
   --direction-soft: #13302c;
+  --script: #d49cff;
+  --script-soft: #26173a;
   --syn-key: #7aa7ff;
   --syn-string: #5fd38d;
   --syn-number: #f0a04b;
@@ -43,6 +45,8 @@
   --summary-soft: #e6eeff;
   --direction: #17766a;
   --direction-soft: #e0f4f0;
+  --script: #7b3fb8;
+  --script-soft: #f3eaff;
   --syn-key: #2456b8;
   --syn-string: #17794a;
   --syn-number: #9a5b00;
@@ -476,6 +480,61 @@ h2 {
 
 .card.direction.provisional .provisional-heading {
   color: var(--direction);
+}
+
+.card.script {
+  background: var(--script-soft);
+  border-left: 3px solid var(--script);
+}
+
+.card.script .card-head .bad {
+  color: var(--bad);
+  font-weight: 600;
+}
+
+.script-code {
+  margin: 6px 0 0;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--panel-raised);
+  font: 12px/1.4 var(--mono);
+  white-space: pre;
+  max-height: 18em;
+  overflow: auto;
+}
+
+.script-act {
+  margin-top: 6px;
+  font-weight: 600;
+  color: var(--script);
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.script-act:hover {
+  text-decoration: underline;
+}
+
+.script-line {
+  margin-top: 3px;
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.script-line.console {
+  font-family: var(--mono);
+}
+
+.script-line.bad {
+  color: var(--bad);
+  font-weight: 600;
+}
+
+.script-line.env,
+.script-line.memory,
+.script-line.notice {
+  color: var(--muted);
 }
 
 .search-progress {

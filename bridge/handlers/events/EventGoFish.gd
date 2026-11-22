@@ -54,15 +54,22 @@ func decision(ctx: Dictionary) -> Dictionary:
 	var event = _event(ctx)
 	var views = ctx["views"]
 	var options: Array[Dictionary] = []
+	# An invalid hand card is no option, so the hand index is not the option's position. optionActions gives each option's pick.
+	var option_actions: Array = []
 	var hand: Array = event.get("player_cards")
 	for index in hand.size():
 		var card = hand[index]
 		if is_instance_valid(card):
 			options.append({"name": "Hand %d: %s" % [index + 1, views.plain_text(str(card.get_card_name()))], "text": "Ask the opponent for this card."})
+			var option_action: Variant = null
+			if _ask_legal(ctx, card):
+				option_action = ASK_PREFIX + str(index)
+			option_actions.append(option_action)
 	return {
 		"prompt": "Go Fish: ask the opponent for a card from your hand. A match is added to your deck; otherwise you draw from the pile.",
 		"actions": _legal_actions(ctx),
 		"options": options,
+		"optionActions": option_actions,
 	}
 
 

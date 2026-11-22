@@ -34,6 +34,25 @@ describe("parseEventLine", () => {
     expect(parseEventLine(waiting)).toEqual({ type: "direction_waiting", seq: 2, t: 6 });
   });
 
+  it("accepts the code events of a run_code call, so a stored script replays", () => {
+    const started = JSON.stringify({ type: "code_started", seq: 3, callId: "call-1", code: "await hit();", t: 7 });
+    const finished = JSON.stringify({
+      type: "code_finished",
+      seq: 3,
+      callId: "call-1",
+      outcome: "ok",
+      output: "> hit",
+      entries: [],
+      cpuMs: 4,
+      wallMs: 90,
+      killReason: null,
+      env: { saved: [], forgot: [], notSaved: [] },
+      t: 8,
+    });
+    expect(parseEventLine(started)).toEqual({ type: "code_started", seq: 3, callId: "call-1", code: "await hit();", t: 7 });
+    expect(parseEventLine(finished)).toMatchObject({ type: "code_finished", outcome: "ok", output: "> hit", t: 8 });
+  });
+
   it("rejects text that is not JSON, unknown types, missing times and non-objects", () => {
     expect(parseEventLine("{ partly written")).toBeNull();
     expect(parseEventLine(JSON.stringify({ type: "mystery", t: 1 }))).toBeNull();

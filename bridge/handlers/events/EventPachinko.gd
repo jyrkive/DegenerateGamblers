@@ -52,6 +52,8 @@ func decision(ctx: Dictionary) -> Dictionary:
 		return {"prompt": "", "actions": [], "options": []}
 	var views = ctx["views"]
 	var options: Array[Dictionary] = []
+	# A null package is no option, so the package index is not the option's position. optionActions gives each option's pick.
+	var option_actions: Array = []
 	for index in PACKAGE_COUNT:
 		var card = _package_card(event, index)
 		if card == null:
@@ -60,10 +62,15 @@ func decision(ctx: Dictionary) -> Dictionary:
 			"name": "Package %d: %s" % [index + 1, views.plain_text(str(card.get_card_name()))],
 			"text": "Costs %d chips for %d balls." % [_package_cost(ctx, event, card), _package_ball_count(ctx, event, card)],
 		})
+		var option_action: Variant = null
+		if _package_legal(ctx, event, index):
+			option_action = PACKAGE_PREFIX + str(index)
+		option_actions.append(option_action)
 	return {
 		"prompt": _prompt(event),
 		"actions": _legal_actions(ctx),
 		"options": options,
+		"optionActions": option_actions,
 	}
 
 

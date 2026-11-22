@@ -2,9 +2,9 @@ import type { CardView, HiddenCard, JsonRecord, Observation } from "../protocol/
 
 // The model view of an observation (architecture.md section 5.15): the text the model reads of each observation. The
 // bridge's observation is not changed. The view drops the values a card shows by default, and leaves the piles and the
-// player's sleeve out unless a move asks for them. view_cards shows one pile, or the sleeve, when the model asks for it.
+// player's sleeve out unless a move asks for them.
 
-export interface ModelViewOptions {
+interface ModelViewOptions {
   // Whether the decks show: run.deck and the foe's deck. Off, both are removed and nothing takes their place.
   decks: boolean;
   // Whether the piles show: each side's drawPile and discardPile. Off, all four are removed and nothing takes their
@@ -15,22 +15,6 @@ export interface ModelViewOptions {
   sleeve: boolean;
 }
 
-// The options of a move that shows no pile and no sleeve.
-export const HIDDEN_PILES: ModelViewOptions = { decks: false, piles: false, sleeve: false };
-
-// The piles view_cards shows. The sleeve, the encounter piles and the foe's cards are shown only during an encounter.
-export const PILE_NAMES = [
-  "sleeve",
-  "draw_pile",
-  "discard_pile",
-  "deck",
-  "opponent_draw_pile",
-  "opponent_discard_pile",
-  "opponent_deck",
-] as const;
-export type PileName = (typeof PILE_NAMES)[number];
-
-// Every key of a card view (cardViewSchema). An object with all of them is a card, with or without a source.
 const CARD_KEYS = ["id", "name", "suit", "value", "x", "foil", "text", "flags"];
 
 type Loose = Record<string, unknown>;
@@ -38,6 +22,11 @@ type Loose = Record<string, unknown>;
 // The observation as the model reads it, as a JSON record. The result is a copy: the observation is not changed.
 export function modelObservation(observation: Observation, options: ModelViewOptions): JsonRecord {
   const view = copyCompacted(observation) as Loose;
+  // The bridge's optionActions map each option to an action id. Only the REPL host reads it, so the model never sees it.
+  const decisionView = recordOf(view.decision);
+  if (decisionView !== null) {
+    delete decisionView.optionActions;
+  }
   const runView = recordOf(view.run);
   const encounterView = recordOf(view.encounter);
   // The floor's rooms and events are for the director only (direction.ts reads the raw observation), never the player.
@@ -81,28 +70,6 @@ export function modelObservation(observation: Observation, options: ModelViewOpt
   return view as JsonRecord;
 }
 
-// The text of one pile, as view_cards shows it: a heading with the card count, then the cards as one line of compact JSON.
-// The pile is read from the observation given. A refusal is one sentence.
-export type PileView = { ok: true; text: string; count: number } | { ok: false; error: string };
-
-export function pileView(observation: Observation, pile: PileName): PileView {
-  const source = pileCards(observation, pile);
-  if (!source.ok) {
-    return source;
-  }
-  const { cards } = source;
-  // The bridge sorts the draw piles by collection order, so their order is not the order they are drawn in. Only the
-  // draw piles get the sorting note and, when empty, the line about the shuffle.
-  const drawn = pile === "draw_pile" || pile === "opponent_draw_pile";
-  const countText = `${String(cards.length)} ${cards.length === 1 ? "card" : "cards"}`;
-  const heading = `## ${pileLabel(pile)} (${countText}${drawn ? ", sorted, not in draw order" : ""})`;
-  const lines = [heading, "```json", modelCardsJson(cards), "```"];
-  if (drawn && cards.length === 0) {
-    lines.push("A hit shuffles the discard pile into the draw pile.");
-  }
-  return { ok: true, text: lines.join("\n"), count: cards.length };
-}
-
 // The compact JSON of a list of cards, as the model reads a pile: one line, every card compacted (see compactCard).
 export function modelCardsJson(cards: readonly (CardView | HiddenCard)[]): string {
   return JSON.stringify(copyCompacted(cards));
@@ -111,58 +78,6 @@ export function modelCardsJson(cards: readonly (CardView | HiddenCard)[]): strin
 // The compact JSON of one card (or a hidden card), as the model reads it in a pile.
 export function modelCardJson(card: CardView | HiddenCard): string {
   return JSON.stringify(copyCompacted(card));
-}
-
-type PileCards = { ok: true; cards: readonly (CardView | HiddenCard)[] } | { ok: false; error: string };
-
-function pileCards(observation: Observation, pile: PileName): PileCards {
-  const { run, encounter } = observation;
-  if (pile === "deck") {
-    return run === null
-      ? { ok: false, error: "the deck is not shown: no run is in progress." }
-      : { ok: true, cards: run.deck };
-  }
-  const label = pileLabel(pile).toLowerCase();
-  if (encounter === null) {
-    return { ok: false, error: `the ${label} is shown only during an encounter.` };
-  }
-  if (pile === "opponent_deck") {
-    return { ok: true, cards: encounter.opponent.deck };
-  }
-  if (pile === "sleeve") {
-    // The hand's order is the order play_hand:<i> indexes, so the sleeve is shown as the observation has it.
-    return { ok: true, cards: encounter.player.hand };
-  }
-  if (pile === "discard_pile" || pile === "opponent_discard_pile") {
-    // The bridge sends a discard pile as an array, never null, so it is never refused as hidden.
-    // Both discard piles are shown in reverse of the order the bridge sends (the agent misread the viewer order).
-    const discardPile = pile === "discard_pile" ? encounter.player.discardPile : encounter.opponentSide.discardPile;
-    return { ok: true, cards: [...discardPile].reverse() };
-  }
-  const drawPile = pile === "draw_pile" ? encounter.player.drawPile : encounter.opponentSide.drawPile;
-  if (drawPile === null) {
-    return { ok: false, error: `the ${label} is hidden right now, so it cannot be viewed.` };
-  }
-  return { ok: true, cards: drawPile };
-}
-
-function pileLabel(pile: PileName): string {
-  switch (pile) {
-    case "sleeve":
-      return "Sleeve";
-    case "draw_pile":
-      return "Draw pile";
-    case "discard_pile":
-      return "Discard pile";
-    case "deck":
-      return "Deck";
-    case "opponent_draw_pile":
-      return "Opponent draw pile";
-    case "opponent_discard_pile":
-      return "Opponent discard pile";
-    case "opponent_deck":
-      return "Opponent deck";
-  }
 }
 
 // A copy of the value in which every card is compacted. Arrays and objects are copied and walked; other values are kept.

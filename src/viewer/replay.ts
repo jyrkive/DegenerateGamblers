@@ -14,6 +14,8 @@ const EVENT_TYPES: ReadonlySet<string> = new Set([
   "notice",
   "memory",
   "setup",
+  "code_started",
+  "code_finished",
   "run_finished",
 ]);
 

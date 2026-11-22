@@ -65,19 +65,24 @@ func decision(ctx: Dictionary) -> Dictionary:
 	var actions: Array[Dictionary] = []
 	var options: Array[Dictionary] = []
 	var cards: Array = simple.get(SIMPLE_CHOICE_CARDS)
+	# An invalid card is no option, so the card's place is not the option's position. optionActions gives each option's pick.
+	var option_actions: Array = []
 	for index in cards.size():
 		var card = cards[index]
 		if not is_instance_valid(card):
 			continue
 		options.append({"name": card.get_card_name(), "text": views.plain_text(views.card_description(card))})
+		var option_action: Variant = null
 		if _can_pick(ctx, card):
+			option_action = CHOICE_PREFIX + str(index + 1)
 			actions.append({
-				"id": CHOICE_PREFIX + str(index + 1),
+				"id": option_action,
 				"label": "Remove a card for %d chips" % _tier_cost(ctx, card),
 			})
+		option_actions.append(option_action)
 	if _can_leave(ctx):
 		actions.append({"id": LEAVE_ACTION, "label": "Leave the shop"})
-	return {"prompt": "Pay to remove a card, or leave.", "actions": actions, "options": options}
+	return {"prompt": "Pay to remove a card, or leave.", "actions": actions, "options": options, "optionActions": option_actions}
 
 
 func perform(ctx: Dictionary, action_id: String) -> bool:

@@ -230,6 +230,21 @@ describe("protocol schemas", () => {
     expect(parsed.success).toBe(true);
   });
 
+  it("keeps the option actions of a decision, with null for an option no offered action picks", () => {
+    const optionActions = ["reward:0", null];
+    const parsed = decisionSchema.safeParse({
+      phase: "reward",
+      prompt: "Choose a reward.",
+      actions: [{ id: "reward:0", label: "Take Hearts" }],
+      options: [card, { hidden: true }],
+      optionActions,
+    });
+    expect(parsed.success).toBe(true);
+    expect(parsed.success ? parsed.data.optionActions : undefined).toEqual(optionActions);
+    expect(decisionSchema.safeParse({ phase: "reward", prompt: "p", actions: [], optionActions: [] }).success).toBe(true);
+    expect(decisionSchema.safeParse({ phase: "reward", prompt: "p", actions: [], optionActions: [1] }).success).toBe(false);
+  });
+
   it("accepts offers of cards, chips, charms, floors and foes, and rejects other kinds", () => {
     const base = { phase: "room_choice", prompt: "p", actions: [] };
     const offers = [

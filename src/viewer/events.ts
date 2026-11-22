@@ -146,6 +146,43 @@ export interface SetupEvent {
   reason: string;
 }
 
+// One entry of a run_code call's output, as the page shows it. An act or a pick carries the seq of the decision it acted
+// on and the game log of the act, in the same form as an act result's entries. The rest are text rows.
+export type ScriptEntryView =
+  | { kind: "act"; seq: number; actionId: string; label: string; entries: ActLogEntry[] }
+  | { kind: "pick"; seq: number; index: number; label: string; entries: ActLogEntry[] }
+  | { kind: "text"; style: "console" | "memory" | "env" | "notice" | "error"; text: string };
+
+// A run_code call is about to run. `seq` is the settled decision seq when it starts, and `code` is the call's code ("" when
+// the call did not run and its code was not a string).
+export interface CodeStartedEvent {
+  type: "code_started";
+  seq: number;
+  callId: string;
+  code: string;
+}
+
+// The mirror of the session's env changes: the names saved (with their kinds), forgotten and refused, as plain JSON.
+export interface ScriptEnvView {
+  saved: { name: string; kind: "data" | "function" | "class" }[];
+  forgot: string[];
+  notSaved: { name: string; reason: string }[];
+}
+
+// A run_code call ended, or did not run ("not_run", with the reason as its output). `output` is the tool result the model got.
+export interface CodeFinishedEvent {
+  type: "code_finished";
+  seq: number;
+  callId: string;
+  outcome: "ok" | "error" | "compile_error" | "killed" | "not_run";
+  output: string;
+  entries: ScriptEntryView[];
+  cpuMs: number;
+  wallMs: number;
+  killReason: "cpu" | "wall" | "memory" | null;
+  env: ScriptEnvView;
+}
+
 export interface RunFinishedEvent {
   type: "run_finished";
   outcome: RunOutcome;
@@ -174,6 +211,8 @@ export type ViewerEventBody =
   | NoticeEvent
   | MemoryEvent
   | SetupEvent
+  | CodeStartedEvent
+  | CodeFinishedEvent
   | RunFinishedEvent;
 
 // An event as it is stored and served: `t` is unix milliseconds.

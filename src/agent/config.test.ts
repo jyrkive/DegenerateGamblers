@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { loadAgentConfig, loadManualViewerConfig, REASONING_EFFORTS } from "./config.js";
+import { DEFAULT_REPL_CONFIG, loadAgentConfig, loadManualViewerConfig, REASONING_EFFORTS, replLimits } from "./config.js";
 
 const REPO_ROOT = fileURLToPath(new URL("../../", import.meta.url));
 
@@ -433,5 +433,41 @@ describe("loadManualViewerConfig", () => {
     await expect(loadManualViewerConfig(path)).rejects.toThrow(/viewer/);
     await writeFile(path, JSON.stringify({ model: "x" }));
     await expect(loadManualViewerConfig(path)).rejects.toThrow(/viewer/);
+  });
+});
+
+describe("the repl block", () => {
+  it("is required", async () => {
+    await expect(loadAgentConfig(await configWith({ repl: undefined }))).rejects.toThrow(/repl/);
+  });
+
+  it("rejects an unknown key and a limit below its minimum", async () => {
+    await expect(loadAgentConfig(await configWith({ repl: { ...DEFAULT_REPL_CONFIG, extra: 1 } }))).rejects.toThrow(/repl/);
+    await expect(
+      loadAgentConfig(await configWith({ repl: { ...DEFAULT_REPL_CONFIG, maxScriptsPerReply: 0 } })),
+    ).rejects.toThrow(/repl\.maxScriptsPerReply/);
+  });
+
+  it("accepts null for maxActsPerScript, and rejects a total cap below the entry cap", async () => {
+    const unlimited = await loadAgentConfig(await configWith({ repl: { ...DEFAULT_REPL_CONFIG, maxActsPerScript: null } }));
+    expect(unlimited.repl.maxActsPerScript).toBeNull();
+    await expect(
+      loadAgentConfig(
+        await configWith({ repl: { ...DEFAULT_REPL_CONFIG, envMaxEntryBytes: 2048, envMaxTotalBytes: 1024 } }),
+      ),
+    ).rejects.toThrow(/envMaxTotalBytes/);
+  });
+
+  it("gives the sandbox limits of the block to replLimits", () => {
+    expect(replLimits(DEFAULT_REPL_CONFIG)).toEqual({
+      memoryLimitMb: DEFAULT_REPL_CONFIG.memoryLimitMb,
+      scriptCpuMs: DEFAULT_REPL_CONFIG.scriptCpuMs,
+      scriptWallMs: DEFAULT_REPL_CONFIG.scriptWallMs,
+      maxActsPerScript: DEFAULT_REPL_CONFIG.maxActsPerScript,
+      maxPickerChain: DEFAULT_REPL_CONFIG.maxPickerChain,
+      maxOutputChars: DEFAULT_REPL_CONFIG.maxOutputChars,
+      maxConsoleEntries: DEFAULT_REPL_CONFIG.maxConsoleEntries,
+      sleepMaxMs: DEFAULT_REPL_CONFIG.sleepMaxMs,
+    });
   });
 });

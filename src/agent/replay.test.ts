@@ -2,10 +2,10 @@ import { describe, expect, it, vi } from "vitest";
 import type { ChatMessage, ChatModel, ChatRequest, ChatResult } from "../chat/types.js";
 import { MemoryStore } from "../memory/store.js";
 import type { Memory, MemoryCondition } from "../memory/types.js";
-import { DISABLED_DIRECTION_CONFIG } from "./config.js";
-import { ENABLED_DIRECTION_CONFIG, toolReply, makeObservation, testConfig } from "./test-support.js";
+import { DEFAULT_REPL_CONFIG, DISABLED_DIRECTION_CONFIG } from "./config.js";
+import { ENABLED_DIRECTION_CONFIG, ScriptedModel, toolReply, makeObservation, testConfig } from "./test-support.js";
 import type { TurnRecord } from "./loop.js";
-import { chooseActionTool, viewCardsTool } from "./tool.js";
+import { chooseActionTool, viewCardsTool } from "./replay-legacy.js";
 import {
   REPLAY_MEMORY_NOTE,
   REPLAY_VARIANTS,
@@ -18,6 +18,7 @@ import {
   parseRunConfigRecord,
   parseTurnRecords,
   replayDecision,
+  replayRefusal,
   replayMemoryNote,
   selectReplayTarget,
   stripObservationSection,
@@ -630,6 +631,13 @@ describe("parseRunConfigRecord", () => {
     expect(parsed.memoryCount).toBe(3);
   });
 
+  it("fills the default repl block into a config from before the REPL player", () => {
+    const older: Record<string, unknown> = { ...testConfig() };
+    delete older.repl;
+    const parsed = parseRunConfigRecord({ config: older, promptFiles: hashes });
+    expect(parsed.config.repl).toEqual(DEFAULT_REPL_CONFIG);
+  });
+
   it("drops the obsolete stopAfterFloor key and replays with no floor limit", () => {
     const stored: Record<string, unknown> = { ...testConfig(), stopAfterFloor: "floor_1" };
     delete stored.stopAfterFloors;
@@ -815,5 +823,39 @@ describe("replay: direction and memory search turns", () => {
     expect(window.summaryIndex).toBe(1);
     expect(window.firstPostSummaryMoveIndex).toBe(2);
     expect(() => selectReplayTarget([record({ kind: "direction", seq: 3 })], 3)).toThrow(/no move record with seq 3/);
+  });
+});
+
+const SCRIPT_RUN_REFUSAL =
+  "replay-decision works only on runs from before the REPL player (this run's turns are run_code scripts)";
+
+describe("replay: runs from the REPL player", () => {
+  it("refuses a run with script turns, with the reason, and selects no target", () => {
+    const records = [moveRecord(1, ["x", "y"]), record({ kind: "script", seq: 2 })];
+    expect(replayRefusal(records)).toBe(SCRIPT_RUN_REFUSAL);
+    expect(() => selectReplayTarget(records, 1)).toThrow(SCRIPT_RUN_REFUSAL);
+  });
+
+  it("gives no refusal for a run of move records only", () => {
+    expect(replayRefusal([moveRecord(1, ["x"])])).toBeNull();
+  });
+
+  it("makes no model call on a script run", async () => {
+    const model = new ScriptedModel([]);
+    await expect(
+      replayDecision({
+        runId: "run-1",
+        seq: 1,
+        records: [moveRecord(1, ["x", "y"]), record({ kind: "script", seq: 2 })],
+        config: testConfig(),
+        systemPrompt: noMemoryPrompt(),
+        variants: REPLAY_VARIANTS,
+        repeat: 1,
+        dryRun: false,
+        savePrompts: false,
+        model,
+      }),
+    ).rejects.toThrow(SCRIPT_RUN_REFUSAL);
+    expect(model.requests).toHaveLength(0);
   });
 });

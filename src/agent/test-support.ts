@@ -12,9 +12,10 @@ import type {
   SideState,
 } from "../protocol/index.js";
 import type { ViewerEventBody, ViewerSink } from "../viewer/events.js";
-import { DISABLED_DIRECTION_CONFIG, type AgentConfig, type DirectionConfig } from "./config.js";
+import { DEFAULT_REPL_CONFIG, DISABLED_DIRECTION_CONFIG, type AgentConfig, type DirectionConfig } from "./config.js";
 import type { AgentBridge, RunRecorder, TurnRecord } from "./loop.js";
-import { CHOOSE_ACTION } from "./tool.js";
+import { CHOOSE_ACTION } from "./replay-legacy.js";
+import { RUN_CODE } from "./tool.js";
 
 // A direction block with the agent switched on, for tests that exercise the director; testConfig keeps it off.
 export const ENABLED_DIRECTION_CONFIG: DirectionConfig = { ...DISABLED_DIRECTION_CONFIG, enabled: true };
@@ -55,6 +56,7 @@ export function testConfig(overrides: Partial<AgentConfig> = {}): AgentConfig {
     windowed: true,
     viewer: { enabled: false, port: 47800, fps: 0, saveDecisionFrames: false },
     memory: { enabled: false, database: ":memory:", maxTextChars: 2000 },
+    repl: { ...DEFAULT_REPL_CONFIG, database: ":memory:" },
     direction: DISABLED_DIRECTION_CONFIG,
     ...overrides,
   };
@@ -210,6 +212,11 @@ export function callReply(name: string, args: Record<string, unknown>): ChatResu
     generationId: null,
     raw: null,
   };
+}
+
+// A reply with one run_code call that carries the given code.
+export function runCodeReply(code: string, id = "call-1"): ChatResult {
+  return { ...callReply(RUN_CODE, { code }), toolCalls: [{ id, name: RUN_CODE, arguments: JSON.stringify({ code }) }] };
 }
 
 export function actOk(observation: Observation, log: LogEntry[] = []): ActResult {

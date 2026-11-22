@@ -118,6 +118,36 @@ describe("LogStore runs", () => {
     store.close();
   });
 
+  it("stores a script turn with its run_code call and script record, and reads the turn back as written", () => {
+    const store = openStore();
+    store.createRun({ id: "agent-2", kind: "agent", startedAt: START, model: "m", framesDir: null });
+    const scripted: TurnRecord = {
+      ...turn(3, "scripted"),
+      kind: "script",
+      toolCalls: [{ name: "run_code", arguments: JSON.stringify({ code: "await act('a1');" }) }],
+      scripts: [
+        {
+          callId: "call-1",
+          code: "await act('a1');",
+          outcome: "not_run",
+          output: "the only tool is run_code",
+          entries: [],
+          acts: [],
+          memoryOps: [],
+          cpuMs: 0,
+          wallMs: 0,
+          hostMs: 0,
+          killReason: null,
+          env: { saved: [], forgot: [], notSaved: [] },
+        },
+      ],
+    };
+    store.appendTurn("agent-2", scripted);
+    const [line] = store.readTurnLines("agent-2");
+    expect(JSON.parse(line ?? "")).toEqual(scripted);
+    store.close();
+  });
+
   it("stores smoke records under their kind and keeps their order", () => {
     const store = openStore();
     store.createRun({ id: "smoke-1", kind: "smoke", startedAt: START, model: null, framesDir: null });

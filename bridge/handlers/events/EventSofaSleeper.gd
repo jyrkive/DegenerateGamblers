@@ -39,6 +39,12 @@ func event_node(ctx: Dictionary) -> Variant:
 	return _event(ctx)
 
 
+# Leave always exits: the game shows a dialogue, then tweens the cards away and emits event_completed while the state
+# stays PLAYING, so the bridge must not settle on the event again after it (Bridge.gd _ended_events).
+func ends_event(action_id: String) -> bool:
+	return action_id == LEAVE_ACTION
+
+
 # Fallback for a missing card_remove_animation_completed: a pending pick is released once the deck has been quiet for
 # DECK_IDLE_FALLBACK_FRAMES consecutive frames after the pick. The returned note is logged by the bridge.
 func tick(ctx: Dictionary) -> String:

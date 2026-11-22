@@ -32,17 +32,29 @@ func decision(ctx: Dictionary) -> Dictionary:
 	var event = _event(ctx)
 	var views = ctx["views"]
 	var options: Array[Dictionary] = []
+	# The setup option comes first, and an experiment id is a place in EXPERIMENT_PATHS, so no id is its option's position.
+	# optionActions gives each option's pick: the setup id, or the experiment id, or null.
+	var option_actions: Array = []
 	var setup_card = _setup_card(ctx)
 	if setup_card != null and views.is_shown(setup_card):
 		options.append({"name": setup_card.get_card_name(), "text": views.plain_text(views.card_description(setup_card))})
-	for path in EXPERIMENT_PATHS:
-		var card = event.get_node_or_null(path)
+		var setup_action: Variant = null
+		if _setup_legal(ctx, setup_card):
+			setup_action = SETUP_ACTION
+		option_actions.append(setup_action)
+	for index in EXPERIMENT_PATHS.size():
+		var card = event.get_node_or_null(EXPERIMENT_PATHS[index])
 		if is_instance_valid(card) and views.is_shown(card):
 			options.append({"name": card.get_card_name(), "text": views.plain_text(views.card_description(card))})
+			var option_action: Variant = null
+			if _experiment_legal(ctx, card):
+				option_action = EXPERIMENT_PREFIX + str(index + 1)
+			option_actions.append(option_action)
 	return {
 		"prompt": "Set up the experiment. Each of the three experiment cards can be used once, to pick a card from your deck.",
 		"actions": _legal_actions(ctx),
 		"options": options,
+		"optionActions": option_actions,
 	}
 
 

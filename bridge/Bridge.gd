@@ -509,12 +509,28 @@ func _dev_goto_room(id: int, params: Dictionary) -> Dictionary:
 		return _error(id, "illegal_action", "room choice screen is not available", _observation(before))
 	var start_signature := str(before["signature"])
 	var start_seq := _seq
+	_dev_match_floor(before["ctx"]["macro"], str(room_id))
 	choice_ui.clear_room_choice_nodes()
 	choice_ui.next_room_chosen.emit(str(room_id), true)
 	_discard_settled()
 	if not await _await_change(start_signature):
 		return _error(id, "action_rejected", "room pick had no effect: " + str(room_id))
 	return await _settle_after_action(id, start_seq, timeout_ms)
+
+
+# A dev jump keeps the current floor, but events of the VIP area and the underground casino check the floor they are on
+# (EventChangeDirection._ready shows its intro, and so becomes playable, only on those two floors). A room of either
+# floor, jumped to from any other floor, moves the run to that room's floor first. Dev methods only.
+func _dev_match_floor(macro: Variant, room_id: String) -> void:
+	if not is_instance_valid(macro):
+		return
+	var current := str(macro.get("floor_name"))
+	if current == RoomList.FLOOR_NAME_VIP_AREA or current == RoomList.FLOOR_NAME_UNDERGROUND_CASINO:
+		return
+	if room_id.begins_with(RoomList.FLOOR_NAME_VIP_AREA + "_"):
+		macro.set("floor_name", RoomList.FLOOR_NAME_VIP_AREA)
+	elif room_id.begins_with(RoomList.FLOOR_NAME_UNDERGROUND_CASINO + "_"):
+		macro.set("floor_name", RoomList.FLOOR_NAME_UNDERGROUND_CASINO)
 
 
 # True once the room screen's cards (the offered rooms and the history and future cards) have kept their positions for

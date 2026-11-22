@@ -443,3 +443,49 @@ describe("parseCliArgs memory", () => {
     expect(() => parseCliArgs(["memory", "list", "extra"])).toThrow(/takes no arguments/);
   });
 });
+
+describe("parseCliArgs repl", () => {
+  it("parses list and clear, with an optional database", () => {
+    expect(parseCliArgs(["repl", "list"])).toEqual({ kind: "repl-list", database: undefined });
+    expect(parseCliArgs(["repl", "clear", "--database", "data/other.sqlite"])).toEqual({
+      kind: "repl-clear",
+      database: "data/other.sqlite",
+    });
+  });
+
+  it("parses show and forget with one name", () => {
+    expect(parseCliArgs(["repl", "show", "helper"])).toEqual({ kind: "repl-show", name: "helper", database: undefined });
+    expect(parseCliArgs(["repl", "forget", "helper", "--database", "x.sqlite"])).toEqual({
+      kind: "repl-forget",
+      name: "helper",
+      database: "x.sqlite",
+    });
+  });
+
+  it("reads the database from --config, and rejects --config with --database", () => {
+    expect(parseCliArgs(["repl", "list", "--config", "config/agent.json"])).toEqual({
+      kind: "repl-list",
+      database: undefined,
+      configPath: "config/agent.json",
+    });
+    expect(parseCliArgs(["repl", "forget", "helper", "--config", "config/agent.json"])).toEqual({
+      kind: "repl-forget",
+      name: "helper",
+      database: undefined,
+      configPath: "config/agent.json",
+    });
+    expect(() => parseCliArgs(["repl", "clear", "--config", "a.json", "--database", "b.sqlite"])).toThrow(
+      /takes --database or --config, not both/,
+    );
+    expect(() => parseCliArgs(["repl", "show", "helper", "--config"])).toThrow(/--config needs a value/);
+  });
+
+  it("rejects a repl command without an action, a missing or extra name, and unknown options", () => {
+    expect(() => parseCliArgs(["repl"])).toThrow(/repl needs an action/);
+    expect(() => parseCliArgs(["repl", "show"])).toThrow(/repl show takes one name/);
+    expect(() => parseCliArgs(["repl", "forget", "a", "b"])).toThrow(/repl forget takes one name/);
+    expect(() => parseCliArgs(["repl", "list", "extra"])).toThrow(/repl list takes no name/);
+    expect(() => parseCliArgs(["repl", "list", "--port", "1"])).toThrow(/unknown option/);
+    expect(() => parseCliArgs(["repl", "list", "--database"])).toThrow(/--database needs a value/);
+  });
+});

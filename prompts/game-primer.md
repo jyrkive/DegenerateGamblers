@@ -20,16 +20,16 @@
 
 An encounter is a game of blackjack against one foe, played in rounds. Each of you has HP, possibly a shield, a deck, and a score.
 
-**Score.** Your score is the total of the values of the cards in your play pile (`playPile`). Card values are printed on the cards. The max score (`maxScore`, also called the bust limit) is usually 21, but cards and effects can change it.
+**Score.** Your score is the total of the values of the cards in your play pile (`play_pile`). Card values are printed on the cards. The max score (`max_score`, also called the bust limit) is usually 21, but cards and effects can change it.
 
 **Busting.** If your score goes above the max score you have busted, and a bust counts as zero when the round is compared. The Tavern's card mat says it plainly: "bust equals zero". You cannot hit while busted. If both of you bust, both count as zero, so it is a tie.
 
 **Your turn.** You can:
 - Hit: draw the top card of your draw pile onto your play pile. If the draw pile is empty, the discard pile is shuffled into it first.
 - Stand: you are done for the round. Once you stand you take no more actions that round, while the foe continues until it stands too.
-- Play a card from your sleeve (`hand`), or Exploit a played card whose effect is clickable. Both cost 1 Advantage (see below).
-- Click a Unique Chip that is clickable (`activate_relic`). This only works with some Unique Chips and costs either chips or HP.
-- Click a Lucky Charm that is clickable (`activate_charm`). This costs nothing.
+- Play a card from your sleeve (`hand`, `card.play()`), or Exploit a played card whose effect is clickable (`card.exploit()`). Both cost 1 Advantage (see below).
+- Click a Unique Chip that is clickable (`relic.activate()`). This only works with some Unique Chips and costs either chips or HP.
+- Click a Lucky Charm that is clickable (`charm.activate()`). This costs nothing.
 
 **End of round.** When both of you have stood, the scores are compared and *damage is dealt according to the difference between the two scores.* The higher score wins, and the loser takes damage equal to the difference ("DAMAGE IS EQUAL TO SCORE DIFFERENCE" on the Tavern mat). Equal scores are a tie ("Tie!") and nobody takes damage. Some cards react to ties, wins, or taking damage.
 
@@ -37,7 +37,7 @@ An encounter is a game of blackjack against one foe, played in rounds. Each of y
 
 **After the round.** Played cards go to the discard pile, except Locked cards, which stay in play. Then a new round begins. The encounter ends when someone reaches 0 HP. If it is the foe, you win the encounter, "on lethal" effects trigger, and you get rewards.
 
-**The foe.** Each foe has its own deck and HP, and you can view its deck. Its intent indicator reads "This foe stands when their score is at least N" (`standsAt`). The foe takes hits until its score reaches that number, and the indicator turns red and says it has stood once it stands. Some bosses resist having their max score changed.
+**The foe.** Each foe has its own deck and HP, and you can read its deck (`foe_deck`). Its intent indicator reads "This foe stands when their score is at least N" (`foe.stands_at`). The foe takes hits until its score reaches that number, and the indicator turns red and says it has stood once it stands. Some bosses resist having their max score changed.
 
 ## Blackjack and suits
 
@@ -51,22 +51,13 @@ A blackjack is a score exactly equal to the max score ("Score is equal to max sc
 
 ## Piles and zones
 
-- Draw pile: where hits come from. You can view it with `view_cards`, but not while the Moon effect is active. The foe has one too.
-- Play pile (`playPile`): the cards that make up this round's score.
-- Sleeve (`hand`): cards held back instead of going to the play pile. Held cards can be played instead of hitting or standing. Cards in the sleeve remain there until played or end of encounter. You can view it with `view_cards`. The foe never has any cards in its sleeve.
-- Discard pile: where used cards go. You can view it with `view_cards`. You can also view the cards that were in play at the end of the last round, with the scores they had.
+- Draw pile (`draw_pile`): where hits come from. It is sorted, not in draw order, and null while the Moon effect is active. The foe has one too.
+- Play pile (`play_pile`): the cards that make up this round's score.
+- Sleeve (`hand`): cards held back instead of going to the play pile. Held cards can be played instead of hitting or standing. Cards in the sleeve remain there until played or end of encounter. The foe never has any cards in its sleeve.
+- Discard pile (`discard_pile`): where used cards go, most recent first.
 - Burned and shredded cards: the result log says what happened to a card that left a pile. A card that was **burned** is out of the game for the rest of the encounter but still in your deck, so it comes back next encounter. A card that was **shredded** is gone from its deck for good, and the log says how many cards that deck has left (`You: Trump Card was shredded (gone from your deck for good, 14 cards left)`). Each side has its own deck, so a foe's shred says so (`Foe: I The Magician was shredded (gone from the foe's deck for good, 11 cards left)`). The log names the card that did it when it can (`You: Red Card burned the foe's 21 of Spades (gone for this encounter)`), and "You" or "Foe" says whose card is named first. Created cards last for this encounter only.
-- Foresight reveals the top card of a draw pile (`nextDraw`). Shrouded cards are face down with a hidden value (`score` is null while a shrouded card is in play, and `{"hidden":true}` stands for a card you cannot see).
-- Card values can change while a card is in play, and the result log says so, because the number printed on the card does not change when its value does (only the hover bubble and your score show the live value). A `value` entry names the card that did it and the card it changed, with the old and the new value (`Foe: The Victim Card raised the value of your 7 of Hearts 3 -> 8`). So a card can be worth more than its printed number, and the log is where you read that. A flexible card that drops to its low value is the game keeping it from busting, not a card doing it. The log only says this about a card you can see, so a card that was face down when its value changed is not reported until it shows its face.
-
-## Yellow Card and Red Card
-
-- **Yellow Card** (worth 1) picks one of the foe's played cards and marks it with a small yellow icon. It puts a **Red Card** into your draw pile. A marked card carries the `marked` flag, so you can see which card the Red Card will burn.
-- **Red Card** (worth 2) burns every marked card in the foe's play pile. It is a way to delete the foe's biggest scoring card. With nothing marked, it does nothing and the log says it was blocked.
-- A Red Card can only burn a marked card that is **still in the foe's play pile**. If the marked card has moved on to the foe's discard pile, the Red Card is blocked, and the log then says which card was marked and where it is.
-- **Red Card itself burns** when it is discarded, so it is spent after it fires.
-- A card's text ends with "Created by ..." when another card made it. The Red Card in your draw pile reads "Created by Yellow Card.", which tells you a Yellow Card was played to get it there.
-- Marking a card and playing Red Card takes two turns: play Yellow Card, then draw and play Red Card. If the round ends first, the mark is wasted.
+- Foresight reveals the top card of a draw pile (`next_draw`). Shrouded cards are face down with a hidden value (`score` is null while a shrouded card is in play, and a `HiddenCard` stands for a card you cannot see).
+- Card values can change while a card is in play, and the result log says so, because the number printed on the card does not change when its value does (only the hover bubble and your score show the live value). A `value` entry names the card that did it and the card it changed, with the old and the new value (`Foe: The Victim Card raised the value of your 7 of Hearts 7 -> 8`). So a card can be worth more than its printed number, and the log is where you read that. A flexible card that drops to its low value is the game keeping it from busting, not a card doing it. The log only says this about a card you can see, so a card that was face down when its value changed is not reported until it shows its face.
 
 ## Advantage
 
@@ -92,8 +83,8 @@ Card text uses trigger words such as "On play", "On stand", "On discard", "On hi
 
 ## Unique Chips and Lucky Charms
 
-- Unique Chips (`relics`) are always active once you have them. A few can be clicked to use them (`activate_relic`).
-- Lucky Charms (`luckyCharms`, with a multiplier `x`) are also always active. Some have a condition and can be clicked. Bosses can have them on harder difficulty chips, and the foe's side lists its own (`opponentSide.luckyCharms`).
+- Unique Chips (`relics`) are always active once you have them. A few can be clicked to use them (`activate()`).
+- Lucky Charms (`charms`, with a multiplier `x`) are also always active. Some have a condition and can be clicked. Bosses can have them on harder difficulty chips, and the foe lists its own (`foe.charms`).
 
 ## Chips, rewards, and events
 

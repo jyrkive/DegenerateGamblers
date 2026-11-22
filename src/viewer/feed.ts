@@ -1,6 +1,6 @@
 import type { RunOutcome, TurnKind } from "../agent/outcome.js";
 import type { Observation } from "../protocol/observation.js";
-import type { ActLogEntry, ViewerEvent, RunFinishedEvent } from "./events.js";
+import type { ActLogEntry, CodeFinishedEvent, ScriptEntryView, ViewerEvent, RunFinishedEvent } from "./events.js";
 
 // A run_started event as it is stored, with its time.
 export type RunStarted = Extract<ViewerEvent, { type: "run_started" }>;
@@ -97,7 +97,51 @@ export interface ProvisionalCard extends CardBase {
 
 export const PROVISIONAL_KEY = "ps";
 
-export type FeedCard = DecisionCard | SetupCard | SummaryCard | DirectionCard | NoticeCard | ProvisionalCard;
+// What a run_code call ended with, as the card keeps it.
+export type ScriptFinish = Omit<CodeFinishedEvent, "type" | "seq" | "callId">;
+
+// A run_code call: its code, and what it did once it ended (null while it runs). Its key is its place in the run, since a
+// call id can repeat across replies.
+export interface ScriptCard extends CardBase {
+  kind: "script";
+  seq: number;
+  callId: string;
+  code: string;
+  finished: ScriptFinish | null;
+}
+
+// The most output lines a script card shows. The lines past it are counted in one notice row.
+export const SCRIPT_OUTPUT_LINES = 25;
+
+export interface ClippedScriptEntries {
+  entries: ScriptEntryView[];
+  hiddenLines: number;
+}
+
+// The entries of a script's output that fit in maxLines rendered lines, in order. An act or a pick is one line, and a text
+// entry is its lines (split on "\n"). A text entry that crosses the limit is cut to the lines that fit. hiddenLines counts
+// the lines left out.
+export function clipScriptEntries(entries: readonly ScriptEntryView[], maxLines: number): ClippedScriptEntries {
+  const shown: ScriptEntryView[] = [];
+  let budget = maxLines;
+  let hiddenLines = 0;
+  for (const entry of entries) {
+    const lines = entry.kind === "text" ? entry.text.split("\n").length : 1;
+    if (lines <= budget) {
+      shown.push(entry);
+      budget -= lines;
+    } else if (entry.kind === "text" && budget > 0) {
+      shown.push({ ...entry, text: entry.text.split("\n").slice(0, budget).join("\n") });
+      hiddenLines += lines - budget;
+      budget = 0;
+    } else {
+      hiddenLines += lines;
+    }
+  }
+  return { entries: shown, hiddenLines };
+}
+
+export type FeedCard = DecisionCard | SetupCard | SummaryCard | DirectionCard | NoticeCard | ProvisionalCard | ScriptCard;
 
 export interface Totals {
   decisions: number;
@@ -132,6 +176,8 @@ export interface FeedState {
   noticeCount: number;
   // The reasoning of the director's latest reply. The direction card it is given with takes it, and it is then cleared.
   directorReasoning: string | null;
+  // The run_code calls started so far in the run. It numbers the script cards' keys.
+  scripts: number;
   // The keys of the cards this event changed or added, in the order they were touched.
   touched: readonly string[];
 }
@@ -158,6 +204,7 @@ export function emptyFeed(): FeedState {
     },
     noticeCount: 0,
     directorReasoning: null,
+    scripts: 0,
     touched: [],
   };
 }
@@ -194,6 +241,10 @@ export function applyEvent(state: FeedState, event: ViewerEvent): FeedState {
       return remembered(state, event);
     case "setup":
       return setupChosen(state, event);
+    case "code_started":
+      return scriptStarted(state, event);
+    case "code_finished":
+      return scriptFinished(state, event);
     case "run_finished":
       return runFinished(state, event);
   }
@@ -266,6 +317,8 @@ export function outcomeLabel(outcome: RunOutcome): string {
       return "bridge error";
     case "interrupted":
       return "interrupted";
+    case "repl_idle":
+      return "REPL idle";
   }
 }
 
@@ -652,6 +705,42 @@ function noticed(state: FeedState, event: Extract<ViewerEvent, { type: "notice" 
   }
   const notice: NoticeCard = { kind: "notice", key: `n${String(state.noticeCount)}`, t: event.t, text: event.text };
   return { ...withCard(state, notice), noticeCount: state.noticeCount + 1 };
+}
+
+// A run_code call starts: its card is added, and the run is acting.
+function scriptStarted(state: FeedState, event: Extract<ViewerEvent, { type: "code_started" }>): FeedState {
+  const scripts = state.scripts + 1;
+  const card: ScriptCard = {
+    kind: "script",
+    key: `c${String(scripts)}`,
+    t: event.t,
+    seq: event.seq,
+    callId: event.callId,
+    code: event.code,
+    finished: null,
+  };
+  return withCard({ ...state, scripts, status: "acting" }, card);
+}
+
+// A run_code call ends: the newest script card of its call id that has not ended takes the finish. With no such card, the
+// event is ignored.
+function scriptFinished(state: FeedState, event: Extract<ViewerEvent, { type: "code_finished" }>): FeedState {
+  const open = [...state.cards]
+    .reverse()
+    .find((card): card is ScriptCard => card.kind === "script" && card.callId === event.callId && card.finished === null);
+  if (open === undefined) {
+    return { ...state, touched: [] };
+  }
+  const finished: ScriptFinish = {
+    outcome: event.outcome,
+    output: event.output,
+    entries: event.entries,
+    cpuMs: event.cpuMs,
+    wallMs: event.wallMs,
+    killReason: event.killReason,
+    env: event.env,
+  };
+  return withCard({ ...state, touched: [] }, { ...open, finished });
 }
 
 // The memory rows of a move: one per recalled memory, then one per op. A rule failure is a bad row.

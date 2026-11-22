@@ -30,7 +30,7 @@ src/
   bridge-client/         BridgeClient: connect, send, correlate responses, timeouts, frame events
   launcher/              launch-dir preparation, override.cfg, profiles, spawning, exit codes, script-error check
   cli/                   developer CLI: launch (REPL), smoke, event-test, agent, view
-  agent/                 agent loop: prompt building, answer parsing, run artifacts (§5.1)
+  agent/                 agent loop: run_code turns, run artifacts (§5.1, §5.17)
   chat/                  provider-neutral chat types, the stub model and shared HTTP, SSE and NDJSON transport helpers
   openrouter/            OpenRouter chat-completions client over fetch
   deepseek/              DeepSeek chat-completions client over fetch (§5.6)
@@ -41,10 +41,11 @@ src/
   agent/direction.ts     the director and memory auditor conversations and their tools (§5.16)
   agent/direction-merge.ts  merges the audit items into the director's direction (§5.16)
   agent/memory-search.ts the memory search subagent (§5.16)
+  repl/                  the REPL player: sandbox, guest prelude, action table, env store (§5.17)
 config/agent.json        agent loop configuration, the default (§5.1)
 config/agent.openrouter.json  the OpenRouter variant of the same configuration
 config/agent.memtest.json     the DeepSeek variant, for scratch runs (§5.6)
-prompts/                 system prompt, game primer and summary prompt for the agent
+prompts/                 system prompt, REPL API reference, game primer and summary prompt for the agent
 scripts/launch.ps1       agent run with the viewer opened in a browser
 docs/                    this document
 output/                  logs and run artifacts (git-ignored, ESLint-ignored)
@@ -115,7 +116,7 @@ The install dir (`E:\SteamLibrary\steamapps\common\Dungeons & Degenerate Gambler
 
   | method | params | effect |
   |---|---|---|
-  | `dev_goto_room` | `{ roomId: string }` | Only in phase `room_choice`. It replaces the pending choice with `roomId` exactly as if that room card had been clicked: the cards are cleared and `next_room_chosen` is emitted. Then it behaves like `act`. Unknown ids return `bad_params`. It does not change the floor (`macro_controller.floor_name`), so an event that checks its floor in `_ready` can stall. Known case: ChangeDirection (`vip_area_event_change_direction`) needs the VIP area or casino floor, so it is not testable through this method. |
+  | `dev_goto_room` | `{ roomId: string }` | Only in phase `room_choice`. It replaces the pending choice with `roomId` exactly as if that room card had been clicked: the cards are cleared and `next_room_chosen` is emitted. Then it behaves like `act`. Unknown ids return `bad_params`. A room of the VIP area or the underground casino (id prefix `vip_area_` or `underground_casino_`), jumped to from any other floor, first moves the run to that floor (`macro_controller.floor_name`, `_dev_match_floor`): ChangeDirection (`vip_area_event_change_direction`) shows its intro, and so becomes playable, only on those two floors. Other jumps keep the floor, so an event that checks its floor in `_ready` can still stall. |
   | `dev_set_chips` | `{ chips: number }` | Only when settled outside an encounter. It sets the run's chips through the game's own setter. |
   | `dev_add_card` | `{ id: string, foil?: boolean, x?: number }` | Only when settled outside an encounter, with a run in progress. It adds the card with that id (e.g. `305`, RSVP) to the run deck through `MacroController.logically_add_card_to_deck`, as the game's own add does; with `foil: true` the card is set foil first (the add copies `is_foil` into `player_foil_cards`); with `x` (a whole number) the copy's `x_value` is set first (the add copies it into `player_x_values`), which is how a test gives the deck a card whose value the run has persisted (an Agile Agenda at 21). Unknown ids and an `x` that is not a whole number return `bad_params`. `event-test --add-card <id>` and `--add-foil-card <id>` (both repeatable) call it at the first room choice (§5.5 E testing). |
   | `dev_add_charm` | `{ id: number }` | Same preconditions as `dev_add_card`. Gives the player the lucky charm with that id (an integral key of `LuckyCharmList.LUCKY_CHARM_DICTIONARY`; e.g. 31 Dark Medal, 51 Broken Mirror). It does what the game's debug charm picker does: append `{ID, X_VAL}` (X_VAL from the dictionary entry) to `macro.player_lucky_charms`, then `macro.lucky_charm_controller.initialise_lucky_charms(macro.player_lucky_charms)`, which rebuilds every charm node (old node references go stale). Collection stats (`MetaProgression`) are not touched. Pickup effects: Broken Mirror (51) runs its real `enact_lucky_charm_taken_effect(macro, charm)` on the new charm node, and the result waits (bounded) for its `lucky_charm_taken_effect_completed` signal before the settled observation, so the run gets the game's own 7 cards "161" and the hidden Card nodes that come with them. The other pickup effects (Black Spot 62 and White Elephant 2 open card pickers, Cereal 40 chains more grants) are skipped, and the result says so in `skippedEffect: true`. Unknown ids, non-integral ids and ids already held return `bad_params` (the game's lookups return the first match, so duplicates would be mis-indexed). `event-test --add-charm <id>` (repeatable) calls it at the first room choice, after any `--add-card`. |
@@ -194,6 +195,9 @@ interface LegalAction { id: string; label: string }
 | run_lost / run_won | `main_menu`, `try_again` |
 
 **Phases with extra data.** `encounter_choice`, `event_choice`, `reward`, `room_choice`, `event`, `deck_selection` and `land_card_choice` carry the offered options in `decision.options: OptionView[]`. An option is a `CardView`, a room `{ id, name, type }`, or a text choice `{ name, text }`. In `encounter_choice` and `event_choice`, each card option also carries `source: OptionSource | null`. The label gets a matching suffix: `Choose Ace of Hearts (foe's play pile)`, `Choose Dis-Card (this card, your play pile)`.
+
+**Option actions.** A handler whose action index is not the option's position in `decision.options` also sends `decision.optionActions: (string | null)[]`, parallel to `options`: the id of the offered action that picks each option, or null. `Reward` (`reward:<slot>`, absent slots are not options), `SimpleChoiceEvent` and `EventShopCardRemoval` (`event:<k>`, 1-based into the choice cards), `EventShopStandard`, `EventShopSpecialOnly` and `EventShopUnchosen` (`buy:<i>`), `EventRatMaze` (`setup`, `experiment:<k>`), `EventPachinko` (`package:<i>`) and `EventGoFish` (`ask:<i>`, into the hand) send it. `modelObservation` (the director's view) strips it. The REPL resolves options through it (§5.17); the model never sees it.
+  - **Checked live** (2026-11-22, `event-test --chips 200 --policy explore --seed 3`; `shop_unchosen` with seed 7, after seed 3 lost the first fight). Rooms: `shop_card_removal`, `shop_eight_cards`, `shop_special_only`, `shop_unchosen`, `vip_area_event_go_fish`, `head_office_event_layoffs`, `surveillance_event_pachinko`, `laboratory_event_rat_maze`, and the reward screen before each. Every `optionActions` had the length of `options`; every non-null id was offered and its label named the option at that position; the nulls fell on options that cannot be picked (Pachinko packages 2 and 3, removal tiers II and III, a locked rat maze card). No rejected action and no `SCRIPT ERROR`.
 
 ```ts
 // Where the picked card is. The picker shows copies in a fan, and each copy flies out of its source's spot on the
@@ -405,6 +409,8 @@ While a real-time element is active, its decision stays settled as the values ch
 ### 5.1 Agent loop (milestone 4)
 
 User decisions (2026-10-16): the model is Xiaomi MiMo V2.6 Flash (`xiaomi/mimo-v2.6-flash` on OpenRouter), observations are shown as raw JSON, the reasoning level is a config knob starting at `high`, and the user judges the play. User decision (2026-10-17): DeepSeek (`deepseek-flash`) becomes the default backend; the OpenRouter configuration stays available in `config/agent.openrouter.json` (§5.6). User decision (2026-10-20): the default config's *model* is a free temporary one that the user changes as better models appear, so the default is a moving target — nothing in the harness may depend on which model `config/agent.json` names. User decision (2026-10-24): Ollama Cloud becomes a third backend and the default (`OLLAMA_API_KEY` in `.env`, §5.11); the other two stay. All three backends stay, and each of the three committed configs names one. Everything else below is a harness ruling.
+
+Since milestone 15 (§5.17), the model answers with `run_code` scripts. The message shape, the answer format, invalid answers, acting, and the final turn's and summary's messages are as §5.17 describes, and the steps below that name `choose_action` or `## Observation` are history. The config table, summarization trigger, run start and end, outcomes, artifacts, cost and stall rules still stand.
 
 - **Modules:** `src/agent/` holds the loop. `src/chat/` holds the provider-neutral chat types, the stub model and the shared HTTP/SSE transport. `src/openrouter/`, `src/deepseek/` and `src/ollama/` each hold a minimal chat client over Node's global `fetch`, with no SDK dependency. They deliberately do not share a base class: their request bodies, deltas and usage differ in exactly the parts that matter. The CLI subcommand is `agent`.
 - **Config file:** `config/agent.json` (the committed default), `config/agent.openrouter.json` (the OpenRouter variant) and `config/agent.memtest.json` (the DeepSeek variant, for scratch runs), all validated with zod against the same schema. Unknown keys are an error. The default's model changes as the user finds better models, so only the *backend* is a stable fact about it. `--config <path>` selects one, e.g. `npm run cli -- agent --config config/agent.openrouter.json`. CLI flags override only `--config <path>`, `--runs <n>`, `--profile <name>` and `--max-decisions <n>`. Fields and defaults (the second value is the OpenRouter config's):
@@ -802,6 +808,11 @@ User report (2026-10-17), after the first full agent run (`output/agent-runs/202
     - Not seen: a hidden card switching sides, and Queen of Chess switching (the random policy's exploits did not reach one in play).
 - **Testing.** Bridge changes are checked live with the reverse-engineer's seqs as the cases: an encounter where HP changes (run HP equals encounter HP), Card Removal, Sofa Sleeper, the Unchosen shop, Go Fish, the 4-card and 8-card shops (dev room jumps through `event-test`). The game log is checked live on an encounter with a stand, a bust, damage and an RSVP blocked bubble if one can be arranged. Unit tests cover the new `game` entries in the `## Result` rendering and the feed, the `frame_idle` line in `BridgeClient`, the hub's idle event and decision-frame rule, and the page's no-signal reset. No SCRIPT ERROR in the game log.
   - **A live run is the only gate that catches every parse error.** A syntax-only GDScript parse check (gdtoolkit's `gdparse`) exits 0 on a file with a **duplicate function** and on one that calls an **undefined method** — both are parse errors the engine reports, and either one stops the whole bridge from loading. The launcher fails the handshake on the `SCRIPT ERROR` in the game log, so the live run is what catches them. A duplicate function and a call to a helper that lives on another object (`Views._prop` called as if it were the caller's own) both reached the game this way while a parse check passed.
+- **Known gaps (milestone 15).** These are left as they are:
+  - Exploit is never offered on a hidden card (a shrouded or face-down card, §3), so a hidden card has no `exploit()`.
+  - The foe's Genie Lamp is never offered: `activate_charm` covers only the player's charms.
+- **Fixed (2026-11-22): `event-test --room vip_area_event_change_direction` timed out** with "no settled decision after dev_goto_room". The jump left the run on the Tavern floor, where `EventChangeDirection._ready` sets no intro dialogue, so the state stayed NO_INTERACTION (5) and `SimpleChoiceEvent.is_ready` never held. Dev jumps only: a real run meets the event on its own floor. `dev_goto_room` now moves the run to the room's floor first (§3). Live check (run `event-test-2026-11-22T16-51-22.335Z`): the intro dialogue, Split / Stay the Course with the `underground_casino` and `vip_area` floor offers, and Split went to room_choice.
+- **Fixed (found 2026-11-22, M7 run 20261122T154841Z-1, seqs 227–229): Sofa Sleeper settled too early after `leave`.** The leave showed "Zzzzzzzz..." and settled with the same actions (`grab`, `remove`, `wallet`, `leave`). The next `leave` was refused (`illegal_action`, "action is not offered"), then the event went to `room_choice` on its own. Cause: leave sets a dialogue and waits for it to clear (the bridge clears it), then tweens the cards away for about 0.5 s and emits `event_completed`. The state stays PLAYING and the leave button usable throughout, so the frame settled during the tween. Leave has no failure path, so it always ends the event. Fix: `EventSofaSleeper.ends_event("leave")`, the ended-events mark that Go Fish, Card Removal, the Unchosen shop and `SimpleChoiceEvent` already use. Live check at time scale 1 (run `event-test-2026-11-22T16-52-04.842Z`): after remove and wallet, leave settled straight at room_choice.
 
 ### 5.6 DeepSeek backend (milestone 8)
 
@@ -839,6 +850,7 @@ User request (2026-10-17): the agent saves text memories that later runs recall.
 
   Ids are the ones the agent sees in observations. Saving checks the id format per kind (three digits for cards and chips, an integer for charms, a snake_case key for foes and floors); there is no catalogue to check against.
 - **Answer format.** The `choose_action` arguments `{"actionId": "...", "memory": [ops]}`; `memory` may be null. Ops: `save` (`path`, `title`, `text`, `conditions`; creates or overwrites), `edit` (`path`, `old`, `new`; `old` must occur exactly once in the text, and the title and conditions stay), `conditions` (`path`, optional `add` and `remove` lists of `{kind, id}`; user request, 2026-10-18, so a forgotten condition can be fixed later: `remove` applies first, then `add`; adding a present condition is a no-op; removing an absent one is an error and changes nothing; the list may end up empty; title, text and author are unchanged). `delete` (`path`), `load` (`path`), `list` (`path`, optional `pattern`; user request, 2026-11-13, see **Listing** below). Ops run after parsing and before `act`. They are independent of the action: a bad op never invalidates the move, and a refused act does not undo ops.
+  Since milestone 15 (§5.17) the same ops are `memory.*` calls in a script, applied at once and thrown on failure; the answer's `memory` list is gone.
 - **What the agent sees.**
   - **System prompt:** a `## Memory index` (user decision, 2026-11-13: the baseline prompt was ~44k tokens, ~27k of them an index of 846 notes): only the top-level memories, with their title and conditions, one line each, then the full text of every `always` memory. The rest of the tree is reached with `list`. It is built once at run start so the prefix stays cacheable. The memory auditor (§5.16, session 2 of a direction) gets the full index (`fullMemoryIndexSection`), because it audits every note; the director sees the player's top-level index plus the number of notes below each top-level note at any depth (`directorIndexSection`; `(2 notes below)`). The player's index leaves the counts out. Index lines (and `list` results) are `path: title [conditions]`; a note with no conditions shows `[no conditions]`, never a bare `[]`, which an agent read as an empty memory (2026-11-13, a direction run). A non-empty index starts with a one-line legend saying which notes it covers and what `no conditions` means. The player's index shows no child counts: it must not change when a save goes below the top level.
   - **Listing.** `{op:"list", path, pattern}` returns the direct children of the memory at `path` (`""` means the top level), as `path: title [conditions]` lines in the next `## Memory` block, sorted by path. `pattern` is null for all children, or a shell-style wildcard over the child's last path segment: `*` matches any run of characters (also none), `?` exactly one, everything else literally and case-sensitively (`cards/*knife*`, with path `cards` and pattern `*knife*`). It lists one level only; the agent lists a child to go deeper. No match is a success with zero entries; an unknown path is an error. It reads and changes nothing, but its result reaches the agent only in the next `## Memory` block, so in a summary turn or the final turn it cannot guide the ops of the same answer (those prompts tell the agent to go by the notes it has already seen).
@@ -846,6 +858,7 @@ User request (2026-10-17): the agent saves text memories that later runs recall.
   - **Result:** the next `## Result` gets a `## Memory` block with one line per op (`saved foes/bard`, `error in op 2: ...`). A `load` puts the memory's full text there.
 - **Final turn.** `prompts/final-turn.md` asks the agent to record lessons as memory ops. If any op fails, the agent is asked once more with the errors (this counts toward `maxInvalidRetries`). The action stays `rejoice`/`grieve` and the outcome never changes.
 - **Summary turn.** The history is about to be replaced, so the summary request (user decision, 2026-10-18: a real run summarised without writing a single memory) carries `summaryMemoryPromptFile` (`prompts/summarize-memory.md`) after the summary prompt when memory is enabled. The reply may open with one fenced block marked `memory` holding a JSON list of the same ops as an answer. The harness parses the first such block (`src/agent/summary.ts`), removes it from the summary text, and applies the ops only once the summary is accepted (an empty summary is retried without applying them). A malformed block gives one error result and the summary is still used. The results go into the `## Memory` block of the reset message, in the order summary, `## Memory`, the index (if the ops changed it), then the pending move. `TurnRecord.content` of a summary turn is the raw reply, block included. With memory disabled the block is not parsed.
+  Since milestone 15 (§5.17) the summary's scripts make the memory ops (`memory.*`), and the fenced block and `src/agent/summary.ts` are gone.
 - **Config.** `memory: { enabled, database, maxTextChars }` (`true`, `"data/memory.sqlite"`, `2000`) in both agent configs. With `enabled: false` there is no index and no auto-load, and `memory` in an answer is ignored with a notice.
 - **Memory browser** (user request, 2026-10-18: a way to read what the agents wrote). `npm run cli -- memory view [--port <n>]` serves `memories.html` from `dist/viewer-web` on `127.0.0.1`, by default at `viewer.port + 1` so it never clashes with a run's live viewer. It is a server of its own (`src/viewer/memory-server.ts`, run by `memory-view.ts`), with no hub, game or model. `GET /api/memories` returns `{ database, memories }` and reads the store on every request; the page (`web/memories.ts`) polls it every 5 s, so a memory saved by a running agent appears without a reload. The page has a search over path, title, text, author and conditions, a Tree/Recent sort, and a detail pane with the conditions, author model and run, timestamps, the text as Markdown (or raw) and links to the parent and children; the selection is kept in the URL hash. The list logic is pure and tested (`memory-browse.ts`). It is read-only: the page itself edits or deletes nothing (the CLI's `memory delete` can).
 - **Deleting a memory** (user request, 2026-10-21: a memory that records a harness bug misleads every later run, and `memory clear` would throw away all the others with it). `npm run cli -- memory delete <path> [<path> ...]` deletes the named memories through the same `MemoryStore` the agent uses, so the store's own rules apply: a memory with children is refused, and an unknown path is reported. Each path is reported on its own line, and the exit code is 1 when any path was not deleted. A memory that encodes a harness bug is removed this way rather than edited, because the agent wrote it and the harness has no better answer than the truth it can observe.
@@ -879,10 +892,10 @@ Unlocks: the decks and their conditions are in `singletons/DeckList.gd` (`get_de
 User request (2026-10-22): more variety in the streams. When the agent is offered a floor to enter, a Unique Chip or a Lucky Charm, it is told how often each option has been taken in past runs, and asked to experiment and prefer the rarely taken ones. The rest is a harness ruling.
 
 - **The tracked screens.** Three kinds of choice, each recognised by the action prefix the bridge uses on it: `floor` (`land:<i>`, the `land_card_choice` screen), `chip` (`relic:<i>`, the Unique Chip reward) and `charm` (`charm:<i>`, the Lucky Charm reward). A screen with no such action is not tracked, and the agent is asked about it as before. The action's index points into `decision.options` (§3.1), and `decision.offers` carries the bridge's stable id for each option.
-- **The Secret Passage.** The `event:1` Split / `event:2` Stay the Course screen (`EventChangeDirection`, user decision 2026-10-31) is a floor choice too. The resolver tracks it when its `event:` actions have `floor` offers (§3.1) and exactly one offer is the run's current floor (`run.floor`, passed in by the callers because the decision does not carry it); that offer is Stay. The names come from the offers, not from the option names. Stay is shown with its counts but never recorded, neither in the scan of stored runs nor in the live count of the run now playing (`TrackedChoice.record === false`); Split is recorded like a land pick, offered always and taken when accepted. Stay leaves no row, but the Split floor still counts as offered when Stay is picked. Live check still to do: `event-test --room vip_area_event_change_direction` cannot reach it (2026-10-31), because the run is on the Tavern floor, the event shows no dialogue there and stays in no-interaction state until the timeout, and no dev method sets the floor. The bridge file loaded without script errors. The offers and the history section are to be checked in the next agent run that meets the Secret Passage.
+- **The Secret Passage.** The `event:1` Split / `event:2` Stay the Course screen (`EventChangeDirection`, user decision 2026-10-31) is a floor choice too. The resolver tracks it when its `event:` actions have `floor` offers (§3.1) and exactly one offer is the run's current floor (`run.floor`, passed in by the callers because the decision does not carry it); that offer is Stay. The names come from the offers, not from the option names. Stay is shown with its counts but never recorded, neither in the scan of stored runs nor in the live count of the run now playing (`TrackedChoice.record === false`); Split is recorded like a land pick, offered always and taken when accepted. Stay leaves no row, but the Split floor still counts as offered when Stay is picked. Live check (2026-11-22, after the `dev_goto_room` floor fix): the event offers the `underground_casino` and `vip_area` floors, and the run's floor is `vip_area`. The recorded pick is to be checked in the next agent run that meets the Secret Passage.
 - **The resolver** (`src/choices/choices.ts`) reads a decision and gives up (returns null) when the offers of the tracked kind do not line up with the tracked actions, because an id could then land on the wrong option. The Lucky Charm screen also offers the Unique Chip that its swap gives; that chip is left out, so the three charms keep their ids. The name is the identity of a choice, because every run records it; the id is the stable one, which only the runs with offers record.
 - **The history** (`src/choices/history.ts`) is built from the log database. The tables are `choice_picks` (run, kind, name, id, offered, taken) and `choice_scans` (the runs already counted). A run is scanned once: its stored `observation` events say what was on offer, the `answer` that followed says what was chosen, and only an accepted `act_result` counts as taken. A screen that was offered but whose action was refused counts as offered and not taken. The scans of the runs that have not been counted yet happen when an agent run starts, and the run's own picks are written when it ends, so the counts grow with the runs. The run now playing counts its own screen as offered when the model answers it and the take when the act is accepted, which is what the scan of a past run does. A scan of the 50 stored runs takes about 0.8 s.
-- **What the agent sees.** A `## Choice history` section in the move message, before the observation, when the screen offers a tracked choice: one line per option with how many times it was offered and taken, and a request to experiment. The counts of the run now playing are added to the history as it goes, so the agent sees its own picks later in the run. The system prompt (`prompts/system.md`, "Trying things out") explains the section once for the whole run.
+- **What the agent sees.** A `## Choice history` section in the move message, before the observation, when the screen offers a tracked choice: one line per option with how many times it was offered and taken, and a request to experiment. The counts of the run now playing are added to the history as it goes, so the agent sees its own picks later in the run. The system prompt (`prompts/system.md`, "Trying things out") explains the section once for the whole run. Since milestone 15 the section is gone: `offers[].times_taken` carries the counts (§5.17).
 - **Wording.** The counts are evidence, not a rule: the section says so, and the system prompt says an option that is clearly wrong for this run is still wrong.
 - **The CLI.** `npm run cli -- choices` lists the history, counting the runs that have not been counted yet first.
 
@@ -908,20 +921,15 @@ User decision (2026-10-24): Ollama Cloud is a third backend (`OLLAMA_API_KEY` in
 
 ### 5.12 Tool-call answers (milestone 12)
 
-User decision (2026-10-24): the answer may be a `choose_action` tool call instead of JSON text. User decision (2026-10-29): the JSON text format is obsolete and removed, together with `answerFormat`, `structuredOutput` and the per-decision response schema; the tool call is the only answer format, and every committed config uses it. The reason is the probe in §5.11: Ollama Cloud keeps an earlier assistant turn's `thinking` in the prompt only when the request carries a non-empty `tools` array and `think` is enabled, so a tool loop is what makes reasoning preservation possible on the default backend. The same request shape satisfies DeepSeek's with-tools reasoning rule.
+User decisions (2026-10-24, 2026-10-29): the answer became one call to a constant `choose_action` tool, and the JSON text format was removed. The reason is that Ollama Cloud keeps an earlier turn's thinking in the prompt only when the request carries tools (§5.11), and the same request shape satisfies DeepSeek's with-tools reasoning rule.
 
-- **The tool.** One constant tool, `choose_action`, sent on every move, summary and final-turn request of the run (since §5.15, alongside `view_cards`):
-  - parameters: `actionId` (string, required) and, when memory is on, `memory` (null or the op array of §5.7, required); `additionalProperties: false`.
-  - `actionId` is a plain string, not an enum: an enum would change with every decision, and tool definitions are part of the prompt prefix, so the cached prefix would be invalidated every turn. The valid ids stay in `decision.actions`.
-  - no `tool_choice`: the providers do not agree on it, and forcing can conflict with thinking mode. Each observation ends with `Call choose_action exactly once with one of decision.actions[].id.`; a reply with no call is an invalid answer and is re-asked.
-- **History.** Each move adds an `assistant` message (content, reasoning when `includeReasoningInHistory`, the call) and then a `tool` message (the act's `## Result` and log lines, followed by the answer's `## Memory` block). The next `user` message carries the observation without `## Result`. The tool set is identical on every request, including summaries and the final turn, so the prefix stays cacheable. Summaries say not to call it; a call during a summary is treated as an invalid summary (its calls get a `tool` result saying so, then a `user` message asks for the text again).
-- **Summaries.** The `tool` message of the last act is dropped when the history is replaced, so the reset message repeats that act's `## Result` section as text.
-- **Final turn.** It answers with the tool too. The chosen id is recorded and answered with a tool result saying the game was not acted on. A failed memory op triggers the same one re-ask through the tool.
-- **Records.** `TurnRecord.toolCalls` holds the calls of the reply as `{ name, arguments }` (the raw argument text). `chosenActionId` is unchanged.
-- **Config interaction.** DeepSeek requires the reasoning passback on requests with tools, so the schema refuses a DeepSeek config without `includeReasoningInHistory: true`. Ollama preserves reasoning only with `includeReasoningInHistory: true`. The old `answerFormat` and `structuredOutput` keys are now unknown keys and refused.
-- **Rejected alternative.** Offering each option as its own tool. The tool list would change with every decision, invalidating the cached prefix for the whole context; action ids such as `deck:hearts` are not legal tool names; and the options are already in `decision.actions`.
-- **Testing.** Unit tests cover the three clients' request and response mappings, the loop's tool mode (valid, invalid, multiple and missing calls, refusals, timeouts, summaries, the final turn) and the stub. A two-turn live probe with the real system prompt, tool spec and observation format (2026-10-24) returned exactly one `choose_action` call per turn, the second turn's reasoning referred to the first turn's tool result, and the tool-inclusive prefix cached (6272 of 6779 prompt tokens). The short live game run of the same date (run `20261024T193528Z-1`, `answerFormat: "tool"`, `includeReasoningInHistory: true`, `summarizeAtTokens` lowered to 30000) played 40 accepted decisions over 47 requests with 0 re-asks, 0 parse errors, one recovered `illegal_action`, six summaries and 82.2% cached prompt tokens. Every one of the 41 move replies was exactly one `choose_action`; every summary was text with no call; the summary requests' prefixes cached (e.g. 30848 of 32163), which confirms the tool set is byte-identical across move and summary requests. No `SCRIPT ERROR` in the game log. A full production run remains the final gate for play strength.
+**Superseded by §5.17 (milestone 15).** `choose_action` is gone, and `run_code` is the only tool. These rulings carry over:
+- The tool set is identical on every move, summary and final-turn request, so the prefix stays cacheable.
+- No `tool_choice` is sent.
+- DeepSeek requires `includeReasoningInHistory: true`, and Ollama preserves reasoning only with it.
+- Offering each option as its own tool stays rejected, because the tool list would change with every decision.
 
+The live run of 2026-10-24 (`20261024T193528Z-1`) confirmed that the prefix with the tools in it caches across move and summary requests.
 ### 5.13 Stand and bust flags, stand ordering (milestone 13)
 
 User decision (2026-10-27), after run `20261027T161018Z-1`: against Pit Boss the model stood at a score of 1 twice. It spent most of its reasoning working out whether the foe had stood or busted, and it read the IV The Emperor's on-stand damage as caused by its own hit, because the log printed the damage before "Foe stood".
@@ -935,6 +943,8 @@ User decision (2026-10-27), after run `20261027T161018Z-1`: against Pit Boss the
 
 `npm run cli -- replay-decision <run id> --seq <n> [--variants fresh,summary,full] [--repeat <n>] [--out <path>] [--dry-run] [--save-prompts] [--with-memory]` replays one recorded move through the run's own model backend, without the game. It reads the turn records and the config record from the log database, rebuilds the system prompt from the run's `promptFiles` (SHA-256 checked against the record), and sends one request per variant with the same `choose_action` tool and model settings the run used. It writes `output/replay/<run id>-seq<n>.json` (the messages only with `--save-prompts`) and never writes memory, applies memory ops or starts the game.
 
+Since milestone 15 (§5.17) it replays only pre-REPL runs. The old tool specs and answer parser live in `src/agent/replay-legacy.ts`. On a run with `run_code` turns, it stops with a usage error before any model call.
+
 - **Variants.** `fresh` is the system prompt plus the target `appended` message; `summary` adds the first post-summary message with its `## Observation` section stripped; `full` replays the whole post-summary window, including each assistant reply and the `tool` message that answered its call. `full` is checked against the target's `historyLength`, which counts the system message. The live memory index and always memories are not rebuilt into the system prompt: the recorded summary and `full` messages already carry the index, and `fresh` is deliberately observation-only.
 - **Model.** The run's stored config selects the backend, model, effort and stream. The obsolete `answerFormat` and `structuredOutput` keys of older config records are dropped before validation, and a run recorded with the removed JSON answer format is refused. A reply is one-shot: an answer with no tool call is reported as invalid and is not re-asked, so a text answer that names an action is visible in the report but not counted as a valid answer.
 - **Memory.** `--with-memory` builds the system prompt's memory part as the run saw it at start: the memories with `createdAt <= run.startedAt` plus the always memories, with the filtered count checked against the recorded `memoryCount`. The default keeps the system prompt memory-free; the recorded summary and full messages still carry the index.
@@ -942,20 +952,13 @@ User decision (2026-10-27), after run `20261027T161018Z-1`: against Pit Boss the
 
 ### 5.15 Model view of the observation and pile views (milestone 14)
 
-User decision (2026-10-29), after runs `20261028T161055Z-1`, `20261028T185955Z-1` and `20261028T194835Z-1`. Between summaries the context grew by ~2.5–3.4k tokens per move early in a run and ~6–8.5k late, so late in a run a summary fired every ~25 moves instead of every 70–95. About 90% of each move's growth was the observation: indented JSON, kept in the history until the next summary, with all four piles in full (`run.deck`, `encounter.player.drawPile`, `encounter.opponent.deck`, `encounter.opponentSide.drawPile`). Late in a run one observation was ~25.7k characters; compact JSON makes it 15.1k, and dropping the piles ~1.5–2k. The new growth rate is to be measured on production runs.
+User decision (2026-10-29): the observation grew the context by about 2.5–8.5k tokens per move. So the model got a compact view (`src/agent/model-view.ts`) with the piles shown only at encounter starts and after summaries, and a `view_cards` tool for the rest.
 
-- **Model view** (`src/agent/model-view.ts`). The model gets `JSON.stringify(view)` (compact) in the usual ```json fence. The bridge, the protocol, the viewer, the stored events, memory recall and choice tracking all keep the raw `Observation`.
-  - Cards (any card-shaped object, including options and shown cards) omit `foil` when false, `text` when empty and `flags` when empty. `x`, `suit` and `value` are always kept.
-  - `drawCount` is never sent on either side: models read `drawCount: 0` as "can't hit", but a hit on an empty draw pile shuffles the discard pile in. `nextDraw` is kept.
-  - In an encounter, `run.relics` and `run.luckyCharms` are dropped when `encounter.player` lists the same ids (the side's lists are the live copies).
-  - `run.floorRooms` and `run.floorEvents` are always dropped: only the director reads them (§5.16), from the raw observation.
-- **When piles are shown.** The decks (`run.deck`, `encounter.opponent.deck`) are in the first move message of the run that has a run (the title screen has none, and the harness's own setup actions come before it) and in the first move of each encounter (key `floor:encounterCount:opponent.roomId`). The move message inside a summary reset shows both decks, both draw piles and both discard piles. Otherwise these six piles are left out, with no count in their place (the discard piles too, user decision 2026-10-29: they grow over an encounter). The player's sleeve (`encounter.player.hand`, which can grow to dozens of cards) is shown on the first move of each encounter and in the summary reset, and left out otherwise; the foe never has a sleeve, so `opponentSide.hand` stays. The play piles are always shown. `play_hand:<i>` still works with the sleeve hidden, because each action's label names the card. The summary request itself carries no observation, and the summary prompt no longer asks for the deck.
-- **`view_cards`**. A second constant tool, sent on every request like `choose_action`, so the cached prefix is unchanged. `pile` is one of `sleeve`, `draw_pile`, `discard_pile`, `deck`, `opponent_draw_pile`, `opponent_discard_pile`, `opponent_deck`. The sleeve is shown in the observation's order, which `play_hand:<i>` indexes. The result is `## <Pile> (<n> cards[, sorted, not in draw order])` and the compact card array; the sorting note and, for an empty pile, the line that a hit shuffles the discard pile in are for draw piles only. It refuses every pile but `deck` outside an encounter, and a draw pile the Moon hides.
-  - A reply of view calls only: each call gets its tool result from the current observation, the turn is recorded (`chosenActionId` null, act `not_attempted`, `toolResults` with each call's text), and the model is asked again. It is not an invalid answer, and there is no cap. The next record's `appended` is empty.
-  - A reply with `choose_action` and view calls: the action is performed first, and the views are read from the settled observation after it (or the latest one when the act was refused or timed out). Tool results keep call order, and the act's record carries `toolResults`.
-  - Each view shows in the viewer as a notice.
-- **Replay probe.** Message observations are parsed leniently (only `decision` is needed), so runs from before and after this change both replay. `toolResults` rebuilds view results; a target whose `appended` is empty walks back to the decision's opening message.
+**Superseded by §5.17 (milestone 15).** No observation is pushed, and `view_cards` and `pileView` are gone: the model reads the piles through the globals. `modelObservation` and `modelCardJson` stay for the director (§5.16). These rulings carry over into the sandbox:
+- `drawCount` is never shown. Models read 0 as "can't hit", but a hit on an empty draw pile shuffles the discard pile in.
+- `run.floorRooms` and `run.floorEvents` are for the director only.
 
+Runs from before and after milestone 14 both replay: message observations are parsed leniently, and `toolResults` rebuilds the view results.
 ### 5.16 Direction agent
 
 User decisions (2026-11-02), after Beam beat Double Down only narrowly. Before moving to Triple Down the player should play better without switching models. A **director** is a separate conversation on the same backend as the player. It audits the player's play at the strategic level and gives it direction; it never suggests individual moves. Damage is the measure: damage taken is bad, a heal or a shield gain is negative damage, and the same holds in reverse for the foe. Scale matters, so the director gets aggregate statistics, and the bridge logs the data they need during the run.
@@ -1017,6 +1020,326 @@ User decisions (2026-11-02), after Beam beat Double Down only narrowly. Before m
 - **Stub model.** A director request calls `give_direction` with a fixed text, a memory auditor request (marked by `# You are the memory auditor`) calls `give_memory_audit` with an empty list, and a search request returns `[]`.
 - **Leave on a hosted event waits for the event to go.** After `leave` the event node stays in the tree for about 0.5 s while its option cards animate out, and the action list had changed (no `leave`, `event:N` still offered), so the bridge settled on it. A smoke run took `event:1`, which opened the card picker on the dying event; the picker's delayed `CHOOSING` write overwrote the room choice screen's queued `PLAYING` (the game keeps one pending state change), so `RoomChoice.is_ready` never became true. `SimpleChoiceEvent` now declares `event_node` and `ends_event` (true for `leave` only), like the other leave handlers, so the bridge marks the event as ended after `leave` and stays not ready (`,ended` in the fingerprint) until it is gone. There is no `InteractionState` repair: a stall of this kind should stay visible. Known gap: the exact frame ordering of the lost write is inferred, not observed, and the fix was never compared against an unfixed run.
 
+### 5.17 REPL player (milestone 15)
+
+User decisions (2026-11-22). MiMo V2.6 Flash plays sleeve cards far too eagerly and misjudges harmless picks (Handy, Foil and value-0 cards). Both are judgement errors, and a more specific prompt about them would be cheating. So the player gets a TypeScript REPL as its only tool:
+- The sandbox is isolated-vm.
+- There is one tool, `run_code`, and memory operations go through code too.
+- Every top-level definition persists across runs.
+- Code can read the run's moves and round records, with the hindsight removed.
+- State comes as named snake_case globals. Actions are async global functions, plus mixin methods on cards, relics and charms.
+- An action that can open a picker takes a decision callback.
+- The mixins are present even when the action is not available, and then they throw. `exploit()` is never on a hidden card.
+- The old loop (`choose_action`, `view_cards`, observation messages) is deleted. If the change has to be undone, it is reverted.
+
+The rest is a harness ruling. This section replaces §5.12 and §5.15, and the parts of §5.1 and §5.10 that describe the messages and the answer.
+
+- **Modules** (`src/repl/`):
+
+  | module | role |
+  |---|---|
+  | `sandbox.ts` | the only importer of isolated-vm: isolate lifecycle, host calls, CPU and wall limits, kill and recreate |
+  | `guest/` | the in-isolate prelude: accessors, the mixins (non-enumerable methods on the frozen state objects), the action functions, the `on_choice` loop, the error classes, the console formatter, the global diff and the serializer. It has its own tsconfig and ESLint block, set up like `src/viewer/web/**`, and is compiled with `ts.transpileModule` once and cached |
+  | `prelude.ts` | compiles `guest/prelude.ts` once and caches it |
+  | `names.ts` | the global name lists: state globals, the lazy ones (`moves`, `rounds`, each pulled by its own host call), the other API globals, and the reserved names |
+  | `actions.ts` | the table from action-id families to function names, argument kinds and the list each index points into |
+  | `transform.ts` | turns a script into a runnable body (below) |
+  | `env-store.ts` | the persistent environment (SQLite) |
+  | `snapshot.ts` | the observation as guest JSON: snake_case and allowlisted field by field |
+  | `abilities.ts` | the static capability sets and the unavailable reasons |
+  | `history.ts` | `publicMoves` and `publicRound` |
+  | `output.ts` | the tool result of one script |
+  | `session.ts` | `ReplSession`, one per run: owns the sandbox, writes to the env store the caller opens and passes in, and runs scripts through a `ReplHost` port that the loop implements |
+
+- **Runtime.**
+  - `isolated-vm` is pinned at exactly `6.2.0`: it ships a prebuilt `win32-x64` binary for Node 22 (ABI 127), and 7.x needs Node 24.
+  - The prebuilt binary ships inside the package, so it loads even when npm skips the install script. A clean `npm ci` relies on that prebuild.
+  - It needs `--no-node-snapshot`. The `cli` script is `node --no-node-snapshot --import tsx src/cli/main.ts`, because tsx does not pass the flag on. `vitest.config.ts` sets `test.pool: "forks"` and `test.execArgv: ["--no-node-snapshot"]`, and `tsconfig.tooling.json` typechecks it.
+  - `runAgent` calls `probeSandbox()` first. It checks that the flag is in `process.execArgv` and that a tiny isolate builds; when either fails, the run exits with `EXIT_USAGE` before the game launches.
+  - `typescript` moves to `dependencies`, because the transform runs at run time.
+
+- **The tool.** `run_code` takes `{ code: string }`. It is the same constant tool on every move, summary and final-turn request, so the cached prefix never changes. There is no `tool_choice`. The reasoning passback rules of §5.6 and §5.11 are unchanged.
+
+- **API reference.** The model-facing declarations live in `prompts/repl-api.md`, a `ts` fence that is loaded into the system prompt. They are not in a `.d.ts` under `src/`: snake_case declarations there would need exceptions to the naming rules.
+  - A coverage test parses the fence with the TypeScript compiler. It checks that every global declared there exists in the sandbox, and that every function in the `actions.ts` table is declared.
+  - Guest code defines snake_case globals by string name (`Object.defineProperty(globalThis, "skip_reward", …)`).
+  - Host code builds snake_case objects from key/value pairs, as the chat clients do.
+  - Lint stays as strict as it is, with no disables.
+
+- **Messages.** One growing history per run, as in §5.1:
+  1. The `system` message holds the prompt files, the API reference, the memory index (§5.7) and the restored-environment list. All of it is built once per run. The list is `## Restored environment`, then one line per stored name, `- name: kind, N bytes` (`, broken` when its last restore failed), at most 100 lines and then `… and N more (env.list() shows all)`, or `Nothing is stored yet.`
+  2. The first `user` message is `New run.`, followed by the setup result when the harness chose the deck (§5.9) and the sections below.
+  3. Each reply is an `assistant` message: the content, the reasoning when `includeReasoningInHistory` is on, and its `run_code` calls.
+  4. Each call gets a `tool` message with its script's output.
+  5. A `user` message follows only when it has content: auto-loaded memories (`## Memories`, §5.7), the Direction (§5.16), the summary reset, or the final prompt.
+
+  No observation is ever pushed. The model reads the state through the globals, and a script should end by logging what the next decision needs.
+- **Replies.**
+  - A reply with at most `maxScriptsPerReply` calls runs them in order. A further call gets the result `not run: at most <n> run_code calls per reply`.
+  - An empty reply (no call and blank content) is sent again unchanged, as before.
+  - These replies are invalid and are asked again, and they count toward `maxInvalidRetries` consecutive invalid replies, after which the run ends with `agent_error`:
+    - a reply with no call but with content, re-asked with `Call run_code.`;
+    - a call to another tool, answered `the only tool is run_code`;
+    - `code` that is not a string, or longer than `maxCodeChars`.
+  - A reply is valid when at least one of its `run_code` scripts ran. A valid reply resets the count.
+  - After an abort, the reply's remaining calls are not run.
+  - A script that ends with no accepted act is idle. After `maxIdleScripts` idle scripts in a row, the run ends with the new outcome `repl_idle`.
+
+- **Transform** (`transform.ts`). `ts.transpileModule` (target ES2022, strict) with an `after` transformer:
+  - Top-level `const`, `let` and `var`, including destructuring, become `globalThis` assignments. A destructuring initializer runs once. `let x;` sets `undefined`; `var x;` keeps the value an earlier script gave it.
+  - Top-level `function` declarations are hoisted, in source order, as assignments.
+  - Top-level `class` declarations become assignments.
+  - The body runs inside an async IIFE, so top-level `await` works. A script has no last-expression value: output comes only from the console and the act entries.
+  - Diagnostics, returned as `compile_error` with line and column, before anything runs:
+    - syntax errors;
+    - `import` and `export`;
+    - `using` and `await using`;
+    - a top-level declaration that reuses an API global's name (`hand is a game global`) or a built-in one (`globalThis`, `undefined`, `NaN`, `Infinity`).
+  - Type errors are not checked.
+
+- **Sandbox** (`sandbox.ts`).
+  - **Isolate.** There is one isolate per run with `memoryLimit: memoryLimitMb`. The first script builds it: a bootstrap, then the prelude, then `onRecreate(restore)`, where the environment is restored. `onRecreate` runs after every build, the first included. `restore(body)` runs a body under the script's limits, and a restore that does not finish ok ends that script with the restore's result. Scripts run one at a time, in call order. The isolate is disposed at run end.
+  - **Host calls.** The guest has a frozen `__host` with `callSync(name, args)` and `callAsync(name, args)`, both through `Reference`; the async one uses `apply` with `result: { promise: true, copy: true }`. Arguments and results cross as JSON. A host function never throws or rejects across the boundary: it returns `{ok: true, value}` or `{ok: false, error}`, and the bootstrap rethrows it in the guest as an error with the host error's name and message. Memory and env calls are synchronous; acts, `sleep` and `observe` are async.
+  - **CPU limit.** A watchdog polls `isolate.cpuTime` every 10 ms and disposes the isolate past `scriptCpuMs`. `cpuTime` does not advance while the guest awaits a host call. The eval `timeout` option is not used, because it does not fire while the script awaits.
+  - **Wall limit.** `scriptWallMs` is a backstop that counts wall time minus the time spent in acts. `sleep` and `observe` count, so a polling loop cannot run forever.
+  - **Memory limit.** isolated-vm disposes the isolate itself, and the eval rejects with `Isolate was disposed during execution due to memory limit`. A script that ends with a disposed isolate and no watchdog kill was killed for memory.
+  - **Unawaited calls.** When a script's promise settles with async host calls still pending, the sandbox waits for all of them and then lets the isolate run their continuations once. `unawaitedHostCalls` counts them.
+  - **After a kill** (CPU, wall or memory), the isolate is disposed, recreated and restored from the store. The script's result says that its changes since the last save were lost, and so were run-scoped values.
+  - **One act at a time.** A second action call while one is pending throws `an action is already running; await it`. When a script ends with an act it did not await, the driver waits for that act to finish (so its bookkeeping completes) and adds a notice.
+  - **Script code** runs in strict mode. API globals are non-writable, non-configurable accessors, so assigning to one throws.
+
+- **State globals.** These are read-only accessors that always show the latest settled observation. Each one is built by `snapshot.ts` once per seq and frozen, so identity holds within a seq. One that does not apply now is null; for example, the encounter globals are null outside an encounter.
+
+  | global | source |
+  |---|---|
+  | `phase`, `prompt`, `dialogue`, `event_state` | `phase`, `decision.prompt`, `dialogue`, `eventState` |
+  | `actions` | `decision.actions` as `{id, label}[]` |
+  | `options` | `decision.options`: `VisibleCard`, `HiddenCard`, `Room {id, name, type}` (or `{hidden: true}`) or `TextOption {name, description, cards?}` |
+  | `shown_cards` | `decision.shownCards` as `{label, cards}[]` |
+  | `offers` | `decision.offers` plus `times_taken`: the past runs' count plus this run's (§5.10) for `floor`, `chip` and `charm`, and null for `card` and `foe`. This replaces the Choice history section |
+  | `run` | `{floor, encounter_count, hp, max_hp, chips, room}` (no `seed`) |
+  | `deck` | `run.deck` |
+  | `relics` | `encounter.player.relics` in an encounter (`activate_relic:i` indexes it), else `run.relics` |
+  | `charms` | `encounter.player.luckyCharms` in an encounter, with its `state`, else `run.luckyCharms` |
+  | `player` | `{hp, max_hp, shield, chips, score, max_score, advantage, stood, busted}` |
+  | `foe` | the same fields, plus `name`, `room_id`, `stands_at` and `charms` |
+  | `hand` | `encounter.player.hand` (the sleeve) |
+  | `play_pile`, `foe_play_pile` | `Card[]`, which can hold hidden cards |
+  | `draw_pile`, `foe_draw_pile` | `VisibleCard[]` sorted by suit, value, then id, never in draw order. Null under the Moon |
+  | `discard_pile`, `foe_discard_pile` | most recent first (the bridge's order reversed) |
+  | `next_draw`, `foe_next_draw` | `nextDraw` |
+  | `foe_deck` | `encounter.opponent.deck` |
+  | `play_order_reversed` | `encounter.playOrderReversed` |
+  | `moves` | `publicMoves`: `{seq, phase, action_id, label, log}[]` for the whole run, with `log` rendered as in the act entries |
+  | `rounds` | `publicRound` of each round record (§5.16) |
+
+  - **Cards.** `HiddenCard` is `{hidden: true}` and nothing else: no methods and no identity. `VisibleCard` is `{hidden: false, id, name, suit, value, x, foil, description, flags}`, every field always present (`description` is `text`). A card in a picker's options also carries `source {owner: "player" | "foe", zone, is_origin}`, where `zone` is `play_pile`, `discard_pile`, `hand`, `draw_pile`, `burn_pile` or `deck`.
+  - **Relics and charms.** A relic is `{id, name, description}`. A charm is `{id, name, x, description, state?}`. The bridge's `clickable` flags are not copied.
+  - **Binding.** Every guest object is bound to its seq and its place (list and index) in a private WeakMap of the prelude, never as a property. A method called on an object from an older seq throws `StaleState`. A copy (`{...card}`, or JSON round-tripped) has no binding, so an action function refuses it and asks for an object from the globals or an index.
+  - **Hindsight never reaches the sandbox.** Left out: `odds`, `cardStats`, `hiddenBusts`, `run.floorRooms`, `run.floorEvents`, `run.seed`, `drawCount`, `debug`, and the debug observation in a `wait` timeout. `snapshot.ts` copies named fields only, so the field list is the allowlist. `publicRound` classifies every `RoundRecord` key in a `satisfies Record<keyof RoundRecord, …>` table, so a new field fails typecheck until it is classified. `bustChance` and `hitWouldBust` are dropped, and `score` is null when the stand was shrouded.
+  - **Round tracker.** `rounds` needs the round tracker on in every run, not only with direction. The card stats tracker stays direction-only.
+
+- **Mixins.**
+
+  | method | present on | bridge action |
+  |---|---|---|
+  | `exploit(on_choice?)` | a visible card whose id is in `EXPLOITABLE_CARD_IDS` (the 39 cards with a clicked effect), in any pile | `activate_play:i` / `activate_opponent_play:i` |
+  | `play(on_choice?)` | every card in `hand` | `play_hand:i` |
+  | `activate(on_choice?)` | relics `001` and `002`, and the player's charm 48 (Genie Lamp) | `activate_relic:i` / `activate_charm:i`, by the object's index in `relics` / `charms` |
+
+  The static sets are in `abilities.ts`. Whether an action is available is always read from `actions`; the static sets only decide which objects carry a method.
+
+- **Action functions.** These are global and async, and always defined. They are built from the `actions.ts` table. The rule: action id `name` becomes `name()`, and `name:<arg>` becomes `name(arg)`.
+  - **Arguments.** For an index family, `arg` is an object from the list the index points into, which is `options` unless the §3 table says otherwise, or a number, which is a position in that list. A string goes into the id as given. For a value family (`difficulty`, `select`, `swap`, `experiment`, `launch`), `arg` is the value.
+  - **Options with `optionActions`** (§3). An option resolves through `decision.optionActions` when the decision has it. A null entry throws `ActionUnavailable` (`the option at position <p> cannot be picked now`), a position past the options throws `RangeError` (`event has no option at position 2 (there are 2 options, counted from 0)`), and an id of another family names the function that picks it (`this option is picked with reward()`). Each of these ends with the offered ids (`; offered: …`), like every `ActionUnavailable` (M7 finding: MiMo passed the id's number, `event(2)` for `event:2`, where the position was 1). Otherwise the position plus the family's base is the index (`event` is 1-based).
+  - **Families with and without an argument.** `buy` and `flip` exist both bare and with an index; the function sends the bare id when called with no argument.
+  - **Renames:**
+    - `continue` becomes `continue_run()` and `switch` becomes `switch_pick()` (reserved words);
+    - `package:<i>` becomes `choose_package(i)` (`package` is reserved in strict mode);
+    - `deck:<id>` becomes `choose_deck(id)`, because `deck` is a state global.
+  - **The functions.** `hit`, `stand`, `choose`, `back`, `room`, `reward`, `skip_reward`, `land`, `event`, `leave`, `skip`, `relic`, `reroll`, `charm`, `swap_chip`, `flip`, `pick`, `buy`, `buy_all`, `spin`, `grab`, `wallet`, `remove`, `burn`, `print`, `damage`, `open`, `take`, `drink_1`, `drink_2`, `forfeit`, `select`, `roll`, `swap`, `sticker`, `setup`, `experiment`, `sell`, `choose_package`, `launch`, `jiggle`, `ask`, `stay`, `switch_pick`, `replay`, `want`, `left`, `right`, `new_game`, `continue_run`, `choose_deck`, `difficulty`, `confirm_deck`, `random_deck`, `draft`, `confirm_draft`, `main_menu`, `try_again`, and in the final turn `rejoice` and `grieve`. The `activate_*` and `play_hand` families are reached through the mixins.
+  - **Coverage.** A test greps `bridge/handlers` for action-id families and fails on one that is missing from the table.
+  - **Other globals:**
+    - `act(id, on_choice?)` performs any offered id;
+    - `observe()` returns a fresh, possibly unsettled read for real-time events: `{settled, seq, phase, realtime, event_state, dialogue}`. It does not change the state globals;
+    - `sleep(ms)`, capped at `sleepMaxMs`;
+    - `console.log/info/warn/error/debug`;
+    - `memory` and `env` (below), and the error classes.
+  - **Return value.** Every action function and method resolves to the log lines its act produced, including those of the picks made by its `on_choice`. The same lines are in the script's output.
+
+- **Performing an act.** The host:
+  1. checks the id against the current `actions`. An id that is not offered throws `ActionUnavailable` without reaching the bridge and does not count as a rejection;
+  2. performs the act through `performAct`;
+  3. waits for the next settle;
+  4. runs `checkObservation`.
+
+  A bridge refusal (`illegal_action` or `action_rejected`) throws `ActionUnavailable` with `refused (<code>): <text>`. The globals are refreshed from `wait()` first, and the refusal counts toward `maxConsecutiveRejections`. A `timeout` gets the usual stall waits (§5.1). When they recover, the action throws `ActionUnavailable` with `refused (timeout): …`, because it is unknown whether it took effect, and the globals show the settled state; when they do not, the run stops.
+
+- **`on_choice`.** Every action function and method takes an optional last argument, `on_choice(choice)`.
+  - **When it is called.** When the settled state after the act is a picker (`encounter_choice` or `event_choice`), the host calls it with `{prompt, options, shown_cards, can_go_back}`.
+  - **Not after the encounter ends (user ruling, 2026-11-22).** A picker that comes after an act ended the encounter the act was performed in does not go to `on_choice`. The action resolves with the picker open; when a callback was given, a notice says `on_choice not called: the encounter ended; the picker is still open`. The encounter ended when, at the picker, either:
+    - the encounter key (`floor:encounterCount:roomId`, as in `card-stats.ts`; none outside an encounter) differs from the one before the act;
+    - the act's log has a phase change to a phase other than `encounter`, `encounter_choice` or `busy`;
+    - either side's HP is 0 or below.
+
+    A picker within the encounter, such as one at a round end, still goes to `on_choice`.
+  - **Its return value:**
+    - an option or its index is performed as `choose:<i>`;
+    - `null` is performed as `back`, and throws `ActionUnavailable` when `back` is not offered;
+    - `undefined` leaves the picker open.
+  - **Chains.** The loop repeats while pickers keep coming, up to `maxPickerChain` picks. Past that, the action resolves with the picker open and a notice.
+  - **Errors.** An error thrown by the callback rejects the action with the picker still open.
+  - **Without a callback,** the action resolves with the picker open, and the code calls `choose()` itself.
+
+- **Errors.** These are global classes, so code can test them with `instanceof`.
+  - **`ActionUnavailable`.**
+    - The message names the reason when visible state shows it (`abilities.ts`). Examples:
+      - the card is not in a play pile, or not in `hand`;
+      - no Advantage for a non-foil card;
+      - Jimbo (`300`) blocks the sleeve;
+      - the conditions of `152`, `162`, `238` and `251` are not met;
+      - too few chips for Bargaining Chip;
+      - the Genie Lamp has no wishes left or the draw pile is empty;
+      - the action belongs to another phase.
+    - Otherwise the message is a generic `not offered now`, and it always is when a hidden card is in the relevant pile.
+    - The message ends with the offered ids.
+  - **`StaleState`:** the object is from an older seq.
+  - **`RunOver`:** the run is won or lost. Every later action throws it.
+  - **`RunStopped`:** a cap, a stop or Ctrl+C ended the run. Every later action throws it, and the script runs to its end under the usual limits.
+
+- **Memory and env in code.** Both are synchronous host calls.
+  - `memory.save(path, title, text, conditions?)`, `memory.edit(path, old, new)`, `memory.conditions(path, {add?, remove?})`, `memory.delete(path)`, `memory.load(path)` (returning `{path, title, text, conditions, children}`) and `memory.list(path, pattern?)` (returning `{path, title, conditions}[]`) are the ops of §5.7. They have the same rules, apply at once, and throw on an error. Each op is an output entry and is part of the `memory` event.
+  - The answer's `memory` list and the summary's `memory` block are gone.
+  - `env.list()` returns `{name, kind, bytes, broken, updated_at}[]`. `env.forget(name)` deletes the stored entry and the global.
+
+- **Persistent environment** (`env-store.ts` and the guest diff).
+  - **Store.** SQLite through `openDatabase` / `withTransaction`, as in `src/memory/store.ts`, in the file `repl.database`. Table: `repl_env(name PRIMARY KEY, kind data|function|class, source, bytes, broken, run_id, created_at, updated_at)`.
+  - **The diff.** After every script that was not killed, `globalThis` is diffed against the prelude baseline:
+    - a new or changed name is stored;
+    - a stored name that is gone is deleted.
+  - **Functions and classes** are stored as `toString()`. A method-shorthand source (`f(a) {…}`) is restored through `({f(a) {…}}).f`. A native or bound function cannot be stored.
+  - **Data** is tagged JSON: `Map`, `Set`, `Date`, `undefined`, `NaN`, `±Infinity`, `BigInt`, functions inside data (as source) and instances of stored classes are tagged.
+  - **Values that are never stored,** with the reason reported:
+    - cycles, accessors and symbol keys;
+    - anything that reaches a game object (detected by a private brand) or a Promise.
+
+    Such a value stays as a global for the rest of the run. A name whose value cannot be stored keeps its old stored entry.
+  - **Caps.** A value over `envMaxEntryBytes`, or one that would take the store over `envMaxTotalBytes`, is not stored, the old entry stays, and the output says so.
+  - **Closures.** A restored function keeps only its source. A free variable that was a local of the defining script is gone, and the function fails with a `ReferenceError` when called. The system prompt says so.
+  - **Restore order:**
+    1. data;
+    2. functions and classes, in repeated passes so that `extends` resolves;
+    3. class instances.
+
+    Each entry is restored in its own try/catch, and a failure marks it `broken` and is reported.
+  - **System prompt.** A `## Restored environment` list (`name: kind, bytes[, broken]`) is built once per run. It is capped, and `env.list()` gives the rest.
+  - **Sharing.** Two sandboxes can share one store.
+  - **Sync step.** After a script that was not killed (`ok` or `error`), the session runs the prelude's hidden `__repl_env.sync()` under the script limits. It diffs, serializes, and sends the changes in one sync `env` host call (`commit`); the host applies the caps, writes, and answers per name. The guest keeps the last committed text per name, so only changed names are written. Names the isolate starts with (built-ins and the API) are never stored. A "not saved" reason is reported once per value (by identity), not after every script.
+  - **Game objects.** The brand covers what the state globals, pickers and `observe()` return and the bound items in them (cards, options, relics, charms). Their nested plain fields (`flags`, `source`, `advantage`) are not branded, so `{...card}` or `deck.map(c => c.id)` is storable and `deck.filter(…)` is not.
+  - **Tag format.** `{"$t": <tag>, "v": …}` with tags `undefined`, `nan`, `inf`, `-inf`, `-0`, `bigint`, `date`, `map`, `set`, `function`, `instance` (`{class, fields}`) and `object` (escapes a plain object that has a `$t` key).
+  - **Restoring a function** tries the expression form `(source)` first, then the method form `({source})`. An instance is `Object.create(C.prototype)` plus its own enumerable fields; the constructor is not called and `#private` fields are lost.
+  - **Restore failures** are reported as `env: restore failed: <name> (<error>)` in the output of the script that built the isolate. A name that failed to restore is not deleted by the diff. A restore that succeeds clears `broken`.
+  - **Over a cap.** The guest counts a refused value as committed, so it is reported once and not sent again until it changes; the store keeps the old entry.
+  - **Output line:** `env: saved f (function), x (data); forgot y; not saved: z (reaches a game object)`. `ScriptResult.env` holds `{saved, forgot, notSaved}`.
+  - **CLI:** `npm run cli -- repl list|show <name>|forget <name>|clear [--config <path> | --database <path>]`, set up like `memory`. `--database` defaults to `data/repl.sqlite`; `--config` (milestone 5) reads `repl.database`.
+
+- **Script output** (`output.ts`). The output is the script's entries in order:
+
+  | entry | form |
+  |---|---|
+  | act | `> <id>: <label>`, then its log lines as `  - …` (`renderLogEntry`) |
+  | picker pick | `> choose:<i> (on_choice): <label>`, then its log lines; a `null` from `on_choice` is a `back` act entry |
+  | console | as formatted |
+  | memory op | `memory: saved foes/bard` |
+  | env change | `env: saved f (function); not saved: x (reaches a game object)` |
+  | error | the class, the message and the stack's guest lines |
+  | notice | `run over: won`, `script killed: CPU limit 2000 ms; its changes were lost` |
+  | compile error | `compile_error <line>:<col>: …` |
+
+  - The guest cuts one console line at `maxOutputChars`.
+  - Console entries past `maxConsoleEntries` are dropped, with one count line.
+  - The whole output is capped at `maxOutputChars`: head and tail are kept, with a marker in between.
+  - An empty output is `(no output)`.
+
+- **Loop** (`src/agent/loop.ts`). `decide()` and `answer()` are replaced by `decideRepl()`, and two helpers are taken out of `play()`:
+  - `checkObservation()` holds the stop checks: won or lost, the `unknown` phase, the floor limit, `maxDecisions` (accepted acts) and abort.
+  - `performAct()` holds the act bookkeeping:
+    - the pick counts, and the round, decision and move records;
+    - the counters;
+    - the `observation`, `answer` and `act_result` events. Each act emits an `answer` event (`actionId`, `label`), so the choice scan (§5.10), the viewer and replays keep working;
+    - rejections and stall recovery.
+
+  The cost cap and abort are checked on every act.
+  - **Harness setup.** With a harness-chosen deck (§5.9), the loop plays the setup before the first request. If `deck_selection` comes up later, actions throw `ActionUnavailable` (`the harness chooses the deck`). The loop plays the setup once the script ends, and the next `user` message carries the result.
+  - **Run end mid-script.** The act that ends the run resolves, every later action throws `RunOver`, `endRun` follows once the script ends, and then the final turn.
+  - **Director.** Each act accepted in a script records the reply's reasoning plus the script's code under its seq, so `read_reasoning` keeps working. The director still reads `modelObservation`, `modelCardJson` and the memory index sections.
+  - **Final turn.** The `user` message is the final-turn prompt (`{outcome}`). The globals show `phase` `run_won` or `run_lost`, `prompt` as the prompt text, and one action `rejoice` or `grieve`, reached through `rejoice()`, `grieve()` or `act()`. It is recorded and never sent to the bridge. The turn ends with the first script that performs it. A reply that does not counts as invalid and is re-asked with ``End the turn with `rejoice()`.`` (or `grieve()`); after `maxInvalidRetries` the turn ends with a notice. Memory ops in its scripts apply at once, and the outcome never changes.
+  - **Summary.** The summary request carries the summary prompt and, with memory on, `summaryMemoryPromptFile`, rewritten to say: save with `memory.*` in `run_code` first. In a summary, scripts run with every action throwing `ActionUnavailable` (`no actions during a summary`), while memory and env work. The reply's text is the summary. A reply with calls and no text gets its tool results, then `Now write the summary as plain text.`; its scripts count as idle scripts (`maxIdleScripts`), not as an invalid reply. A reply with both runs its calls, and its text is the summary. The request carries no tool note: the stub tells a summary request by the first line of `summarize.md` (`## Summarize the run so far`) or by the nudge. The reset message is `## Summary of the run so far`, the summary, the last script's output (its `tool` message is dropped with the history), and a fresh memory index if it changed.
+  - **Records.** A move request's `TurnRecord` has the new kind `"script"`. Any record can carry `scripts: ScriptRecord[]`, where each `ScriptRecord` holds the call id, the code, the outcome (`ok`, `error`, `compile_error`, `killed`, `not_run`), the entries, the acts (`{seq, actionId, accepted}`), the memory ops, the CPU, wall and host ms, and the env changes. The consumers are updated: `artifacts.ts`, `logs/import.ts`, `cli/replay-commands.ts`, `direction.ts` and `agent/replay.ts`. A script turn has `chosenActionId` null and `act` `not_attempted`; its acts are in `scripts`. A call that did not run (another tool, bad arguments, past `maxScriptsPerReply`, after an abort) gets a `ScriptRecord` with outcome `not_run` and the text it was answered with as `output`. Old records and event types stay readable, so old runs still replay. `replay-decision` works only on runs recorded before the REPL player: the old tool specs and answer parser move to `agent/replay-legacy.ts`, and on a REPL run it stops with a usage error.
+  - **Round records.** The round tracker (§5.16) runs in every run, director on or off, so `rounds` is always filled and round records are always stored. The card effect rates stay director-only.
+
+- **Deleted code:**
+  - the `choose_action` and `view_cards` tools (`tool.ts`);
+  - `answer.ts`, with the answer's `memory` list;
+  - the move and observation messages and the re-ask texts in `prompt.ts`;
+  - `pileView` and `PILE_NAMES` (`model-view.ts`);
+  - `choices/prompt.ts`;
+  - the summary `memory` block parsing (`summary.ts`);
+  - the old `loop.test.ts` cases.
+
+  What stays:
+  - `renderLogEntry` and `resultSection`, which `viewer/manual.ts` uses;
+  - `modelObservation` and `modelCardJson`;
+  - the memory index sections;
+  - `choices/history.ts` and its CLI.
+
+- **Viewer.**
+  - Two new events, both in `EVENT_TYPES`. Every `run_code` call emits the pair, a call that did not run too (its code is `""` when it was not a string). `seq` is the settled seq when the call starts.
+    - `code_started {seq, callId, code}`;
+    - `code_finished {seq, callId, outcome, output, entries, cpuMs, wallMs, killReason, env}`. `output` is the tool result the model got. `entries` are the script's output entries for the page: an act or an `on_choice` pick carries the seq it acted on and its log as act-result entries; the rest are text rows (console, memory, env, notice, error).
+  - The act and pick entries of a script's output carry the seq they acted on.
+  - A script card (`feed.ts`, `web/cards.ts`) shows the code, then the entries. It is keyed by its place in the run (`c<n>`), since a call id can repeat. `code_started` sets the status to acting. An act or pick is one row that selects its decision card. Its game log is not repeated there, since the decision card shows the act's result.
+  - The card shows at most 25 output lines (`SCRIPT_OUTPUT_LINES`, `clipScriptEntries` in `feed.ts`): an act or pick row counts as 1, a text row as its line count, and a cut ends with `… N more lines`. A script with no entries shows no output row; only a `not_run` call shows its `output`, which says why it did not run. The head shows cpu, and wall below a second, in whole milliseconds (user request, 2026-11-22).
+
+- **Stub model.** A request that offers `run_code` gets a `run_code` reply. The director, auditor, search and summary markers are checked first.
+  - `first` sends `await act(actions[0].id)`.
+  - `random` sends `act` with a seeded index, written into the code, among the offered actions other than `main_menu` and `try_again`. Every fifth request first tries `hand?.[0]?.play(c => (c.options.length > 0 ? 0 : null))` inside a `try`, and its `act` passes the same `on_choice`. Every script first counts itself in the env (`stub_scripts`), so a run shows the env carrying across runs.
+
+- **Config.** `repl` is a required block. Old stored configs replay through `withDefaultRepl` (`agent/replay.ts`).
+
+  | key | default | meaning |
+  |---|---|---|
+  | `database` | `"data/repl.sqlite"` (`"data/repl-test.sqlite"` in the memtest config) | the env store |
+  | `memoryLimitMb` | `128` | isolate heap limit |
+  | `scriptCpuMs` | `2000` | CPU per script |
+  | `scriptWallMs` | `120000` | wall per script, less the host acts |
+  | `maxScriptsPerReply` | `4` | calls run per reply |
+  | `maxIdleScripts` | `10` | idle scripts in a row before `repl_idle` |
+  | `maxActsPerScript` | `null` | null is unlimited; past it, actions throw `ActionUnavailable` |
+  | `maxPickerChain` | `10` | `on_choice` picks per action |
+  | `maxCodeChars` | `20000` | longer code is an invalid reply |
+  | `maxOutputChars` | `12000` | tool result cap |
+  | `maxConsoleEntries` | `200` | console entries kept per script |
+  | `sleepMaxMs` | `10000` | cap on one `sleep` |
+  | `envMaxEntryBytes` | `65536` | one stored value |
+  | `envMaxTotalBytes` | `1048576` | the whole store |
+
+- **Prompts.**
+  - `prompts/system.md` is rewritten for the REPL. It covers turns and scripts, the action log, `console.log`, ending a script by logging what the next decision needs, the limits of persistence and the errors.
+  - `prompts/repl-api.md` is new.
+  - `game-primer.md` loses the `view_cards` and action-id wording.
+  - `final-turn.md`, `memory.md` and the summary texts are rewritten for code.
+  - Nothing hints at sleeve play or harmless picks.
+
+- **Bridge index fixes** (part of this milestone; §5.5 lists the gaps left as they are):
+  - `Views.valid_cards()` filters a pile to valid instances. `card_views` uses it.
+  - `Encounter.gd` numbers `play_hand:i`, `activate_play:i` and `activate_opponent_play:i` over the same valid list, so an index is the card's position in the observed pile.
+  - `activate_charm:i` indexes the player's full valid `lucky_charm_list` (the list `encounter.player.luckyCharms` shows) instead of the clickable subset. Only clickable charms get an action.
+  - The relics already match: both `Observer._side_relics` and `Encounter._player_relics` read the valid `relic_array`.
+  - **Checked live** (2026-11-22). `event-test --room underground_casino_encounter_biggest_fan --chips 60 --add-card 251 --add-card 152 --add-card 162 --add-card 166 --add-card 228 --add-foil-card 238 --add-charm 48 --seed 1`, then `smoke --policy random --seed 7` and `smoke --policy explore --seed 11`.
+    - No run had a rejected action or a `SCRIPT ERROR`.
+    - In the stored observations, the label of each of the 11 offered `play_hand`, `activate_play`, `activate_opponent_play` and `activate_charm` actions named the card or charm at that index. The Genie Lamp was `activate_charm:1`, behind a charm with no click, where the old numbering made it `activate_charm:0`.
+
 ## 6. Milestones
 
 1. **Scaffold and observation.** Repo tooling, protocol types and schemas, BridgeClient, launcher, and Bridge.gd with `hello`, `observe` (phase detection plus run state) and `configure`. Done when the CLI launches the game and shows `phase:"title"`.
@@ -1033,6 +1356,7 @@ User decisions (2026-11-02), after Beam beat Double Down only narrowly. Before m
 12. **Tool-call answers** (§5.12): the constant `choose_action` tool, the tool-result history, and reasoning preservation on Ollama and DeepSeek.
 13. **Stand and bust flags** (§5.13): `stood` and `busted` on each side, and the foe's stand logged before its effects.
 14. **Model view and pile views** (§5.15): the compact observation, piles shown only at encounter starts and after summaries, and the `view_cards` tool.
+15. **REPL player** (§5.17): the `run_code` tool on isolated-vm, the state globals, the action functions and mixins, the persistent environment and the bridge index fixes. Done in steps M1 (bridge) to M7 (live verification).
 
 ## 7. Milestone 2b deviations and decisions
 
