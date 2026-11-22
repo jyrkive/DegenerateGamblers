@@ -22,13 +22,15 @@ interface ObservationOptions {
   foe?: string;
   roomId?: string;
   deck?: CardView[];
+  // The decision number of the observation (Observation.seq). Defaults to 1.
+  seq?: number;
 }
 
 // An encounter observation: the player has the given sleeve, relics, chips and Advantage; the foe is "Beam" unless
 // named, on the "upward" floor unless named.
 function encounterObs(options: ObservationOptions = {}): Observation {
   const relics: RelicView[] = (options.relics ?? []).map((id) => ({ id, name: `relic ${id}`, text: "", clickable: true }));
-  return makeObservation(1, options.actions ?? ["hit", "stand"], {
+  return makeObservation(options.seq ?? 1, options.actions ?? ["hit", "stand"], {
     run: runState(options.floor ?? "upward", options.encounterCount ?? 1, { deck: options.deck ?? [] }),
     encounter: encounterState({
       opponent: { name: options.foe ?? "Beam", roomId: options.roomId ?? "beam", standsAt: null, deck: [] },
@@ -67,6 +69,7 @@ function roundOf(overrides: Partial<RoundRecord> = {}): RoundRecord {
     stands: [],
     advantage: { plays: 0, foilPlays: 0, exploits: 0, bargaining: 0, chipotle: 0, chipsSpent: 0, hpSpent: 0 },
     budget: null,
+    decisions: [],
     result: null,
     damage: {
       you: { gross: 0, recovery: 0, net: 0 },
@@ -74,6 +77,16 @@ function roundOf(overrides: Partial<RoundRecord> = {}): RoundRecord {
     },
     ...overrides,
   };
+}
+
+// Damage for a round record: the gross taken by you and dealt to the foe (no recovery).
+function damageOf(gross: { you?: number; foe?: number }): RoundRecord["damage"] {
+  const side = (value: number | undefined): { gross: number; recovery: number; net: number } => ({
+    gross: value ?? 0,
+    recovery: 0,
+    net: value ?? 0,
+  });
+  return { you: side(gross.you), foe: side(gross.foe) };
 }
 
 function odds(overrides: Partial<HitOdds> = {}): HitOdds {
@@ -378,11 +391,10 @@ describe("RoundStatsTracker persistence and resume", () => {
 describe("statsReport", () => {
   it("renders the whole run, the stretch since the last direction, the digest and the deck", async () => {
     const tracker = new RoundStatsTracker();
-    const before = encounterObs();
     await play(tracker, [
-      actInput(before, "stand", [change("hp", "you", 20, 16), roundEnd("foe")]),
-      actInput(before, "stand", [change("hp", "foe", 20, 15), roundEnd("you", { blackjack: true })]),
-      actInput(before, "stand", [roundEnd(null)]),
+      actInput(encounterObs({ seq: 5 }), "stand", [change("hp", "you", 20, 16), roundEnd("foe")]),
+      actInput(encounterObs({ seq: 6 }), "stand", [change("hp", "foe", 20, 15), roundEnd("you", { blackjack: true })]),
+      actInput(encounterObs({ seq: 7 }), "stand", [roundEnd(null)]),
     ]);
     const current = encounterObs({
       deck: [cardView("1", { value: 5, suit: "hearts" }), cardView("2", { value: 10, suit: "spades" })],
@@ -393,7 +405,7 @@ describe("statsReport", () => {
     expect(report).toContain("Results: won 1, lost 1, tied 1.");
     expect(report).toContain("### Since the last direction (2 rounds)");
     expect(report).toContain("### Latest 2 rounds");
-    expect(report).toContain("- #2 vs Beam, round 2: won (blackjack). Taken 0, dealt 5 (net).");
+    expect(report).toContain("- vs Beam, round 2 (decision #6): won (blackjack). Taken 0, dealt 5 (net).");
     expect(report).toContain("Blackjacks: yours 1 (33%)");
     expect(report).toContain("Hit calibration: no hits or stands with odds.");
     expect(report).toContain("### Deck");
@@ -603,5 +615,70 @@ describe("parseRoundRecords budget", () => {
     const [parsed] = parseRoundRecords([JSON.stringify(stored)]);
     expect(parsed?.budget).toBeNull();
     expect(parsed?.foe).toBe("Beam");
+  });
+});
+
+describe("RoundStatsTracker decisions", () => {
+  it("records each act's decision number in its round, in order", async () => {
+    const tracker = new RoundStatsTracker();
+    const hand = [cardView("1")];
+    const outside = makeObservation(13, ["continue"], { phase: "title" });
+    await play(tracker, [
+      actInput(encounterObs({ seq: 10, hand, actions: ["play_hand:0", "hit", "stand"] }), "play_hand:0"),
+      actInput(encounterObs({ seq: 11 }), "activate_play:0"),
+      actInput(encounterObs({ seq: 12 }), "hit", [roundEnd("foe")]),
+      actInput(outside, "continue", [roundEnd("you")]),
+      actInput(encounterObs({ seq: 14 }), "stand", [roundEnd("you")]),
+    ]);
+    expect(tracker.rounds.map((round) => round.decisions)).toEqual([[10, 11, 12], [14]]);
+  });
+});
+
+describe("decision numbers in the report", () => {
+  it("writes the decisions of a round as ranges and a lone decision as one number", () => {
+    const rounds = [
+      roundOf({ seq: 1, round: 1, decisions: [41, 42, 43, 44, 46] }),
+      roundOf({ seq: 2, round: 2, decisions: [7] }),
+      roundOf({ seq: 3, round: 3, decisions: [51, 52, 60, 61, 62, 70] }),
+    ];
+    const report = statsReport(rounds, { since: 0, digestRounds: 5, current: null });
+    expect(report).toContain("- vs Beam, round 1 (decisions #41-#44, #46): result unknown.");
+    expect(report).toContain("- vs Beam, round 2 (decision #7): result unknown.");
+    expect(report).toContain("- vs Beam, round 3 (decisions #51-#52, #60-#62, #70): result unknown.");
+  });
+
+  it("shows the decisions of the biggest round, not its round counter", () => {
+    const rounds = [
+      roundOf({ seq: 1, round: 1, decisions: [30, 31], damage: damageOf({ you: 4 }) }),
+      roundOf({ seq: 2, round: 2, foe: "Dwarf", decisions: [50, 51, 52], damage: damageOf({ you: 9 }) }),
+      roundOf({ seq: 3, round: 3, decisions: [70], damage: damageOf({ foe: 6 }) }),
+    ];
+    const report = statsReport(rounds, { since: 0, digestRounds: 0, current: null });
+    expect(report).toContain("Biggest round, gross: taken 9 (vs Dwarf, decisions #50-#52); dealt 6 (vs Beam, decision #70).");
+    expect(report).not.toContain("#2)");
+    expect(report).not.toContain("#3)");
+  });
+
+  it("parses a stored round without decisions as an empty list, with no label in the digest or the biggest round", () => {
+    const stored: Partial<RoundRecord> = { ...roundOf({ damage: damageOf({ you: 5 }) }) };
+    delete stored.decisions;
+    const parsed = parseRoundRecords([JSON.stringify(stored)]);
+    expect(parsed[0]?.decisions).toEqual([]);
+    const report = statsReport(parsed, { since: 0, digestRounds: 5, current: null });
+    expect(report).toContain("- vs Beam, round 1: result unknown. Taken 5, dealt 0 (net).");
+    expect(report).toContain("Biggest round, gross: taken 5 (vs Beam); dealt none.");
+  });
+
+  it("keeps the round counter for the since filter, apart from the decision numbers", async () => {
+    const tracker = new RoundStatsTracker();
+    await play(tracker, [
+      actInput(encounterObs({ seq: 40 }), "stand", [roundEnd("you")]),
+      actInput(encounterObs({ seq: 41 }), "stand", [roundEnd("foe")]),
+      actInput(encounterObs({ seq: 42 }), "stand", [roundEnd("you")]),
+    ]);
+    expect(tracker.rounds.map((round) => round.seq)).toEqual([1, 2, 3]);
+    expect(tracker.rounds.map((round) => round.decisions)).toEqual([[40], [41], [42]]);
+    const report = statsReport(tracker.rounds, { since: 1, digestRounds: 0, current: null });
+    expect(report).toContain("### Since the last direction (2 rounds)");
   });
 });

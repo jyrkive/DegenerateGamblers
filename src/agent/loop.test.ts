@@ -933,6 +933,7 @@ describe("runAgentRun: direction", () => {
     const rounds = out.recorder.records as RoundRecord[];
     expect(rounds).toHaveLength(1);
     expect(rounds[0]?.hits[0]?.bustChance).toBeCloseTo(13 / 37, 10);
+    expect(rounds[0]?.decisions).toEqual([1]);
     expect(JSON.stringify([out.model.requests, out.recorder.turns, out.viewer.events])).not.toContain("bustCount");
   });
 

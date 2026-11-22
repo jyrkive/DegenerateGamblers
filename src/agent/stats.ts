@@ -95,6 +95,9 @@ export const roundRecordSchema = z.object({
   stands: z.array(standSchema),
   advantage: advantageSchema,
   budget: budgetSchema.nullable().default(null),
+  // The Observation.seq of each act recorded in the round, in order: the global decision numbers that the director's
+  // read_reasoning takes. Empty on records stored before they were kept.
+  decisions: z.array(z.number().int()).default([]),
   result: roundResultSchema.nullable(),
   damage: z.object({ you: sideDamageSchema, foe: sideDamageSchema }),
 });
@@ -280,6 +283,8 @@ class RoundAccumulator {
   };
   // The Advantage budget (see budgetSchema). held is set by the round's first act.
   held: number | null = null;
+  // The decision numbers of the round's acts, in order (see roundRecordSchema.decisions).
+  readonly decisions: number[] = [];
   readonly budget = { gained: 0, lost: 0, spent: 0 };
   readonly you: Totals = { gross: 0, recovery: 0 };
   readonly foe: Totals = { gross: 0, recovery: 0 };
@@ -406,6 +411,8 @@ export class RoundStatsTracker {
           (fact.kind === "bust" && fact.side === "you") || (fact.kind === "round" && fact.result?.youBusted === true),
       ) || result.hiddenBusts?.includes("you") === true;
     this.open.where ??= whereOf(before);
+    // Every act in an encounter is one of the round's decisions, including an act that closes the round.
+    this.open.decisions.push(before.seq);
     recordDecision(this.open, { before, encounter, actionId, result, youBusted });
     // The act's Advantage goes to the same round as its decision, even when the act closes that round.
     this.open.addBudget(
@@ -457,6 +464,7 @@ export class RoundStatsTracker {
       stands: [...accumulator.stands],
       advantage: { ...accumulator.advantage },
       budget: accumulator.held === null ? null : { held: accumulator.held, ...accumulator.budget },
+      decisions: [...accumulator.decisions],
       result: closed.result,
       damage: { you: sideDamage(accumulator.you), foe: sideDamage(accumulator.foe) },
     };
@@ -567,7 +575,8 @@ export interface DamageTotals {
 }
 
 export interface BiggestRound {
-  seq: number;
+  // The decision numbers of the round (see roundRecordSchema.decisions).
+  decisions: readonly number[];
   foe: string;
   gross: number;
 }
@@ -660,7 +669,7 @@ function biggest(rounds: readonly RoundRecord[], pick: (round: RoundRecord) => S
   for (const round of rounds) {
     const gross = pick(round).gross;
     if (gross > 0 && (best === null || gross > best.gross)) {
-      best = { seq: round.seq, foe: round.foe, gross };
+      best = { decisions: [...round.decisions], foe: round.foe, gross };
     }
   }
   return best;
@@ -924,8 +933,36 @@ function damageText(damage: DamageTotals, rounds: number, maxHp: number): string
   return `${part("gross", damage.gross)}, ${part("recovery", damage.recovery)}, ${part("net", damage.net)} per round, share of max HP in brackets`;
 }
 
+// The decision numbers in order, with each run of consecutive numbers written as a range: #41-#49, #51. A round has no
+// single decision number, so the director is shown the decisions it was made of.
+function decisionNumbers(decisions: readonly number[]): string {
+  const runs: { first: number; last: number }[] = [];
+  for (const decision of decisions) {
+    const run = runs.at(-1);
+    if (run !== undefined && decision === run.last + 1) {
+      run.last = decision;
+    } else {
+      runs.push({ first: decision, last: decision });
+    }
+  }
+  return runs.map((run) => (run.first === run.last ? `#${String(run.first)}` : `#${String(run.first)}-#${String(run.last)}`)).join(", ");
+}
+
+// "decision #7" for one decision, "decisions #41-#49, #51" for several, and "" for none (records stored before the
+// decisions were kept).
+function decisionsLabel(decisions: readonly number[]): string {
+  if (decisions.length === 0) {
+    return "";
+  }
+  return `${decisions.length === 1 ? "decision" : "decisions"} ${decisionNumbers(decisions)}`;
+}
+
 function biggestText(round: BiggestRound | null): string {
-  return round === null ? "none" : `${String(round.gross)} (vs ${round.foe}, #${String(round.seq)})`;
+  if (round === null) {
+    return "none";
+  }
+  const label = decisionsLabel(round.decisions);
+  return label === "" ? `${String(round.gross)} (vs ${round.foe})` : `${String(round.gross)} (vs ${round.foe}, ${label})`;
 }
 
 function summaryLines(title: string, rounds: readonly RoundRecord[], current: Observation | null): string[] {
@@ -1054,7 +1091,9 @@ function digestLine(round: RoundRecord): string {
     spent.push(`Chipotle Pepper ${String(advantage.chipotle)} (${String(advantage.hpSpent)} HP)`);
   }
   const advantageText = spent.length === 0 ? "no advantage used" : spent.join(", ");
-  return `- #${String(round.seq)} vs ${round.foe}, round ${String(round.round)}: ${outcome}. Taken ${String(round.damage.you.net)}, dealt ${String(round.damage.foe.net)} (net). ${hits}; ${stands}; ${advantageText}.`;
+  const label = decisionsLabel(round.decisions);
+  const place = label === "" ? "" : ` (${label})`;
+  return `- vs ${round.foe}, round ${String(round.round)}${place}: ${outcome}. Taken ${String(round.damage.you.net)}, dealt ${String(round.damage.foe.net)} (net). ${hits}; ${stands}; ${advantageText}.`;
 }
 
 function deckLines(current: Observation | null): string[] {
