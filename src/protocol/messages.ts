@@ -108,6 +108,7 @@ export const cardBenefitKinds = [
   "discard",
   "return_to_draw",
   "shred",
+  "foresight",
 ] as const;
 export type CardBenefitKind = (typeof cardBenefitKinds)[number];
 

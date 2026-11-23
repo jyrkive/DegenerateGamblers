@@ -9,6 +9,7 @@ const INPUT_STAND_NODE := "InputStand"
 const SCORE_UPDATE_NODE := "ScoreUpdate"
 const AFTER_ROUND_NODE := "AfterRoundPhase"
 const SCORE_CARD_NODE := "ScoreCard"
+const DECK_DISPLAY_NODE := "DeckDisplay"
 const PLAYER_NODE := "Player"
 const OPPONENT_NODE := "Opponent"
 const PLAYER_RESULT := "player_last_turn_result"
@@ -850,6 +851,10 @@ func _side_snapshot(side: Node) -> Dictionary:
 		"maxscore": int(score_card.get("max_score")) if score_card != null else 0,
 		"cards": _play_pile(side).size(),
 	}
+	# The foresight flag the draw display holds (Observer._side_state reads it the same way). Only the player's going on is a benefit
+	# (_pend_side_benefits, docs/architecture.md section 5.16 Foresight); it is never compared or logged.
+	var draw_display := side.get_node_or_null(DECK_DISPLAY_NODE)
+	snapshot["foresight"] = draw_display != null and bool(draw_display.get("foresight_active"))
 	# The score is hidden while the side is moon-shrouded, so it is compared only when it is shown in both frames.
 	if side.get("moon_shroud_effect_active") != true:
 		snapshot["score"] = int(side.get("score"))
@@ -1356,8 +1361,8 @@ func _pend_if(occurred: bool, kind: String, exclude: int = 0) -> void:
 		_pending.append({"kind": kind, "exclude": exclude})
 
 
-# The benefits of a side's values this frame: the player's heals, shield, chips, advantage and max score, its unbust, and
-# the foe's max score going down.
+# The benefits of a side's values this frame: the player's heals, shield, chips, advantage and max score, its unbust, its
+# foresight going on, and the foe's max score going down. A foresight that was already on is no new grant (section 5.16).
 func _pend_side_benefits(key: String, previous: Dictionary, current: Dictionary) -> void:
 	if key == "you":
 		_pend_if(int(current["hp"]) > int(previous["hp"]), "heal")
@@ -1366,6 +1371,8 @@ func _pend_side_benefits(key: String, previous: Dictionary, current: Dictionary)
 		_pend_if(int(current["advantage"]) > int(previous["advantage"]), "advantage")
 		_pend_if(int(current["maxscore"]) > int(previous["maxscore"]), "max_score")
 		_pend_if(_unbusted(previous, current), "unbust")
+		var foresight_granted: bool = not bool(previous.get("foresight", false)) and bool(current.get("foresight", false))
+		_pend_if(foresight_granted, "foresight")
 	else:
 		_pend_if(int(current["maxscore"]) < int(previous["maxscore"]), "foe_max_score")
 
