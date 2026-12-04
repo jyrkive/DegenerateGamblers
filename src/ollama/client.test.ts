@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { ChatDelta, ChatRequest } from "../chat/types.js";
-import { buildChatBody, OllamaClient, OllamaError, wireThinking, type ThinkingCapability } from "./client.js";
+import { abortableFetch, fakeFetch, json, ndjson, streamResponse, type Call } from "../chat/client-test-support.js";
+import { buildChatBody, OllamaClient, wireThinking, type ThinkingCapability } from "./client.js";
+import { ChatApiError } from "../chat/transport.js";
 
 const SECRET = "ol-test-secret-value";
+const NDJSON_STREAM = "application/x-ndjson; charset=utf-8";
 
 // The API's wire names are snake_case. Objects with those names are built from pairs, as the client does.
 function wire(pairs: readonly (readonly [string, unknown])[]): Record<string, unknown> {
@@ -32,39 +35,6 @@ const ALL_EFFORTS = ["max", "xhigh", "high", "medium", "low", "minimal", "none"]
 // A capability as /api/show advertises it.
 function accepts(...values: (boolean | string)[]): ThinkingCapability {
   return { values };
-}
-
-interface Call {
-  url: string;
-  init: RequestInit;
-}
-
-function urlOf(input: RequestInfo | URL): string {
-  if (typeof input === "string") {
-    return input;
-  }
-  return input instanceof URL ? input.href : input.url;
-}
-
-// Answers fetch calls from a fixed list. An Error entry rejects the call; a Response is returned as is.
-function fakeFetch(answers: (Response | Error)[]): { fn: typeof fetch; calls: Call[] } {
-  const calls: Call[] = [];
-  const fn = ((input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-    calls.push({ url: urlOf(input), init: init ?? {} });
-    const next = answers.shift();
-    if (next === undefined) {
-      return Promise.reject(new Error("no fake answer left"));
-    }
-    return next instanceof Error ? Promise.reject(next) : Promise.resolve(next);
-  }) as typeof fetch;
-  return { fn, calls };
-}
-
-function json(body: unknown, status = 200, headers: [string, string][] = []): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: [["content-type", "application/json"], ...headers],
-  });
 }
 
 function clientWith(
@@ -438,45 +408,45 @@ describe("OllamaClient.complete", () => {
   it("does not retry a 400", async () => {
     const { client, calls } = clientWith([json({ error: "bad request" }, 400)]);
     const error: unknown = await client.complete(request).catch((caught: unknown) => caught);
-    expect(error).toBeInstanceOf(OllamaError);
-    expect((error as OllamaError).status).toBe(400);
-    expect((error as OllamaError).message).toBe("Ollama returned HTTP 400: bad request");
+    expect(error).toBeInstanceOf(ChatApiError);
+    expect((error as ChatApiError).status).toBe(400);
+    expect((error as ChatApiError).message).toBe("Ollama returned HTTP 400: bad request");
     expect(calls).toHaveLength(1);
   });
 
   it("gives up after the configured retries", async () => {
     const { client, calls } = clientWith([json({}, 500), json({}, 500), json({}, 500)], 2);
     const error: unknown = await client.complete(request).catch((caught: unknown) => caught);
-    expect(error).toBeInstanceOf(OllamaError);
-    expect((error as OllamaError).message).toContain("gave up after 2 retries");
+    expect(error).toBeInstanceOf(ChatApiError);
+    expect((error as ChatApiError).message).toContain("gave up after 2 retries");
     expect(calls).toHaveLength(3);
   });
 
   it("treats an error in a 200 body as final and scrubs the key", async () => {
     const stringError = clientWith([json({ error: `bad key ${SECRET}` })]);
     const stringCaught: unknown = await stringError.client.complete(request).catch((caught: unknown) => caught);
-    expect(stringCaught).toBeInstanceOf(OllamaError);
-    expect((stringCaught as OllamaError).status).toBe(200);
-    expect((stringCaught as OllamaError).message).toBe("Ollama error: bad key [redacted]");
+    expect(stringCaught).toBeInstanceOf(ChatApiError);
+    expect((stringCaught as ChatApiError).status).toBe(200);
+    expect((stringCaught as ChatApiError).message).toBe("Ollama error: bad key [redacted]");
     expect(stringError.calls).toHaveLength(1);
 
     const objectError = clientWith([json({ error: { message: "no credits" } })]);
     const objectCaught: unknown = await objectError.client.complete(request).catch((caught: unknown) => caught);
-    expect(objectCaught).toBeInstanceOf(OllamaError);
-    expect((objectCaught as OllamaError).message).toBe("Ollama error: no credits");
+    expect(objectCaught).toBeInstanceOf(ChatApiError);
+    expect((objectCaught as ChatApiError).message).toBe("Ollama error: no credits");
     expect(objectError.calls).toHaveLength(1);
   });
 
   it("throws when the body has no message", async () => {
     const { client } = clientWith([json({ unexpected: true })]);
     const error: unknown = await client.complete(request).catch((caught: unknown) => caught);
-    expect((error as OllamaError).message).toBe("Ollama response has no message");
+    expect((error as ChatApiError).message).toBe("Ollama response has no message");
   });
 
   it("throws when the body does not have the expected shape", async () => {
     const { client } = clientWith([json({ message: "nope" })]);
     const error: unknown = await client.complete(request).catch((caught: unknown) => caught);
-    expect((error as OllamaError).message).toBe("Ollama returned an unexpected response shape");
+    expect((error as ChatApiError).message).toBe("Ollama returned an unexpected response shape");
   });
 
   it("parses a non-streamed tool call, stringifying the arguments object", async () => {
@@ -528,45 +498,6 @@ describe("OllamaClient.complete", () => {
   });
 });
 
-// Newline-delimited JSON as the API writes it: one object per line.
-function ndjson(...lines: string[]): string {
-  return lines.map((line) => `${line}\n`).join("");
-}
-
-// A streamed reply whose bytes arrive in pieces of chunkSize bytes, so a piece can split a line or a character.
-function streamResponse(text: string, chunkSize = Number.MAX_SAFE_INTEGER): Response {
-  const bytes = new TextEncoder().encode(text);
-  let offset = 0;
-  const body = new ReadableStream<Uint8Array>({
-    pull(controller) {
-      if (offset >= bytes.length) {
-        controller.close();
-        return;
-      }
-      controller.enqueue(bytes.slice(offset, offset + chunkSize));
-      offset += chunkSize;
-    },
-  });
-  return new Response(body, { status: 200, headers: [["content-type", "application/x-ndjson; charset=utf-8"]] });
-}
-
-// A fetch whose body sends the text and then errors when the request's signal aborts, as fetch does.
-function abortableFetch(text: string): typeof fetch {
-  const fetchFn: typeof fetch = (input: RequestInfo | URL, init?: RequestInit) => {
-    const signal = init?.signal ?? undefined;
-    const body = new ReadableStream<Uint8Array>({
-      start(controller) {
-        controller.enqueue(new TextEncoder().encode(text));
-        signal?.addEventListener("abort", () => {
-          controller.error(new DOMException("The operation was aborted.", "AbortError"));
-        });
-      },
-    });
-    return Promise.resolve(new Response(body, { status: 200, headers: [["content-type", "application/x-ndjson"]] }));
-  };
-  return fetchFn;
-}
-
 // The JSON body the client sent in a call.
 function sentBody(call: Call | undefined): Record<string, unknown> {
   const text = typeof call?.init.body === "string" ? call.init.body : "{}";
@@ -589,7 +520,7 @@ describe("OllamaClient streaming", () => {
 
   it("assembles the reply, usage and done reason from lines split at any byte", async () => {
     for (const chunkSize of [1, 2, 3, 7, 64]) {
-      const { client } = clientWith([streamResponse(streamedText, chunkSize)]);
+      const { client } = clientWith([streamResponse(streamedText, NDJSON_STREAM, chunkSize)]);
       const deltas: ChatDelta[] = [];
       const result = await client.complete(streamed, undefined, (delta) => {
         deltas.push(delta);
@@ -614,7 +545,7 @@ describe("OllamaClient streaming", () => {
   });
 
   it("keeps the raw reply in the wire shape of a plain response", async () => {
-    const { client } = clientWith([streamResponse(streamedText, 5)]);
+    const { client } = clientWith([streamResponse(streamedText, NDJSON_STREAM, 5)]);
     const result = await client.complete(streamed);
     expect(result.raw).toEqual(
       wire([
@@ -645,7 +576,7 @@ describe("OllamaClient streaming", () => {
         '{"id":"call-2","function":{"name":"choose_action","arguments":{"actionId":"c"}}}]},"done":false}',
       '{"message":{"role":"assistant","content":""},"done":true,"done_reason":"stop"}',
     );
-    const { client } = clientWith([streamResponse(text, 7)]);
+    const { client } = clientWith([streamResponse(text, NDJSON_STREAM, 7)]);
     const result = await client.complete(streamed);
     expect(result.content).toBeNull();
     expect(result.toolCalls).toEqual([
@@ -666,7 +597,7 @@ describe("OllamaClient streaming", () => {
   });
 
   it("reports null content and thinking when no text arrived", async () => {
-    const { client } = clientWith([streamResponse(streamedFinal.replace('"content":"ok"', '"content":""'))]);
+    const { client } = clientWith([streamResponse(streamedFinal.replace('"content":"ok"', '"content":""'), NDJSON_STREAM)]);
     const result = await client.complete(streamed);
     expect(result.content).toBeNull();
     expect(result.reasoning).toBeNull();
@@ -677,7 +608,7 @@ describe("OllamaClient streaming", () => {
       '{"message":{"role":"assistant","content":"partial"},"done":false}',
       '{"error":"upstream"}',
     );
-    const { client, sleeps } = clientWith([streamResponse(failing), streamResponse(streamedFinal)]);
+    const { client, sleeps } = clientWith([streamResponse(failing, NDJSON_STREAM), streamResponse(streamedFinal, NDJSON_STREAM)]);
     const deltas: ChatDelta[] = [];
     const result = await client.complete(streamed, undefined, (delta) => {
       deltas.push(delta);
@@ -692,7 +623,7 @@ describe("OllamaClient streaming", () => {
 
   it("scrubs the key from a mid-stream error", async () => {
     const failing = ndjson(`{"error":"bad key ${SECRET}"}`);
-    const { client, sleeps } = clientWith([streamResponse(failing), streamResponse(streamedFinal)]);
+    const { client, sleeps } = clientWith([streamResponse(failing, NDJSON_STREAM), streamResponse(streamedFinal, NDJSON_STREAM)]);
     const result = await client.complete(streamed);
     expect(result.content).toBe("ok");
     expect(sleeps).toHaveLength(1);
@@ -700,7 +631,7 @@ describe("OllamaClient streaming", () => {
 
   it("retries a stream that ends without its done line", async () => {
     const early = ndjson('{"message":{"role":"assistant","content":"x"},"done":false}');
-    const { client, sleeps } = clientWith([streamResponse(early), streamResponse(streamedFinal)]);
+    const { client, sleeps } = clientWith([streamResponse(early, NDJSON_STREAM), streamResponse(streamedFinal, NDJSON_STREAM)]);
     const result = await client.complete(streamed);
     expect(result.content).toBe("ok");
     expect(sleeps).toHaveLength(1);
@@ -708,9 +639,9 @@ describe("OllamaClient streaming", () => {
 
   it("names an early end, and the unreadable lines skipped before it, when retries run out", async () => {
     const early = ndjson("not json", '{"message":{"role":"assistant","content":"x"},"done":false}');
-    const { client } = clientWith([streamResponse(early)], 0);
+    const { client } = clientWith([streamResponse(early, NDJSON_STREAM)], 0);
     const error: unknown = await client.complete(streamed).catch((caught: unknown) => caught);
-    expect((error as OllamaError).message).toBe(
+    expect((error as ChatApiError).message).toBe(
       "stream ended early after skipping 1 unreadable payload(s), the first being a payload that is not JSON; gave up after 0 retries",
     );
   });
@@ -721,7 +652,7 @@ describe("OllamaClient streaming", () => {
       '{"unexpected":true,"message":"nope"}',
       '{"message":{"role":"assistant","content":"ok"},"done":true,"done_reason":"stop"}',
     );
-    const { client } = clientWith([streamResponse(text)]);
+    const { client } = clientWith([streamResponse(text, NDJSON_STREAM)]);
     const result = await client.complete(streamed);
     expect(result.content).toBe("ok");
   });
@@ -739,7 +670,7 @@ describe("OllamaClient streaming", () => {
 
   it("stops at once when the caller aborts mid-stream", async () => {
     const controller = new AbortController();
-    const fetchFn = abortableFetch(ndjson('{"message":{"role":"assistant","content":"a"},"done":false}'));
+    const fetchFn = abortableFetch(ndjson('{"message":{"role":"assistant","content":"a"},"done":false}'), "application/x-ndjson");
     const client = new OllamaClient({
       apiKey: SECRET,
       requestTimeoutMs: 5000,
@@ -763,16 +694,16 @@ describe("OllamaClient streaming", () => {
       apiKey: SECRET,
       requestTimeoutMs: 20,
       httpRetries: 0,
-      fetchFn: abortableFetch(""),
+      fetchFn: abortableFetch("", "application/x-ndjson"),
       resolveThinking: () => Promise.resolve(null),
     });
     const error: unknown = await client.complete(streamed).catch((caught: unknown) => caught);
-    expect(error).toBeInstanceOf(OllamaError);
-    expect((error as OllamaError).message).toContain("gave up after 0 retries");
+    expect(error).toBeInstanceOf(ChatApiError);
+    expect((error as ChatApiError).message).toContain("gave up after 0 retries");
   });
 
   it("keeps the reply when a listener throws", async () => {
-    const { client } = clientWith([streamResponse(streamedText)]);
+    const { client } = clientWith([streamResponse(streamedText, NDJSON_STREAM)]);
     const result = await client.complete(streamed, undefined, () => {
       throw new Error("listener failed");
     });
@@ -780,7 +711,7 @@ describe("OllamaClient streaming", () => {
   });
 
   it("sends stream true or false in the request body as the request asks", async () => {
-    const { client, calls } = clientWith([streamResponse(streamedFinal), json(okBody)]);
+    const { client, calls } = clientWith([streamResponse(streamedFinal, NDJSON_STREAM), json(okBody)]);
     await client.complete(streamed);
     await client.complete(request);
     expect(sentBody(calls[0])).toHaveProperty("stream", true);

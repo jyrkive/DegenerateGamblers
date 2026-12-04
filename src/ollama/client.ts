@@ -1,15 +1,20 @@
 import { z } from "zod";
 import {
   abortedError,
-  backoffMs,
   camelizeKeys,
+  ChatApiError,
+  completeWithRetries,
   defaultSleep,
   deliver,
-  errorMessage,
   isRetryableStatus,
+  keyScrubber,
   ndjsonLines,
+  networkFailure,
   parseRetryAfter,
+  requestSignal,
   wireRecord,
+  type AttemptOutcome,
+  type ClientOptions,
   type DeltaListener,
 } from "../chat/transport.js";
 import type { ChatMessage, ChatModel, ChatRequest, ChatResult, ChatUsage, ToolCall, ToolSpec } from "../chat/types.js";
@@ -18,7 +23,6 @@ const OLLAMA_URL = "https://ollama.com/api/chat";
 const OLLAMA_SHOW_URL = "https://ollama.com/api/show";
 // The /api/show lookup is best-effort: a short timeout keeps a slow one from holding up the chat request.
 const SHOW_TIMEOUT_MS = 30_000;
-const REDACTED = "[redacted]";
 
 // A value of the request's think field: a boolean for a model that only takes one, or a level name.
 export type OllamaThink = boolean | string;
@@ -28,31 +32,10 @@ export interface ThinkingCapability {
   readonly values: readonly OllamaThink[];
 }
 
-export interface OllamaClientOptions {
-  apiKey: string;
-  requestTimeoutMs: number;
-  // Retries after the first attempt, for network errors, 408, 429, 5xx and mid-stream failures.
-  httpRetries: number;
-  fetchFn?: typeof fetch;
-  sleep?: (ms: number) => Promise<void>;
+export interface OllamaClientOptions extends ClientOptions {
   // The model's thinking capability, for a test or an endpoint other than /api/show. A rejection means unknown.
   resolveThinking?: (model: string) => Promise<ThinkingCapability | null>;
 }
-
-// A failure the client does not retry, or whose retries ran out. The message never contains the API key.
-export class OllamaError extends Error {
-  readonly status: number | null;
-
-  constructor(message: string, status: number | null) {
-    super(message);
-    this.name = "OllamaError";
-    this.status = status;
-  }
-}
-
-type AttemptOutcome =
-  | { kind: "done"; result: ChatResult }
-  | { kind: "retry"; reason: string; retryAfterMs: number | undefined; status: number | null };
 
 const errorSchema = z.union([z.string(), z.looseObject({ message: z.string().nullish() })]);
 
@@ -272,6 +255,7 @@ export class OllamaClient implements ChatModel {
   private readonly fetchFn: typeof fetch;
   private readonly sleep: (ms: number) => Promise<void>;
   private readonly resolveThinking: (model: string) => Promise<ThinkingCapability | null>;
+  private readonly scrub: (text: string) => string;
   // One capability lookup per model per client, its promise cached so concurrent requests share it. A failed lookup
   // is cached as null too: the model's capability is then unknown and the old fold applies.
   private readonly thinkingCapabilities = new Map<string, Promise<ThinkingCapability | null>>();
@@ -287,25 +271,15 @@ export class OllamaClient implements ChatModel {
     this.sleep = options.sleep ?? defaultSleep;
     this.resolveThinking =
       options.resolveThinking ?? ((model: string): Promise<ThinkingCapability | null> => this.showThinking(model));
+    this.scrub = keyScrubber(options.apiKey);
   }
 
   async complete(req: ChatRequest, signal?: AbortSignal, onDelta?: DeltaListener): Promise<ChatResult> {
     const capability = await this.capabilityFor(req.model);
-    const started = performance.now();
     const body = JSON.stringify(buildChatBody(req, wireThinking(req.reasoningEffort, capability)));
-    for (let retry = 0; ; retry += 1) {
-      const outcome = await this.attempt(body, req.stream, signal, retry + 1, onDelta);
-      if (outcome.kind === "done") {
-        return { ...outcome.result, latencyMs: performance.now() - started };
-      }
-      if (retry >= this.httpRetries) {
-        throw new OllamaError(`${outcome.reason}; gave up after ${String(retry)} retries`, outcome.status);
-      }
-      await this.sleep(outcome.retryAfterMs ?? backoffMs(retry));
-      if (signal?.aborted === true) {
-        throw abortedError("Ollama");
-      }
-    }
+    return completeWithRetries("Ollama", this.httpRetries, this.sleep, signal, (httpAttempt) =>
+      this.attempt(body, req.stream, signal, httpAttempt, onDelta),
+    );
   }
 
   // The model's thinking capability, looked up at most once per model. A rejecting resolver is caught and means the
@@ -362,18 +336,16 @@ export class OllamaClient implements ChatModel {
     httpAttempt: number,
     onDelta: DeltaListener | undefined,
   ): Promise<AttemptOutcome> {
-    const timeout = AbortSignal.timeout(this.requestTimeoutMs);
-    const combined = signal === undefined ? timeout : AbortSignal.any([signal, timeout]);
     let response: Response;
     try {
       response = await this.fetchFn(OLLAMA_URL, {
         method: "POST",
         headers: this.headers(),
         body,
-        signal: combined,
+        signal: requestSignal(this.requestTimeoutMs, signal),
       });
     } catch (error: unknown) {
-      return this.networkFailure(error, signal);
+      return networkFailure("Ollama", error, signal, this.scrub);
     }
 
     if (response.ok && stream) {
@@ -383,7 +355,7 @@ export class OllamaClient implements ChatModel {
     try {
       text = await response.text();
     } catch (error: unknown) {
-      return this.networkFailure(error, signal);
+      return networkFailure("Ollama", error, signal, this.scrub);
     }
 
     if (!response.ok) {
@@ -397,18 +369,9 @@ export class OllamaClient implements ChatModel {
           status: response.status,
         };
       }
-      throw new OllamaError(message, response.status);
+      throw new ChatApiError(message, response.status);
     }
     return this.parseSuccess(text);
-  }
-
-  // A failure to reach the API or to read its reply. An abort by the caller is final; anything else is retried.
-  private networkFailure(error: unknown, signal: AbortSignal | undefined): AttemptOutcome {
-    if (signal?.aborted === true) {
-      throw abortedError("Ollama");
-    }
-    const reason = `network error: ${this.scrub(errorMessage(error))}`;
-    return { kind: "retry", reason, retryAfterMs: undefined, status: null };
   }
 
   private parseSuccess(text: string): AttemptOutcome {
@@ -425,17 +388,17 @@ export class OllamaClient implements ChatModel {
     }
     const parsed = envelopeSchema.safeParse(camelizeKeys(json));
     if (!parsed.success) {
-      throw new OllamaError("Ollama returned an unexpected response shape", 200);
+      throw new ChatApiError("Ollama returned an unexpected response shape", 200);
     }
     const envelope = parsed.data;
     const errorValue = envelope.error;
     if (errorValue !== undefined && errorValue !== null) {
       // A 200 reply carrying an error has no status code to judge it by, so it is final.
-      throw new OllamaError(`Ollama error: ${this.scrub(errorTextOf(errorValue))}`, 200);
+      throw new ChatApiError(`Ollama error: ${this.scrub(errorTextOf(errorValue))}`, 200);
     }
     const message = envelope.message;
     if (message === undefined || message === null) {
-      throw new OllamaError("Ollama response has no message", 200);
+      throw new ChatApiError("Ollama response has no message", 200);
     }
     return {
       kind: "done",
@@ -462,10 +425,9 @@ export class OllamaClient implements ChatModel {
     onDelta: DeltaListener | undefined,
   ): Promise<AttemptOutcome> {
     const stream = new StreamReply();
-    const scrub = (text: string): string => this.scrub(text);
     try {
       for await (const line of ndjsonLines(response.body)) {
-        const failure = stream.accept(line, httpAttempt, onDelta, scrub);
+        const failure = stream.accept(line, httpAttempt, onDelta, this.scrub);
         if (failure !== null) {
           return failure;
         }
@@ -475,10 +437,10 @@ export class OllamaClient implements ChatModel {
       }
     } catch (error: unknown) {
       // The client's own errors are thrown as they are; a read that failed is a network failure.
-      if (error instanceof OllamaError) {
+      if (error instanceof ChatApiError) {
         throw error;
       }
-      return this.networkFailure(error, signal);
+      return networkFailure("Ollama", error, signal, this.scrub);
     }
     if (!stream.done) {
       if (signal?.aborted === true) {
@@ -494,10 +456,6 @@ export class OllamaClient implements ChatModel {
       ["Authorization", `Bearer ${this.apiKey}`],
       ["Content-Type", "application/json"],
     ]);
-  }
-
-  private scrub(text: string): string {
-    return text.split(this.apiKey).join(REDACTED);
   }
 }
 

@@ -1,10 +1,36 @@
-import type { ChatDelta } from "./types.js";
+import type { ChatDelta, ChatResult } from "./types.js";
 
 const BACKOFF_BASE_MS = 2_000;
 const BACKOFF_CAP_MS = 60_000;
+const REDACTED = "[redacted]";
 
-// Receives the text of each streamed chunk. Both clients take one.
+// Receives the text of each streamed chunk. Every chat client takes one.
 export type DeltaListener = (delta: ChatDelta) => void;
+
+// A failure the client does not retry, or whose retries ran out. The message never contains the API key.
+export class ChatApiError extends Error {
+  readonly status: number | null;
+
+  constructor(message: string, status: number | null) {
+    super(message);
+    this.name = "ChatApiError";
+    this.status = status;
+  }
+}
+
+// What one HTTP attempt came to: a result, or a failure worth another attempt.
+export type AttemptOutcome =
+  | { kind: "done"; result: ChatResult }
+  | { kind: "retry"; reason: string; retryAfterMs: number | undefined; status: number | null };
+
+// The options every chat client takes. httpRetries counts the retries after the first attempt.
+export interface ClientOptions {
+  apiKey: string;
+  requestTimeoutMs: number;
+  httpRetries: number;
+  fetchFn?: typeof fetch;
+  sleep?: (ms: number) => Promise<void>;
+}
 
 // The API's wire names are snake_case, while this code follows the camelCase naming rule. Wire objects are therefore
 // built from [key, value] pairs, and response keys are camelized before they are validated.
@@ -170,4 +196,54 @@ export function abortedError(label: string): Error {
 
 export function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+// Runs attempts until one is done or the retries run out. The attempt receives its 1-based HTTP attempt number. The
+// latency counts from before the first attempt, and the sleep before a retry is the Retry-After delay when there is one.
+export async function completeWithRetries(
+  label: string,
+  httpRetries: number,
+  sleep: (ms: number) => Promise<void>,
+  signal: AbortSignal | undefined,
+  attempt: (httpAttempt: number) => Promise<AttemptOutcome>,
+): Promise<ChatResult> {
+  const started = performance.now();
+  for (let retry = 0; ; retry += 1) {
+    const outcome = await attempt(retry + 1);
+    if (outcome.kind === "done") {
+      return { ...outcome.result, latencyMs: performance.now() - started };
+    }
+    if (retry >= httpRetries) {
+      throw new ChatApiError(`${outcome.reason}; gave up after ${String(retry)} retries`, outcome.status);
+    }
+    await sleep(outcome.retryAfterMs ?? backoffMs(retry));
+    if (signal?.aborted === true) {
+      throw abortedError(label);
+    }
+  }
+}
+
+// A failure to reach the API or to read its reply. An abort by the caller is final; anything else is retried.
+export function networkFailure(
+  label: string,
+  error: unknown,
+  signal: AbortSignal | undefined,
+  scrub: (text: string) => string,
+): AttemptOutcome {
+  if (signal?.aborted === true) {
+    throw abortedError(label);
+  }
+  const reason = `network error: ${scrub(errorMessage(error))}`;
+  return { kind: "retry", reason, retryAfterMs: undefined, status: null };
+}
+
+// Replaces every occurrence of the API key in a text. An empty key leaves the text as it is.
+export function keyScrubber(apiKey: string): (text: string) => string {
+  return (text: string): string => (apiKey === "" ? text : text.split(apiKey).join(REDACTED));
+}
+
+// The caller's signal combined with a timeout for one request.
+export function requestSignal(timeoutMs: number, signal: AbortSignal | undefined): AbortSignal {
+  const timeout = AbortSignal.timeout(timeoutMs);
+  return signal === undefined ? timeout : AbortSignal.any([signal, timeout]);
 }

@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { buildChatBody, OpenRouterClient, OpenRouterError } from "./client.js";
+import { buildChatBody, OpenRouterClient } from "./client.js";
+import { ChatApiError } from "../chat/transport.js";
 import type { ChatDelta, ChatRequest } from "../chat/types.js";
+import { abortableFetch, fakeFetch, json, sse, streamResponse, type Call } from "../chat/client-test-support.js";
 
 const SECRET = "sk-or-test-secret-value";
+const EVENT_STREAM = "text/event-stream; charset=utf-8";
 
 // The API's wire names are snake_case. Objects with those names are built from pairs, as the client does.
 function wire(pairs: readonly (readonly [string, unknown])[]): Record<string, unknown> {
@@ -26,39 +29,6 @@ const request: ChatRequest = {
 const toolSpec = { name: "choose_action", description: "Choose one action", parameters: { type: "object" } };
 // The wire name of the field, read through a key so the test keeps the API's snake_case.
 const TOOL_CALLS = "tool_calls";
-
-interface Call {
-  url: string;
-  init: RequestInit;
-}
-
-function urlOf(input: RequestInfo | URL): string {
-  if (typeof input === "string") {
-    return input;
-  }
-  return input instanceof URL ? input.href : input.url;
-}
-
-// Answers fetch calls from a fixed list. An Error entry rejects the call; a Response is returned as is.
-function fakeFetch(answers: (Response | Error)[]): { fn: typeof fetch; calls: Call[] } {
-  const calls: Call[] = [];
-  const fn = ((input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-    calls.push({ url: urlOf(input), init: init ?? {} });
-    const next = answers.shift();
-    if (next === undefined) {
-      return Promise.reject(new Error("no fake answer left"));
-    }
-    return next instanceof Error ? Promise.reject(next) : Promise.resolve(next);
-  }) as typeof fetch;
-  return { fn, calls };
-}
-
-function json(body: unknown, status = 200, headers: [string, string][] = []): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: [["content-type", "application/json"], ...headers],
-  });
-}
 
 function clientWith(
   answers: (Response | Error)[],
@@ -239,17 +209,17 @@ describe("OpenRouterClient.complete", () => {
   it("does not retry a 400", async () => {
     const { client, calls } = clientWith([json({ error: { message: "bad request" } }, 400)]);
     const error: unknown = await client.complete(request).catch((caught: unknown) => caught);
-    expect(error).toBeInstanceOf(OpenRouterError);
-    expect((error as OpenRouterError).status).toBe(400);
-    expect((error as OpenRouterError).message).toBe("OpenRouter returned HTTP 400: bad request");
+    expect(error).toBeInstanceOf(ChatApiError);
+    expect((error as ChatApiError).status).toBe(400);
+    expect((error as ChatApiError).message).toBe("OpenRouter returned HTTP 400: bad request");
     expect(calls).toHaveLength(1);
   });
 
   it("gives up after the configured retries", async () => {
     const { client, calls } = clientWith([json({}, 500), json({}, 500), json({}, 500)], 2);
     const error: unknown = await client.complete(request).catch((caught: unknown) => caught);
-    expect(error).toBeInstanceOf(OpenRouterError);
-    expect((error as OpenRouterError).message).toContain("gave up after 2 retries");
+    expect(error).toBeInstanceOf(ChatApiError);
+    expect((error as ChatApiError).message).toContain("gave up after 2 retries");
     expect(calls).toHaveLength(3);
   });
 
@@ -260,28 +230,28 @@ describe("OpenRouterClient.complete", () => {
 
     const final = clientWith([json({ error: { code: 402, message: "no credits" } })]);
     const error: unknown = await final.client.complete(request).catch((caught: unknown) => caught);
-    expect((error as OpenRouterError).message).toBe("OpenRouter error 402: no credits");
+    expect((error as ChatApiError).message).toBe("OpenRouter error 402: no credits");
     expect(final.calls).toHaveLength(1);
   });
 
   it("never puts the key into an error message", async () => {
     const { client } = clientWith([json({ error: { message: `bad key ${SECRET}` } }, 401)]);
     const error: unknown = await client.complete(request).catch((caught: unknown) => caught);
-    expect(error).toBeInstanceOf(OpenRouterError);
-    expect((error as OpenRouterError).message).not.toContain(SECRET);
-    expect((error as OpenRouterError).message).toContain("[redacted]");
+    expect(error).toBeInstanceOf(ChatApiError);
+    expect((error as ChatApiError).message).not.toContain(SECRET);
+    expect((error as ChatApiError).message).toContain("[redacted]");
   });
 
   it("throws when the body has no choices", async () => {
     const { client } = clientWith([json({ unexpected: true })]);
     const error: unknown = await client.complete(request).catch((caught: unknown) => caught);
-    expect((error as OpenRouterError).message).toBe("OpenRouter response has no choices");
+    expect((error as ChatApiError).message).toBe("OpenRouter response has no choices");
   });
 
   it("throws when the body does not have the expected shape", async () => {
     const { client } = clientWith([json({ choices: "nope" })]);
     const error: unknown = await client.complete(request).catch((caught: unknown) => caught);
-    expect((error as OpenRouterError).message).toBe("OpenRouter returned an unexpected response shape");
+    expect((error as ChatApiError).message).toBe("OpenRouter returned an unexpected response shape");
   });
 
   it("parses a non-streamed tool call, keeping the arguments text, and accepts null content", async () => {
@@ -316,45 +286,6 @@ describe("OpenRouterClient.complete", () => {
   });
 });
 
-// Server-sent events as the API writes them: one "data:" line per payload, and a blank line after each.
-function sse(...payloads: string[]): string {
-  return payloads.map((payload) => `data: ${payload}\n\n`).join("");
-}
-
-// A streamed reply whose bytes arrive in pieces of chunkSize bytes, so a piece can split a line, a field or a character.
-function streamResponse(text: string, chunkSize = Number.MAX_SAFE_INTEGER): Response {
-  const bytes = new TextEncoder().encode(text);
-  let offset = 0;
-  const body = new ReadableStream<Uint8Array>({
-    pull(controller) {
-      if (offset >= bytes.length) {
-        controller.close();
-        return;
-      }
-      controller.enqueue(bytes.slice(offset, offset + chunkSize));
-      offset += chunkSize;
-    },
-  });
-  return new Response(body, { status: 200, headers: [["content-type", "text/event-stream; charset=utf-8"]] });
-}
-
-// A fetch whose body sends the text and then errors when the request's signal aborts, as fetch does.
-function abortableFetch(text: string): typeof fetch {
-  const fetchFn: typeof fetch = (input: RequestInfo | URL, init?: RequestInit) => {
-    const signal = init?.signal ?? undefined;
-    const body = new ReadableStream<Uint8Array>({
-      start(controller) {
-        controller.enqueue(new TextEncoder().encode(text));
-        signal?.addEventListener("abort", () => {
-          controller.error(new DOMException("The operation was aborted.", "AbortError"));
-        });
-      },
-    });
-    return Promise.resolve(new Response(body, { status: 200, headers: [["content-type", "text/event-stream"]] }));
-  };
-  return fetchFn;
-}
-
 // The JSON body the client sent in a call.
 function sentBody(call: Call | undefined): Record<string, unknown> {
   const text = typeof call?.init.body === "string" ? call.init.body : "{}";
@@ -379,7 +310,7 @@ describe("OpenRouterClient streaming", () => {
 
   it("assembles the reply, usage, provider and id from chunks split at any byte", async () => {
     for (const chunkSize of [1, 2, 3, 7, 64]) {
-      const { client } = clientWith([streamResponse(streamedText, chunkSize)]);
+      const { client } = clientWith([streamResponse(streamedText, EVENT_STREAM, chunkSize)]);
       const deltas: ChatDelta[] = [];
       const result = await client.complete(streamed, undefined, (delta) => {
         deltas.push(delta);
@@ -398,7 +329,7 @@ describe("OpenRouterClient streaming", () => {
   });
 
   it("keeps the raw reply in the wire shape of a plain response", async () => {
-    const { client } = clientWith([streamResponse(streamedText, 5)]);
+    const { client } = clientWith([streamResponse(streamedText, EVENT_STREAM, 5)]);
     const result = await client.complete(streamed);
     expect(result.raw).toEqual(
       wire([
@@ -441,7 +372,7 @@ describe("OpenRouterClient streaming", () => {
         '{"index":0,"function":{"arguments":"ionId\\":\\"a\\"}"}}]},"finish_reason":"tool_calls"}]}',
       "[DONE]",
     );
-    const { client } = clientWith([streamResponse(text, 3)]);
+    const { client } = clientWith([streamResponse(text, EVENT_STREAM, 3)]);
     const result = await client.complete(streamed);
     expect(result.content).toBeNull();
     expect(result.finishReason).toBe("tool_calls");
@@ -472,7 +403,7 @@ describe("OpenRouterClient streaming", () => {
       '{"id":"gen-t","choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"choose_action","arguments":"\\":1}"}}]},"finish_reason":"tool_calls"}]}',
       "[DONE]",
     );
-    const { client } = clientWith([streamResponse(text, 3)]);
+    const { client } = clientWith([streamResponse(text, EVENT_STREAM, 3)]);
     const deltas: ChatDelta[] = [];
     const result = await client.complete(streamed, undefined, (delta) => {
       deltas.push(delta);
@@ -493,7 +424,7 @@ describe("OpenRouterClient streaming", () => {
 
   it("retries a mid-stream 502 as HTTP attempt 2 and reports the new attempt's text", async () => {
     const failing = sse('{"choices":[{"delta":{"content":"partial"}}]}', '{"error":{"code":502,"message":"upstream"}}');
-    const { client, sleeps } = clientWith([streamResponse(failing), streamResponse(streamedFinalChoice)]);
+    const { client, sleeps } = clientWith([streamResponse(failing, EVENT_STREAM), streamResponse(streamedFinalChoice, EVENT_STREAM)]);
     const deltas: ChatDelta[] = [];
     const result = await client.complete(streamed, undefined, (delta) => {
       deltas.push(delta);
@@ -508,7 +439,7 @@ describe("OpenRouterClient streaming", () => {
 
   it("retries a stream whose chunk reports finish_reason error", async () => {
     const failing = sse('{"choices":[{"delta":{},"finish_reason":"error"}]}');
-    const { client, sleeps } = clientWith([streamResponse(failing), streamResponse(streamedFinalChoice)]);
+    const { client, sleeps } = clientWith([streamResponse(failing, EVENT_STREAM), streamResponse(streamedFinalChoice, EVENT_STREAM)]);
     const result = await client.complete(streamed);
     expect(result.content).toBe("ok");
     expect(sleeps).toHaveLength(1);
@@ -516,16 +447,16 @@ describe("OpenRouterClient streaming", () => {
 
   it("throws a mid-stream 402 at once, with the key scrubbed", async () => {
     const failing = sse(`{"error":{"code":402,"message":"no credits for ${SECRET}"}}`);
-    const { client, calls } = clientWith([streamResponse(failing)]);
+    const { client, calls } = clientWith([streamResponse(failing, EVENT_STREAM)]);
     const error: unknown = await client.complete(streamed).catch((caught: unknown) => caught);
-    expect(error).toBeInstanceOf(OpenRouterError);
-    expect((error as OpenRouterError).message).toBe("OpenRouter error 402: no credits for [redacted]");
+    expect(error).toBeInstanceOf(ChatApiError);
+    expect((error as ChatApiError).message).toBe("OpenRouter error 402: no credits for [redacted]");
     expect(calls).toHaveLength(1);
   });
 
   it("retries a stream that ends before any chunk has a finish reason", async () => {
     const early = sse('{"choices":[{"delta":{"content":"x"}}]}');
-    const { client, sleeps } = clientWith([streamResponse(early), streamResponse(streamedFinalChoice)]);
+    const { client, sleeps } = clientWith([streamResponse(early, EVENT_STREAM), streamResponse(streamedFinalChoice, EVENT_STREAM)]);
     const result = await client.complete(streamed);
     expect(result.content).toBe("ok");
     expect(sleeps).toHaveLength(1);
@@ -533,16 +464,16 @@ describe("OpenRouterClient streaming", () => {
 
   it("names an early end, and the unreadable payloads skipped before it, when retries run out", async () => {
     const early = sse("not json", '{"choices":[{"delta":{"content":"x"}}]}');
-    const { client } = clientWith([streamResponse(early)], 0);
+    const { client } = clientWith([streamResponse(early, EVENT_STREAM)], 0);
     const error: unknown = await client.complete(streamed).catch((caught: unknown) => caught);
-    expect((error as OpenRouterError).message).toBe(
+    expect((error as ChatApiError).message).toBe(
       "stream ended early after skipping 1 unreadable payload(s), the first being a payload that is not JSON; gave up after 0 retries",
     );
   });
 
   it("skips unreadable payloads and keeps reading", async () => {
     const text = sse("not json", '{"unexpected":true,"choices":"nope"}', '{"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}');
-    const { client } = clientWith([streamResponse(text)]);
+    const { client } = clientWith([streamResponse(text, EVENT_STREAM)]);
     const result = await client.complete(streamed);
     expect(result.content).toBe("ok");
   });
@@ -559,7 +490,7 @@ describe("OpenRouterClient streaming", () => {
 
   it("stops at once when the caller aborts mid-stream", async () => {
     const controller = new AbortController();
-    const fetchFn = abortableFetch(sse('{"choices":[{"delta":{"content":"a"}}]}'));
+    const fetchFn = abortableFetch(sse('{"choices":[{"delta":{"content":"a"}}]}'), "text/event-stream");
     const client = new OpenRouterClient({ apiKey: SECRET, requestTimeoutMs: 5000, httpRetries: 2, fetchFn, sleep: () => Promise.resolve() });
     const error: unknown = await client
       .complete(streamed, controller.signal, () => {
@@ -575,15 +506,15 @@ describe("OpenRouterClient streaming", () => {
       apiKey: SECRET,
       requestTimeoutMs: 20,
       httpRetries: 0,
-      fetchFn: abortableFetch(""),
+      fetchFn: abortableFetch("", "text/event-stream"),
     });
     const error: unknown = await client.complete(streamed).catch((caught: unknown) => caught);
-    expect(error).toBeInstanceOf(OpenRouterError);
-    expect((error as OpenRouterError).message).toContain("gave up after 0 retries");
+    expect(error).toBeInstanceOf(ChatApiError);
+    expect((error as ChatApiError).message).toContain("gave up after 0 retries");
   });
 
   it("keeps the reply when a listener throws", async () => {
-    const { client } = clientWith([streamResponse(streamedText)]);
+    const { client } = clientWith([streamResponse(streamedText, EVENT_STREAM)]);
     const result = await client.complete(streamed, undefined, () => {
       throw new Error("listener failed");
     });
@@ -591,7 +522,7 @@ describe("OpenRouterClient streaming", () => {
   });
 
   it("sends stream in the request body only when the request asks for it", async () => {
-    const { client, calls } = clientWith([streamResponse(streamedFinalChoice), json(okBody)]);
+    const { client, calls } = clientWith([streamResponse(streamedFinalChoice, EVENT_STREAM), json(okBody)]);
     await client.complete(streamed);
     await client.complete(request);
     expect(sentBody(calls[0])).toHaveProperty("stream", true);
