@@ -42,11 +42,14 @@ export interface ChatRequest {
 }
 
 // The text that arrived in one streamed chunk. Either text may be empty. httpAttempt is 1 for the first HTTP attempt
-// and goes up with each retry, so a listener can discard the partial text of a failed attempt.
+// and goes up with each retry, so a listener can discard the partial text of a failed attempt. toolCallChars is the
+// characters the chunk added to the reply's tool calls (a call's name and arguments text, which are not reasoning or
+// content). It is absent when the chunk added none; a chunk of tool-call text alone has empty reasoning and content.
 export interface ChatDelta {
   httpAttempt: number;
   reasoning: string;
   content: string;
+  toolCallChars?: number;
 }
 
 export interface ChatUsage {

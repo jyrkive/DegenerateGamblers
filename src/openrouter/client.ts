@@ -459,29 +459,33 @@ class StreamReply {
     }
     const content = choice?.delta?.content ?? "";
     const reasoning = choice?.delta?.reasoning ?? "";
-    if (content !== "" || reasoning !== "") {
+    let toolCallChars = 0;
+    for (const fragment of choice?.delta?.toolCalls ?? []) {
+      toolCallChars += this.acceptToolFragment(fragment);
+    }
+    if (content !== "" || reasoning !== "" || toolCallChars > 0) {
       this.content += content;
       this.reasoning += reasoning;
-      deliver(onDelta, { httpAttempt, reasoning, content });
-    }
-    for (const fragment of choice?.delta?.toolCalls ?? []) {
-      this.acceptToolFragment(fragment);
+      deliver(onDelta, { httpAttempt, reasoning, content, ...(toolCallChars > 0 ? { toolCallChars } : {}) });
     }
     return null;
   }
 
   // Applies one streamed fragment to its call. The arguments text is concatenated; the id and name are taken from the
-  // first fragment that has one.
-  private acceptToolFragment(fragment: z.infer<typeof toolCallSchema>): void {
+  // first fragment that has one. Returns the characters the fragment adds to the call's name and arguments, which are the
+  // characters the call ends with: the name counts only in the fragment that takes it.
+  private acceptToolFragment(fragment: z.infer<typeof toolCallSchema>): number {
     const index = fragment.index ?? 0;
     const current = this.callFragments.get(index) ?? { id: "", name: "", arguments: "" };
     const id = current.id === "" ? fragment.id ?? "" : current.id;
     const name = current.name === "" ? fragment.function?.name ?? "" : current.name;
+    const argumentsText = fragment.function?.arguments ?? "";
     this.callFragments.set(index, {
       id,
       name,
-      arguments: current.arguments + (fragment.function?.arguments ?? ""),
+      arguments: current.arguments + argumentsText,
     });
+    return (current.name === "" ? name.length : 0) + argumentsText.length;
   }
 
   // The assembled calls, in their stream order.

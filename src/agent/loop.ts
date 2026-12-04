@@ -26,7 +26,14 @@ import {
   type ScriptOutcome,
 } from "../repl/session.js";
 import type { ActResult, CardView, Decision, GameLogEvent, LogEntry, Observation, Phase, RunState } from "../protocol/index.js";
-import { noopViewerSink, type ActLogEntry, type ReplyUsage, type ViewerEventBody, type ViewerSink } from "../viewer/events.js";
+import {
+  noopViewerSink,
+  toolCallCharsField,
+  type ActLogEntry,
+  type ReplyUsage,
+  type ViewerEventBody,
+  type ViewerSink,
+} from "../viewer/events.js";
 import type { AgentConfig } from "./config.js";
 import { CardStatsTracker } from "./card-stats.js";
 import { estimateDiscardedUsage } from "./pricing.js";
@@ -1231,6 +1238,7 @@ class AgentRun {
         httpAttempt: delta.httpAttempt,
         reasoning: delta.reasoning,
         content: delta.content,
+        ...toolCallCharsField(delta.toolCallChars ?? 0),
       });
     };
     try {
@@ -1254,6 +1262,7 @@ class AgentRun {
         usage: toReplyUsage(result.usage),
         latencyMs: result.latencyMs,
         provider: result.provider,
+        ...toolCallFields(result),
       });
       return { ok: true, value: result };
     } catch (error: unknown) {
@@ -1280,6 +1289,7 @@ class AgentRun {
         httpAttempt: delta.httpAttempt,
         reasoning: delta.reasoning,
         content: delta.content,
+        ...toolCallCharsField(delta.toolCallChars ?? 0),
       });
     };
     // A discarded director reply is recorded without the appended messages, which the answered turn records.
@@ -1313,6 +1323,7 @@ class AgentRun {
       usage: toReplyUsage(result.usage),
       latencyMs: result.latencyMs,
       provider: result.provider,
+      ...toolCallFields(result),
     });
     return result;
   }
@@ -1773,6 +1784,12 @@ function toolResultMessage(call: ToolCall, content: string): ChatMessage {
 
 function isEmptyAnswer(content: string | null): boolean {
   return content === null || content.trim() === "";
+}
+
+// The toolCallChars of a reply event: the characters of its tool calls' names and arguments. The key is left out when the
+// reply has no calls, so such an event is the same as before.
+function toolCallFields(result: ChatResult): { toolCallChars?: number } {
+  return toolCallCharsField(result.toolCalls.reduce((sum, call) => sum + call.name.length + call.arguments.length, 0));
 }
 
 // The code a run_code call carries, or null when its arguments are not an object with a string code.

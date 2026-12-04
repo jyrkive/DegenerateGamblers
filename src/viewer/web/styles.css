@@ -583,11 +583,23 @@ h2 {
 }
 
 .thinking {
+  display: flex;
+  gap: 12px;
   padding: 8px 12px;
   border-top: 1px solid var(--line);
   color: var(--muted);
   font-style: italic;
   font-variant-numeric: tabular-nums;
+}
+
+.thinking[hidden] {
+  display: none;
+}
+
+.thinking-speed {
+  margin-left: auto;
+  font-style: normal;
+  white-space: nowrap;
 }
 
 /* Game view: the stage holds the game at its exact size; the panels sit below it. */

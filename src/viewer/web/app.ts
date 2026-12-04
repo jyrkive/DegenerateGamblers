@@ -2,12 +2,13 @@ import type { LiveViewerEvent, ViewerEvent } from "../events.js";
 import {
   applyEvent,
   currentDecision,
+  decodeTokensPerSecond,
   emptyFeed,
   selectDecision,
   type DecisionCard,
   type FeedState,
 } from "../feed.js";
-import { GAME_HEIGHT, GAME_WIDTH, gameScale, formatSeconds } from "../format.js";
+import { GAME_HEIGHT, GAME_WIDTH, gameScale, formatSeconds, formatSpeed } from "../format.js";
 import { MultipartFrameParser, STREAM_BOUNDARY } from "../multipart.js";
 import { lastSignalAt, signalLost } from "../signal.js";
 import { cardElement } from "./cards.js";
@@ -45,6 +46,8 @@ const cardElements = new Map<string, HTMLElement>();
 const feedEl = htmlElement("feed");
 const jumpEl = htmlElement("jump");
 const thinkingEl = htmlElement("thinking");
+const thinkingTextEl = htmlElement("thinking-text");
+const thinkingSpeedEl = htmlElement("thinking-speed");
 const headerEl = htmlElement("top");
 const layoutEl = htmlElement("layout");
 const gameEl = imageElement("game");
@@ -279,8 +282,10 @@ function renderThinking(now: number): void {
   }
   const who = feed.run?.model ?? "The model";
   const verb = pending.kind === "summary" ? "is summarizing" : "is thinking";
+  const speed = decodeTokensPerSecond(feed);
   thinkingEl.hidden = false;
-  thinkingEl.textContent = `${who} ${verb}… ${formatSeconds(now - pending.since)}`;
+  thinkingTextEl.textContent = `${who} ${verb}… ${formatSeconds(now - pending.since)}`;
+  thinkingSpeedEl.textContent = speed === null ? "" : formatSpeed(speed);
 }
 
 // Live: reads the frame stream with fetch and shows each frame as it arrives. The stream is not the image's source, since

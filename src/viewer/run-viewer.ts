@@ -1,6 +1,7 @@
 import {
   decisionFrameName,
   sameDelta,
+  toolCallCharsField,
   type ReplyDeltaEvent,
   type ViewerEvent,
   type ViewerEventBody,
@@ -93,6 +94,7 @@ export class RunViewer implements ViewerSink {
         ...current.body,
         reasoning: current.body.reasoning + body.reasoning,
         content: current.body.content + body.content,
+        ...toolCallCharsField((current.body.toolCallChars ?? 0) + (body.toolCallChars ?? 0)),
       };
       return;
     }

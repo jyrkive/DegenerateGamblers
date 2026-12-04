@@ -677,4 +677,14 @@ describe("runAgentRun: run_code events", () => {
     expect(started.map((event) => event.code)).toEqual(["await hit();", "console.log('summary script');", "await rejoice();"]);
     expect(eventsOf(run.sink, "code_finished")).toHaveLength(started.length);
   });
+
+  it("gives a reply the characters of its tool calls' names and arguments, which its completion tokens include", async () => {
+    const run = await runLoop({
+      waits: [makeObservation(1, ["hit", "stand"])],
+      acts: [actOk(terminal(2, "run_won"))],
+      replies: [runCodeReply("await hit();")],
+    });
+    const argumentsText = JSON.stringify({ code: "await hit();" });
+    expect(eventsOf(run.sink, "reply")[0]).toMatchObject({ seq: 1, toolCallChars: RUN_CODE.length + argumentsText.length });
+  });
 });

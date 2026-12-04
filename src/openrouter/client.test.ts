@@ -464,6 +464,33 @@ describe("OpenRouterClient streaming", () => {
     ]);
   });
 
+  it("reports the characters each tool-call fragment adds, as a delta of its own when it has no text", async () => {
+    const text = sse(
+      '{"id":"gen-t","choices":[{"delta":{"reasoning":"thinking"}}]}',
+      '{"id":"gen-t","choices":[{"delta":{"tool_calls":[{"index":0,"id":"call-a"}]}}]}',
+      '{"id":"gen-t","choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\\"a"}}]}}]}',
+      '{"id":"gen-t","choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"choose_action","arguments":"\\":1}"}}]},"finish_reason":"tool_calls"}]}',
+      "[DONE]",
+    );
+    const { client } = clientWith([streamResponse(text, 3)]);
+    const deltas: ChatDelta[] = [];
+    const result = await client.complete(streamed, undefined, (delta) => {
+      deltas.push(delta);
+    });
+    expect(result.toolCalls).toEqual([{ id: "call-a", name: "choose_action", arguments: '{"a":1}' }]);
+    // The id adds nothing, so its chunk makes no delta. The name counts in the fragment that takes it.
+    expect(deltas).toEqual([
+      { httpAttempt: 1, reasoning: "thinking", content: "" },
+      { httpAttempt: 1, reasoning: "", content: "", toolCallChars: 3 },
+      { httpAttempt: 1, reasoning: "", content: "", toolCallChars: "choose_action".length + 4 },
+    ]);
+    expect(deltas[0]).not.toHaveProperty("toolCallChars");
+    const call = result.toolCalls[0];
+    expect(deltas.reduce((sum, delta) => sum + (delta.toolCallChars ?? 0), 0)).toBe(
+      (call?.name.length ?? 0) + (call?.arguments.length ?? 0),
+    );
+  });
+
   it("retries a mid-stream 502 as HTTP attempt 2 and reports the new attempt's text", async () => {
     const failing = sse('{"choices":[{"delta":{"content":"partial"}}]}', '{"error":{"code":502,"message":"upstream"}}');
     const { client, sleeps } = clientWith([streamResponse(failing), streamResponse(streamedFinalChoice)]);

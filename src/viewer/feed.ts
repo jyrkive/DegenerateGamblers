@@ -1,6 +1,7 @@
 import type { RunOutcome, TurnKind } from "../agent/outcome.js";
 import type { Observation } from "../protocol/observation.js";
 import type { ActLogEntry, CodeFinishedEvent, ScriptEntryView, ViewerEvent, RunFinishedEvent } from "./events.js";
+import { addSample, charsPerSecond, charsPerToken, type SpeedMeter, type TokenCalibration } from "./speed.js";
 
 // A run_started event as it is stored, with its time.
 export type RunStarted = Extract<ViewerEvent, { type: "run_started" }>;
@@ -158,6 +159,8 @@ export interface Totals {
 export interface PendingRequest {
   kind: TurnKind;
   since: number;
+  // The characters streamed for the request, for its decode speed. Null until a delta of the request arrives.
+  speed: SpeedMeter | null;
 }
 
 export interface FeedState {
@@ -178,6 +181,11 @@ export interface FeedState {
   directorReasoning: string | null;
   // The run_code calls started so far in the run. It numbers the script cards' keys.
   scripts: number;
+  // The characters and tokens of the run's replies so far, per kind: the director may be a different model from the player.
+  calibration: Partial<Record<TurnKind, TokenCalibration>>;
+  // The latest decode speed in tokens a second, as the stream showed it when its last figure was measured. It is kept
+  // across requests until a newer figure replaces it, and null until the run has one.
+  lastSpeed: number | null;
   // The keys of the cards this event changed or added, in the order they were touched.
   touched: readonly string[];
 }
@@ -205,6 +213,8 @@ export function emptyFeed(): FeedState {
     noticeCount: 0,
     directorReasoning: null,
     scripts: 0,
+    calibration: {},
+    lastSpeed: null,
     touched: [],
   };
 }
@@ -222,9 +232,9 @@ export function applyEvent(state: FeedState, event: ViewerEvent): FeedState {
     case "request_started":
       return requested(state, event);
     case "reply":
-      return replied(state, event);
+      return replied(calibrated(state, event), event);
     case "reply_delta":
-      return streamed(state, event);
+      return streamed(metered(state, event), event);
     case "answer":
       return answered(state, event);
     case "act_result":
@@ -404,7 +414,7 @@ function requested(state: FeedState, event: Extract<ViewerEvent, { type: "reques
   const next: FeedState = {
     ...state,
     status: event.kind === "summary" ? "summarizing" : "thinking",
-    pending: { kind: event.kind, since: event.t },
+    pending: { kind: event.kind, since: event.t, speed: null },
     touched: [],
   };
   if (isDirectionKind(event.kind)) {
@@ -564,6 +574,11 @@ function repliedDirection(state: FeedState, event: Extract<ViewerEvent, { type: 
 function streamed(state: FeedState, event: Extract<ViewerEvent, { type: "reply_delta" }>): FeedState {
   const attemptKey = `${String(event.attempt)}/${String(event.httpAttempt)}`;
   const next: FeedState = { ...state, touched: [] };
+  // A delta with no text (a chunk of tool-call text alone) only feeds the speed meter, which metered() has done. It touches
+  // no card, so it neither creates one nor resets a card's reasoning or stream key.
+  if (event.reasoning === "" && event.content === "") {
+    return next;
+  }
   if (event.kind === "summary") {
     return streamedProvisional(next, event, "summary", attemptKey);
   }
@@ -741,6 +756,45 @@ function scriptFinished(state: FeedState, event: Extract<ViewerEvent, { type: "c
     env: event.env,
   };
   return withCard({ ...state, touched: [] }, { ...open, finished });
+}
+
+// The decode speed the page shows, in tokens a second: the latest figure of the stream, as it was measured when the last
+// streamed text arrived. It is shown while a request is pending, and null with none.
+export function decodeTokensPerSecond(state: FeedState): number | null {
+  return state.pending === null ? null : state.lastSpeed;
+}
+
+// A streamed delta of the pending request adds its characters, its tool-call characters included, to the request's speed
+// meter. The key is the HTTP attempt, so a retry starts a new meter. Deltas of other kinds (the memory auditor's, beside the
+// director's) do not touch it. When the meter yields a figure, the figure is stored as the latest one, with the calibration
+// of the kind as it stands now, and it stays until a newer figure replaces it.
+function metered(state: FeedState, event: Extract<ViewerEvent, { type: "reply_delta" }>): FeedState {
+  const pending = state.pending;
+  if (pending?.kind !== event.kind) {
+    return state;
+  }
+  const key = `${String(event.seq)}/${String(event.attempt)}/${String(event.httpAttempt)}`;
+  const chars = event.reasoning.length + event.content.length + (event.toolCallChars ?? 0);
+  const speed = addSample(pending.speed, key, event.t, chars);
+  const perSecond = charsPerSecond(speed);
+  const lastSpeed = perSecond === null ? state.lastSpeed : perSecond / charsPerToken(state.calibration[pending.kind]);
+  return { ...state, pending: { ...pending, speed }, lastSpeed };
+}
+
+// A reply that is not discarded adds its characters and completion tokens to its kind's calibration. Its tool-call characters
+// are counted too, since the completion tokens include them. A discarded reply is sent again, so it is not counted.
+function calibrated(state: FeedState, event: Extract<ViewerEvent, { type: "reply" }>): FeedState {
+  const tokens = event.usage?.completionTokens ?? 0;
+  const chars = (event.reasoning?.length ?? 0) + (event.content?.length ?? 0) + (event.toolCallChars ?? 0);
+  if (event.discarded === true || tokens <= 0 || chars <= 0) {
+    return state;
+  }
+  const current = state.calibration[event.kind];
+  const updated: TokenCalibration = {
+    chars: (current?.chars ?? 0) + chars,
+    tokens: (current?.tokens ?? 0) + tokens,
+  };
+  return { ...state, calibration: { ...state.calibration, [event.kind]: updated } };
 }
 
 // The memory rows of a move: one per recalled memory, then one per op. A rule failure is a bad row.

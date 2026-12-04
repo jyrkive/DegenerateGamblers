@@ -193,6 +193,32 @@ describe("RunViewer streamed text", () => {
     expect(reasoningOf(seen)).toEqual(["a", "b"]);
   });
 
+  it("sums the tool-call characters of merged deltas, and leaves the key out when none were added", () => {
+    const { hub, viewer } = build({});
+    const seen = listen(hub);
+    const toolOnly = (toolCallChars: number): ViewerEventBody => ({
+      type: "reply_delta",
+      seq: 1,
+      kind: "move",
+      attempt: 1,
+      httpAttempt: 1,
+      reasoning: "",
+      content: "",
+      toolCallChars,
+    });
+    viewer.emit(toolOnly(5));
+    viewer.emit(toolOnly(7));
+    expect(seen).toEqual([]);
+
+    vi.advanceTimersByTime(DEFAULT_DELTA_INTERVAL_MS);
+    expect(seen).toEqual([expect.objectContaining({ type: "reply_delta", toolCallChars: 12 })]);
+
+    viewer.emit(streamed(1, "text"));
+    vi.advanceTimersByTime(DEFAULT_DELTA_INTERVAL_MS);
+    expect(seen).toHaveLength(2);
+    expect(seen[1]).not.toHaveProperty("toolCallChars");
+  });
+
   it("flush publishes the waiting text", async () => {
     const { hub, viewer } = build({});
     const seen = listen(hub);

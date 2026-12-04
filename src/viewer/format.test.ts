@@ -6,6 +6,7 @@ import {
   formatDuration,
   formatPercent,
   formatSeconds,
+  formatSpeed,
   formatTokens,
   GAME_HEIGHT,
   BELOW_ROOM_PX,
@@ -85,5 +86,17 @@ describe("gameScale", () => {
         expect(scale * GAME_HEIGHT).toBeLessThanOrEqual(height - header - BELOW_ROOM_PX);
       }
     }
+  });
+});
+
+describe("formatSpeed", () => {
+  it("shows a speed of ten tokens a second or more as a whole number", () => {
+    expect(formatSpeed(85.4)).toBe("~85 tok/s");
+    expect(formatSpeed(10)).toBe("~10 tok/s");
+  });
+
+  it("keeps one decimal below ten tokens a second", () => {
+    expect(formatSpeed(7.5)).toBe("~7.5 tok/s");
+    expect(formatSpeed(0)).toBe("~0.0 tok/s");
   });
 });

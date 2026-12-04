@@ -39,6 +39,21 @@ describe("ViewerHub streamed text", () => {
     ]);
   });
 
+  it("sums the tool-call characters of deltas of the same attempt", () => {
+    const hub = new ViewerHub("live");
+    hub.publishTransient(delta({ toolCallChars: 5 }));
+    hub.publishTransient(delta({ toolCallChars: 7 }));
+    expect(hub.snapshot()).toEqual([expect.objectContaining({ toolCallChars: 12 })]);
+  });
+
+  it("leaves the tool-call key out of the partial text when no delta added any", () => {
+    const hub = new ViewerHub("live");
+    hub.publishTransient(delta({ reasoning: "a" }));
+    hub.publishTransient(delta({ reasoning: "b" }));
+    expect(hub.snapshot()).toHaveLength(1);
+    expect(hub.snapshot()[0]).not.toHaveProperty("toolCallChars");
+  });
+
   it("replaces the partial text when the request or the HTTP attempt changes", () => {
     const hub = new ViewerHub("live");
     hub.publishTransient(delta({ reasoning: "old" }));

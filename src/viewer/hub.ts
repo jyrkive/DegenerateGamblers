@@ -1,5 +1,5 @@
 import type { BridgeEvent } from "../protocol/messages.js";
-import { sameDelta, type FrameIdleEvent, type LiveViewerEvent, type ViewerEvent } from "./events.js";
+import { sameDelta, toolCallCharsField, type FrameIdleEvent, type LiveViewerEvent, type ViewerEvent } from "./events.js";
 import type { LatestFrame } from "./run-viewer.js";
 
 export type ViewerMode = "live" | "replay";
@@ -56,7 +56,13 @@ export class ViewerHub {
     const current = this.partial;
     this.partial =
       current !== null && sameDelta(current, event)
-        ? { ...current, reasoning: current.reasoning + event.reasoning, content: current.content + event.content, t: event.t }
+        ? {
+            ...current,
+            reasoning: current.reasoning + event.reasoning,
+            content: current.content + event.content,
+            ...toolCallCharsField((current.toolCallChars ?? 0) + (event.toolCallChars ?? 0)),
+            t: event.t,
+          }
         : { ...event };
     for (const listener of this.eventListeners) {
       try {

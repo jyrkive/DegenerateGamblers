@@ -54,10 +54,14 @@ export interface ReplyEvent {
   // true for a reply the repetition guard threw away: its usage and time count, but its text is not shown, since the same
   // request is sent again and its reply replaces the text. Absent on every other reply.
   discarded?: boolean;
+  // The characters of the reply's tool-call names and arguments. They count in its completion tokens, but they are neither
+  // reasoning nor content, so the page's token estimate needs them. Absent when there are none, and in older runs.
+  toolCallChars?: number;
 }
 
 // Text streamed for a request as it arrives. Live only: it goes to the page and is never written to events.jsonl.
 // `httpAttempt` is 1 for the first HTTP attempt of the request and goes up with each retry; either text may be "".
+// `toolCallChars` is the tool-call characters the chunk added, as on the reply; absent when it added none.
 export interface ReplyDeltaEvent {
   type: "reply_delta";
   seq: number;
@@ -66,6 +70,12 @@ export interface ReplyDeltaEvent {
   httpAttempt: number;
   reasoning: string;
   content: string;
+  toolCallChars?: number;
+}
+
+// The toolCallChars field of an event or delta: the key is left out when there are none, so the event is the same as before.
+export function toolCallCharsField(chars: number): { toolCallChars?: number } {
+  return chars > 0 ? { toolCallChars: chars } : {};
 }
 
 // Whether two deltas belong to the same HTTP attempt of the same request, so their text is one stream.

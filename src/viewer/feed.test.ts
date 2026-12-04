@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { TurnKind } from "../agent/outcome.js";
 import { makeObservation } from "../agent/test-support.js";
 import type { ScriptEntryView, ViewerEvent } from "./events.js";
 import {
@@ -6,6 +7,7 @@ import {
   clipScriptEntries,
   currentDecision,
   decisionCards,
+  decodeTokensPerSecond,
   emptyFeed,
   headerTitle,
   modelTilesShown,
@@ -145,7 +147,7 @@ describe("applyEvent", () => {
     expect(statusText(state)).toBe("STARTING");
     state = applyEvent(state, { type: "request_started", seq: 1, kind: "move", attempt: 1, t: 1 });
     expect(statusText(state)).toBe("THINKING");
-    expect(state.pending).toEqual({ kind: "move", since: 1 });
+    expect(state.pending).toEqual({ kind: "move", since: 1, speed: null });
     state = applyEvent(state, reply(1, 2));
     expect(statusText(state)).toBe("ACTING");
     state = applyEvent(state, { type: "request_started", seq: 1, kind: "summary", attempt: 1, t: 3 });
@@ -426,9 +428,15 @@ describe("streamed text", () => {
     expect(currentDecision(replaced)).toMatchObject({ reasoning: "final", streamKey: null });
   });
 
-  it("keeps an empty reasoning text as an empty string, which the page shows as no block", () => {
-    const state = run(emptyFeed(), [started(), observation(1, 1100), streamDelta({ reasoning: "" })]);
-    expect(currentDecision(state)).toMatchObject({ reasoning: "", streamKey: "1/1" });
+  it("leaves a card alone for a delta with no text, which only feeds the speed meter", () => {
+    const state = run(emptyFeed(), [
+      started(),
+      observation(1, 1100),
+      streamDelta({ reasoning: "picked" }),
+      streamDelta({ httpAttempt: 2 }),
+    ]);
+    expect(currentDecision(state)).toMatchObject({ reasoning: "picked", streamKey: "1/1" });
+    expect(state.touched).toEqual([]);
   });
 
   it("ignores deltas for a decision the feed has not seen", () => {
@@ -552,7 +560,7 @@ describe("direction and memory search", () => {
 
   it("shows a memory search as a pending request and ignores its reply for the decision it shares a seq with", () => {
     let state = run(emptyFeed(), [started(), observation(1, 1100), { type: "request_started", seq: 1, kind: "memory_search", attempt: 1, t: 1200 }]);
-    expect(state.pending).toEqual({ kind: "memory_search", since: 1200 });
+    expect(state.pending).toEqual({ kind: "memory_search", since: 1200, speed: null });
     expect(state.status).toBe("thinking");
     state = run(state, [reply(1, 1300, { kind: "memory_search", reasoning: null, content: "[]" })]);
     expect(state.pending).toBeNull();
@@ -795,7 +803,7 @@ describe("director's text", () => {
 
     state = run(state, [auditorStarted(1, 1400), auditorSearchStarted(2, 1450)]);
     expect(provisionalCard(state)).toEqual(provisionalCard(before));
-    expect(state.pending).toEqual({ kind: "memory_search", since: 1300 });
+    expect(state.pending).toEqual({ kind: "memory_search", since: 1300, speed: null });
     expect(state.status).toBe(before.status);
     expect(state.touched).toEqual([]);
 
@@ -809,7 +817,7 @@ describe("director's text", () => {
       reply(1, 1600, { attempt: 1, kind: "direction_review", reasoning: "audit thoughts", content: "x", usage: null }),
     ]);
     expect(provisionalCard(state)).toEqual(provisionalCard(before));
-    expect(state.pending).toEqual({ kind: "memory_search", since: 1300 });
+    expect(state.pending).toEqual({ kind: "memory_search", since: 1300, speed: null });
     expect(state.directorReasoning).toBe(before.directorReasoning);
     expect(state.touched).toEqual([]);
   });
@@ -1258,5 +1266,200 @@ describe("clipScriptEntries", () => {
 
   it("returns no entries and nothing hidden for no entries", () => {
     expect(clipScriptEntries([], 25)).toEqual({ entries: [], hiddenLines: 0 });
+  });
+});
+
+describe("decode speed", () => {
+  // A request of any kind starts, and its deltas stream at the given times.
+  function requestOf(kind: TurnKind, t: number, seq = 1): ViewerEvent {
+    return { type: "request_started", seq, kind, attempt: 1, t };
+  }
+
+  function deltaOf(kind: TurnKind, t: number, chars: { reasoning?: number; content?: number } = {}): ViewerEvent {
+    return streamDelta({
+      kind,
+      t,
+      reasoning: "r".repeat(chars.reasoning ?? 0),
+      content: "c".repeat(chars.content ?? 0),
+    });
+  }
+
+  it("meters the pending request's streamed characters, not counting its first delta", () => {
+    const state = run(emptyFeed(), [
+      started(),
+      observation(1, 1100),
+      requestOf("move", 1200),
+      deltaOf("move", 1500, { reasoning: 100 }),
+      deltaOf("move", 2500, { reasoning: 100 }),
+      deltaOf("move", 3500, { content: 100 }),
+    ]);
+    expect(state.pending).toMatchObject({
+      kind: "move",
+      speed: { key: "1/1/1", startT: 1500, samples: [{ t: 2500, chars: 100 }, { t: 3500, chars: 100 }] },
+    });
+    // 200 characters over the 2 s from the first delta to the last; no calibration yet, so 4 characters a token.
+    expect(decodeTokensPerSecond(state)).toBeCloseTo(25);
+  });
+
+  it("has no speed with no pending request, or before the span is a second", () => {
+    expect(decodeTokensPerSecond(emptyFeed())).toBeNull();
+    const early = run(emptyFeed(), [started(), observation(1, 1100), requestOf("move", 1200), deltaOf("move", 1500, { reasoning: 9 })]);
+    expect(decodeTokensPerSecond(early)).toBeNull();
+  });
+
+  it("leaves the meter alone for the memory auditor's deltas, which run beside the director's", () => {
+    const before = run(emptyFeed(), [
+      started(),
+      observation(1, 1100),
+      requestOf("move", 1200),
+      deltaOf("move", 1500, { reasoning: 10 }),
+      deltaOf("move", 2500, { reasoning: 10 }),
+    ]);
+    const after = run(before, [deltaOf("direction_review", 3000, { reasoning: 5000 })]);
+    expect(after.pending?.speed).toEqual(before.pending?.speed);
+  });
+
+  it("starts a new meter when the HTTP attempt changes, so a retry's text is not counted at once", () => {
+    const state = run(emptyFeed(), [
+      started(),
+      observation(1, 1100),
+      requestOf("move", 1200),
+      deltaOf("move", 1500, { reasoning: 100 }),
+      deltaOf("move", 2500, { reasoning: 100 }),
+      streamDelta({ t: 4000, httpAttempt: 2, reasoning: "r".repeat(100) }),
+    ]);
+    expect(state.pending?.speed).toEqual({ key: "1/1/2", startT: 4000, samples: [] });
+    // The figure of the first attempt stays until the retry measures its own.
+    expect(decodeTokensPerSecond(state)).toBe(25);
+  });
+
+  it("meters a memory search's deltas, whose text is never shown", () => {
+    const state = run(emptyFeed(), [
+      started(),
+      observation(1, 1100),
+      requestOf("memory_search", 1200),
+      deltaOf("memory_search", 1500, { reasoning: 100 }),
+      deltaOf("memory_search", 2500, { content: 100 }),
+    ]);
+    expect(state.pending?.speed?.samples).toEqual([{ t: 2500, chars: 100 }]);
+    expect(state.cards.some((card) => card.kind === "decision" && card.reasoning !== null)).toBe(false);
+  });
+
+  it("calibrates the characters per token from a reply, counting its tool-call characters", () => {
+    const calibrated = run(emptyFeed(), [
+      started(),
+      observation(1, 1100),
+      requestOf("move", 1200),
+      reply(1, 1300, { reasoning: "r".repeat(30), content: "c".repeat(10), toolCallChars: 20, usage: { ...usage, completionTokens: 10 } }),
+      requestOf("move", 2000),
+      deltaOf("move", 2500, { reasoning: 100 }),
+      deltaOf("move", 3500, { reasoning: 100 }),
+    ]);
+    // 60 characters in 10 tokens: 6 characters a token. The pending speed is 100 characters a second, so 100 / 6.
+    expect(calibrated.calibration).toEqual({ move: { chars: 60, tokens: 10 } });
+    expect(decodeTokensPerSecond(calibrated)).toBeCloseTo(100 / 6);
+  });
+
+  it("adds a reply's characters to the calibration of its kind, and keeps the director's apart", () => {
+    const state = run(emptyFeed(), [
+      started(),
+      observation(1, 1100),
+      requestOf("move", 1200),
+      reply(1, 1300, { reasoning: "r".repeat(40), content: null, usage: { ...usage, completionTokens: 10 } }),
+      requestOf("direction", 2000),
+      deltaOf("direction", 2500, { content: 100 }),
+      deltaOf("direction", 3500, { content: 100 }),
+    ]);
+    expect(state.calibration).toEqual({ move: { chars: 40, tokens: 10 } });
+    // The director has no calibration of its own, so its speed uses the default of 4 characters a token.
+    expect(decodeTokensPerSecond(state)).toBeCloseTo(25);
+  });
+
+  it("does not calibrate from a discarded reply, whose request is sent again", () => {
+    const state = run(emptyFeed(), [
+      started(),
+      observation(1, 1100),
+      requestOf("move", 1200),
+      reply(1, 1300, { discarded: true, reasoning: "r".repeat(400), content: null, usage: { ...usage, completionTokens: 10 } }),
+    ]);
+    expect(state.calibration).toEqual({});
+    expect(state.totals.completionTokens).toBe(10);
+  });
+
+  it("does not calibrate from a reply with no characters or no completion tokens", () => {
+    const state = run(emptyFeed(), [
+      started(),
+      observation(1, 1100),
+      requestOf("move", 1200),
+      reply(1, 1300, { reasoning: null, content: null, usage: { ...usage, completionTokens: 10 } }),
+      requestOf("move", 2000),
+      reply(1, 2300, { reasoning: "r".repeat(40), content: null, usage: { ...usage, completionTokens: 0 } }),
+    ]);
+    expect(state.calibration).toEqual({});
+  });
+
+  it("meters a chunk of tool-call text alone, and leaves the cards and their touched keys alone", () => {
+    const before = run(emptyFeed(), [started(), observation(1, 1100), requestOf("move", 1200), streamDelta({ reasoning: "picked" })]);
+    const after = run(before, [streamDelta({ t: 2500, toolCallChars: 100 }), streamDelta({ t: 3500, toolCallChars: 100 })]);
+    expect(after.pending?.speed?.samples).toEqual([
+      { t: 2500, chars: 100 },
+      { t: 3500, chars: 100 },
+    ]);
+    // 200 characters over the 2 s from the first delta to the last, at the default 4 characters a token.
+    expect(decodeTokensPerSecond(after)).toBeCloseTo(25);
+    expect(after.cards).toEqual(before.cards);
+    expect(after.touched).toEqual([]);
+  });
+
+  it("creates no provisional direction card for a chunk of the director's tool-call text", () => {
+    const state = run(emptyFeed(), [
+      started(),
+      observation(1, 1100),
+      requestOf("direction", 1200),
+      streamDelta({ kind: "direction", t: 1500, toolCallChars: 50 }),
+      streamDelta({ kind: "direction", t: 2500, toolCallChars: 50 }),
+    ]);
+    expect(state.cards.some((card) => card.kind === "provisional")).toBe(false);
+    expect(state.pending?.speed?.samples).toEqual([{ t: 2500, chars: 50 }]);
+  });
+
+  it("keeps the latest speed across a reply, a new request and a retry, and resets it on a new run", () => {
+    const measured = run(emptyFeed(), [
+      started(),
+      observation(1, 1100),
+      requestOf("move", 1200),
+      streamDelta({ t: 1500, reasoning: "r".repeat(100) }),
+      streamDelta({ t: 2500, reasoning: "r".repeat(100) }),
+    ]);
+    // 100 characters a second at the default 4 characters a token.
+    expect(measured.lastSpeed).toBe(25);
+
+    const replied = run(measured, [reply(1, 2600)]);
+    expect(decodeTokensPerSecond(replied)).toBeNull();
+    expect(replied.lastSpeed).toBe(25);
+
+    const next = run(replied, [requestOf("move", 3000)]);
+    expect(decodeTokensPerSecond(next)).toBe(25);
+
+    const retried = run(next, [streamDelta({ t: 3200, httpAttempt: 2, reasoning: "fresh" })]);
+    expect(decodeTokensPerSecond(retried)).toBe(25);
+
+    const newRun = run(retried, [started(5000)]);
+    expect(newRun.lastSpeed).toBeNull();
+    expect(decodeTokensPerSecond(run(newRun, [requestOf("move", 5100)]))).toBeNull();
+  });
+
+  it("freezes a figure against the calibration that comes after it", () => {
+    const measured = run(emptyFeed(), [
+      started(),
+      observation(1, 1100),
+      requestOf("move", 1200),
+      streamDelta({ t: 1500, reasoning: "r".repeat(100) }),
+      streamDelta({ t: 2500, reasoning: "r".repeat(100) }),
+    ]);
+    // 60 characters in 10 tokens would be 6 characters a token, but the figure was measured before that reply.
+    const calibrated = run(measured, [reply(1, 2600, { reasoning: "r".repeat(60), content: null, usage: { ...usage, completionTokens: 10 } })]);
+    expect(calibrated.calibration).toEqual({ move: { chars: 60, tokens: 10 } });
+    expect(decodeTokensPerSecond(run(calibrated, [requestOf("move", 3000)]))).toBe(25);
   });
 });

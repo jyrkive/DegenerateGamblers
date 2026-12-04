@@ -41,6 +41,12 @@ export function formatTokens(value: number): string {
   return `${(value / 1_000_000).toFixed(2)}M`;
 }
 
+// A decode speed as "~85 tok/s". Below 10 tokens a second it keeps one decimal, as "~7.5 tok/s".
+export function formatSpeed(tokensPerSecond: number): string {
+  const value = tokensPerSecond < 10 ? tokensPerSecond.toFixed(1) : String(Math.round(tokensPerSecond));
+  return `~${value} tok/s`;
+}
+
 // The part of a whole as a whole percentage. A zero whole has no percentage and shows a dash.
 export function formatPercent(part: number, whole: number): string {
   if (whole <= 0) {
