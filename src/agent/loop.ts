@@ -309,6 +309,8 @@ const NOT_ATTEMPTED: ActRecord = { result: "not_attempted" };
 const INTERRUPTED: Stop = { outcome: "interrupted", message: "interrupted" };
 const EMPTY_ANSWER = "the answer was empty.";
 const NO_OUTPUT = "the script printed nothing.";
+// The floor every run starts on (deck selection, the intro events, the first lucky charm pick). It is not a floor entered.
+const FOYER_FLOOR = "foyer";
 
 // The phases of the decisions the director reads outside encounters. The encounter phases are covered by the statistics, and
 // the other phases are not decisions.
@@ -385,8 +387,8 @@ class AgentRun {
   private readonly tokens: RunTokens = { prompt: 0, completion: 0, reasoning: 0, cached: 0 };
   private costUsd = 0;
   private costWarned = false;
-  // The floors the run has entered (the stopAfterFloors limit, architecture.md section 5.1), and the last non-empty
-  // run.floor they were counted from.
+  // The floors the run has entered, not counting the Foyer (the stopAfterFloors limit, architecture.md section 5.1), and the
+  // last non-empty run.floor other than the Foyer they were counted from.
   private floorsEntered = 0;
   private lastFloor = "";
   // With startingDeck mode harness or weighted: the next starting-screen action is the deck, or the difficulty after it.
@@ -670,12 +672,12 @@ class AgentRun {
   }
 
   // The stopAfterFloors limit (architecture.md section 5.1). Each change of the non-empty run.floor is a floor entered,
-  // the Tavern being the first. The run stops once it has entered the limit and is at land_card_choice (the next floor
-  // is picked there), or once it has entered more floors than the limit (a floor entered without a land_card_choice,
-  // such as the Secret Passage).
+  // the Tavern being the first: the Foyer is not counted, as every run starts on it. The run stops once it has entered
+  // the limit and is at land_card_choice (the next floor is picked there), or once it has entered more floors than the
+  // limit (a floor entered without a land_card_choice, such as the Secret Passage).
   private floorLimitStop(observation: Observation): Stop | null {
     const floor = observation.run?.floor ?? "";
-    if (floor !== "" && floor !== this.lastFloor) {
+    if (floor !== "" && floor !== FOYER_FLOOR && floor !== this.lastFloor) {
       this.lastFloor = floor;
       this.floorsEntered += 1;
     }

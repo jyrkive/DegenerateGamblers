@@ -421,6 +421,39 @@ describe("runAgentRun: run_code turns", () => {
     expect(run.model.requests).toHaveLength(0);
   });
 
+  it("does not count the foyer as a floor, so stopAfterFloors 1 plays on in the tavern", async () => {
+    const run = await runLoop({
+      waits: [makeObservation(1, ["hit"], { run: runState("foyer", 0) })],
+      acts: [
+        actOk(makeObservation(2, ["stand"], { run: runState("tavern", 1) })),
+        actOk(makeObservation(3, ["pick"], { phase: "land_card_choice", run: runState("tavern", 2) })),
+      ],
+      replies: [runCodeReply("await hit();"), runCodeReply("await stand();")],
+      config: { stopAfterFloors: 1 },
+    });
+    expect(run.summary.outcome).toBe("floor_complete");
+    expect(run.bridge.acts).toEqual(["hit", "stand"]);
+    expect(requestAt(run, 1).messages.length).toBeGreaterThan(0);
+    expect(run.summary.finalRun?.floor).toBe("tavern");
+    expect(run.model.requests).toHaveLength(2);
+  });
+
+  it("stops with floor_complete on a floor after the tavern once stopAfterFloors 1 is past the foyer", async () => {
+    const run = await runLoop({
+      waits: [makeObservation(1, ["hit"], { run: runState("foyer", 0) })],
+      acts: [
+        actOk(makeObservation(2, ["stand"], { run: runState("tavern", 1) })),
+        actOk(makeObservation(3, ["stand"], { run: runState("lounge", 2) })),
+      ],
+      replies: [runCodeReply("await hit();"), runCodeReply("await stand();")],
+      config: { stopAfterFloors: 1 },
+    });
+    expect(run.summary.outcome).toBe("floor_complete");
+    expect(run.bridge.acts).toEqual(["hit", "stand"]);
+    expect(run.model.requests).toHaveLength(2);
+    expect(run.summary.finalRun?.floor).toBe("lounge");
+  });
+
   it("lets the director read the script a decision ran, through read_reasoning", async () => {
     const run = await runLoop({
       waits: [makeObservation(1, ["hit", "stand"])],
