@@ -74,16 +74,18 @@ async function importFromFolders(): Promise<number> {
 
 // The API keys the agent configs in configDir name, read from the env file and the environment. Every *.json file in
 // the folder is tried as an agent config, so a config added later is covered without a change here. A file that is not
-// an agent config, or one whose key is not set, adds no key.
+// an agent config, one whose key is not set, or one with a null apiKeyEnv (no key), adds no key.
 export async function configuredSecrets(configDir: string): Promise<string[]> {
   const secrets: string[] = [];
   for (const path of await agentConfigPaths(configDir)) {
     try {
       const config = await loadAgentConfig(path);
-      loadEnvFileIfPresent(join(REPO_ROOT, config.envFile));
-      const key = process.env[config.apiKeyEnv];
-      if (key !== undefined && key !== "") {
-        secrets.push(key);
+      if (config.apiKeyEnv !== null) {
+        loadEnvFileIfPresent(join(REPO_ROOT, config.envFile));
+        const key = process.env[config.apiKeyEnv];
+        if (key !== undefined && key !== "") {
+          secrets.push(key);
+        }
       }
     } catch {
       // Nothing to scrub for a config that does not load.

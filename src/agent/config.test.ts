@@ -29,24 +29,25 @@ async function configWith(fields: Record<string, unknown>): Promise<string> {
   return path;
 }
 
-const KEY_ENV_BY_BACKEND: Record<"openrouter" | "deepseek" | "ollama", string> = {
+const KEY_ENV_BY_BACKEND: Record<"openrouter" | "deepseek" | "ollama" | "strata", string | null> = {
   openrouter: "OPENROUTER_API_KEY",
   deepseek: "DEEPSEEK_API_KEY",
   ollama: "OLLAMA_API_KEY",
+  strata: null,
 };
 
 describe("loadAgentConfig", () => {
   // The user changes the model of the default config often, so this test only checks what does not change with it.
   it("loads the committed config/agent.json with a backend that matches its key", async () => {
     const config = await loadAgentConfig(join(REPO_ROOT, "config", "agent.json"));
-    expect(["openrouter", "deepseek", "ollama"]).toContain(config.backend);
+    expect(["openrouter", "deepseek", "ollama", "strata"]).toContain(config.backend);
     expect(config.apiKeyEnv).toBe(KEY_ENV_BY_BACKEND[config.backend]);
     expect(config.model.length).toBeGreaterThan(0);
     expect(REASONING_EFFORTS).toContain(config.reasoningEffort);
   });
 
   it("loads the other committed configs with a backend that matches its key", async () => {
-    for (const name of ["agent.openrouter.json", "agent.memtest.json"]) {
+    for (const name of ["agent.openrouter.json", "agent.memtest.json", "agent.strata.json"]) {
       const config = await loadAgentConfig(join(REPO_ROOT, "config", name));
       expect(config.apiKeyEnv).toBe(KEY_ENV_BY_BACKEND[config.backend]);
     }
@@ -128,6 +129,27 @@ describe("loadAgentConfig removed JSON answer format", () => {
   it("does not require the reasoning passback with the other backends", async () => {
     const path = await configWith({ backend: "openrouter", apiKeyEnv: "OPENROUTER_API_KEY", includeReasoningInHistory: false });
     expect((await loadAgentConfig(path)).includeReasoningInHistory).toBe(false);
+  });
+});
+
+describe("loadAgentConfig apiKeyEnv", () => {
+  it("refuses a null apiKeyEnv for the cloud backends, which need a key", async () => {
+    for (const backend of ["openrouter", "deepseek", "ollama"]) {
+      const path = await configWith({ backend, apiKeyEnv: null });
+      await expect(loadAgentConfig(path)).rejects.toThrow(/apiKeyEnv: may be null only with the strata backend/);
+    }
+  });
+
+  it("accepts a null apiKeyEnv with the strata backend, and a variable name with it too", async () => {
+    expect((await loadAgentConfig(await configWith({ backend: "strata", apiKeyEnv: null }))).apiKeyEnv).toBeNull();
+    expect((await loadAgentConfig(await configWith({ backend: "strata", apiKeyEnv: "STRATA_KEY" }))).apiKeyEnv).toBe(
+      "STRATA_KEY",
+    );
+  });
+
+  it("rejects a variable name that is not a valid identifier, with either backend", async () => {
+    await expect(loadAgentConfig(await configWith({ backend: "strata", apiKeyEnv: "not a name" }))).rejects.toThrow(/apiKeyEnv/);
+    await expect(loadAgentConfig(await configWith({ apiKeyEnv: "" }))).rejects.toThrow(/apiKeyEnv/);
   });
 });
 

@@ -65,14 +65,19 @@ async function replayStoredRun(store: LogStore, options: ReplayDecisionOptions):
 
   let model: ChatModel | null = null;
   if (!options.dryRun) {
-    loadEnvFileIfPresent(join(REPO_ROOT, config.envFile));
-    const key = process.env[config.apiKeyEnv];
-    if (key === undefined || key === "") {
-      console.error(
-        `the environment variable ${config.apiKeyEnv} is not set; put your ${backendLabel(config.backend)} API key in it ` +
-          "(the key is never written to disk)",
-      );
-      return 1;
+    // A null apiKeyEnv means no key (the local Strata server), so the model is built with "".
+    let key = "";
+    if (config.apiKeyEnv !== null) {
+      loadEnvFileIfPresent(join(REPO_ROOT, config.envFile));
+      const value = process.env[config.apiKeyEnv];
+      if (value === undefined || value === "") {
+        console.error(
+          `the environment variable ${config.apiKeyEnv} is not set; put your ${backendLabel(config.backend)} API key in it ` +
+            "(the key is never written to disk)",
+        );
+        return 1;
+      }
+      key = value;
     }
     model = createModel(config, key);
   }

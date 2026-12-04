@@ -24,12 +24,14 @@ import { runAgentRun, type RunSummary } from "./loop.js";
 import { alwaysMemoriesSection, buildSystemPrompt, memoryIndexSection, restoredEnvSection } from "./prompt.js";
 import { EnvStore } from "../repl/env-store.js";
 import { probeSandbox } from "../repl/sandbox.js";
+import { checkStrataServer, STRATA_BASE_URL, type StrataServerInfo } from "../strata/client.js";
 
 const REPO_ROOT = fileURLToPath(new URL("../../", import.meta.url));
 const DEFAULT_CONFIG_PATH = join(REPO_ROOT, "config", "agent.json");
 const WEB_ROOT = join(REPO_ROOT, "dist", "viewer-web");
 const EXIT_USAGE = 2;
 const EXIT_INTERRUPTED = 130;
+const STRATA_CHECK_TIMEOUT_MS = 10_000;
 
 // A problem with the setup (config, prompt files, API key). Reported without launching the game.
 class SetupError extends Error {}
@@ -182,14 +184,10 @@ async function prepareSetup(options: AgentOptions): Promise<AgentSetup> {
 
   let apiKey = "";
   if (options.stubModel === undefined) {
-    loadEnvFileIfPresent(join(REPO_ROOT, config.envFile));
-    const key = process.env[config.apiKeyEnv];
-    if (key === undefined || key === "") {
-      throw new SetupError(
-        `the environment variable ${config.apiKeyEnv} is not set; put your ${backendLabel(config.backend)} API key in it (the key is never written to disk)`,
-      );
+    apiKey = apiKeyOf(config);
+    if (config.backend === "strata") {
+      console.log(await checkStrataStartup(config.summarizeAtTokens));
     }
-    apiKey = key;
   }
   // {maxTextChars} in a prompt file is the memory text limit, so the agent is told the real number.
   const fillPlaceholders = (text: string): string => text.replaceAll("{maxTextChars}", String(config.memory.maxTextChars));
@@ -220,6 +218,47 @@ async function prepareSetup(options: AgentOptions): Promise<AgentSetup> {
     seed: options.stubModel === "random" ? (options.seed ?? randomSeed()) : undefined,
     runs: options.runs,
   };
+}
+
+// The API key of a run, from the variable the config names. A null apiKeyEnv means no key: the local Strata server takes
+// none, and the key is "".
+function apiKeyOf(config: AgentConfig): string {
+  if (config.apiKeyEnv === null) {
+    return "";
+  }
+  loadEnvFileIfPresent(join(REPO_ROOT, config.envFile));
+  const key = process.env[config.apiKeyEnv];
+  if (key === undefined || key === "") {
+    throw new SetupError(
+      `the environment variable ${config.apiKeyEnv} is not set; put your ${backendLabel(config.backend)} API key in it (the key is never written to disk)`,
+    );
+  }
+  return key;
+}
+
+// The startup check of a Strata run (architecture.md section 5.18). Returns the line to log about the server. Throws a
+// SetupError when nothing answers, or when summarizeAtTokens is not below the server's context.
+export async function checkStrataStartup(
+  summarizeAtTokens: number,
+  fetchFn: typeof fetch = globalThis.fetch,
+): Promise<string> {
+  const origin = new URL(STRATA_BASE_URL).origin;
+  let server: StrataServerInfo;
+  try {
+    server = await checkStrataServer({ timeoutMs: STRATA_CHECK_TIMEOUT_MS, fetchFn });
+  } catch (error: unknown) {
+    throw new SetupError(
+      `nothing answers at ${origin}; start Strata (strata launch --preset "Qwen4-35B-A3B") and run again (${errorText(error)})`,
+    );
+  }
+  if (server.contextTokens !== null && summarizeAtTokens >= server.contextTokens) {
+    throw new SetupError(
+      `summarizeAtTokens is ${String(summarizeAtTokens)}, which is not below the Strata server's context of ${String(server.contextTokens)} tokens; lower summarizeAtTokens in the config`,
+    );
+  }
+  const models = server.modelIds.length === 0 ? "none listed" : server.modelIds.join(", ");
+  const context = server.contextTokens === null ? "unknown" : `${String(server.contextTokens)} tokens`;
+  return `strata at ${origin}: models ${models}, context ${context}`;
 }
 
 async function runOnce(

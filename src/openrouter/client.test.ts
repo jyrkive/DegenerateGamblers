@@ -424,7 +424,10 @@ describe("OpenRouterClient streaming", () => {
 
   it("retries a mid-stream 502 as HTTP attempt 2 and reports the new attempt's text", async () => {
     const failing = sse('{"choices":[{"delta":{"content":"partial"}}]}', '{"error":{"code":502,"message":"upstream"}}');
-    const { client, sleeps } = clientWith([streamResponse(failing, EVENT_STREAM), streamResponse(streamedFinalChoice, EVENT_STREAM)]);
+    const { client, sleeps } = clientWith([
+      streamResponse(failing, EVENT_STREAM),
+      streamResponse(streamedFinalChoice, EVENT_STREAM),
+    ]);
     const deltas: ChatDelta[] = [];
     const result = await client.complete(streamed, undefined, (delta) => {
       deltas.push(delta);
@@ -439,7 +442,10 @@ describe("OpenRouterClient streaming", () => {
 
   it("retries a stream whose chunk reports finish_reason error", async () => {
     const failing = sse('{"choices":[{"delta":{},"finish_reason":"error"}]}');
-    const { client, sleeps } = clientWith([streamResponse(failing, EVENT_STREAM), streamResponse(streamedFinalChoice, EVENT_STREAM)]);
+    const { client, sleeps } = clientWith([
+      streamResponse(failing, EVENT_STREAM),
+      streamResponse(streamedFinalChoice, EVENT_STREAM),
+    ]);
     const result = await client.complete(streamed);
     expect(result.content).toBe("ok");
     expect(sleeps).toHaveLength(1);
@@ -456,7 +462,10 @@ describe("OpenRouterClient streaming", () => {
 
   it("retries a stream that ends before any chunk has a finish reason", async () => {
     const early = sse('{"choices":[{"delta":{"content":"x"}}]}');
-    const { client, sleeps } = clientWith([streamResponse(early, EVENT_STREAM), streamResponse(streamedFinalChoice, EVENT_STREAM)]);
+    const { client, sleeps } = clientWith([
+      streamResponse(early, EVENT_STREAM),
+      streamResponse(streamedFinalChoice, EVENT_STREAM),
+    ]);
     const result = await client.complete(streamed);
     expect(result.content).toBe("ok");
     expect(sleeps).toHaveLength(1);

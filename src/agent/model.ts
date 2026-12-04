@@ -1,6 +1,7 @@
 import { DeepSeekClient } from "../deepseek/client.js";
 import { OllamaClient } from "../ollama/client.js";
 import { OpenRouterClient } from "../openrouter/client.js";
+import { StrataClient } from "../strata/client.js";
 import type { ChatModel } from "../chat/types.js";
 import type { AgentConfig } from "./config.js";
 import { withPricing } from "./pricing.js";
@@ -14,6 +15,8 @@ export function backendLabel(backend: AgentConfig["backend"]): string {
       return "DeepSeek";
     case "ollama":
       return "Ollama";
+    case "strata":
+      return "Strata";
   }
 }
 
@@ -37,5 +40,7 @@ function backendClient(config: AgentConfig, apiKey: string): ChatModel {
       return new DeepSeekClient(options);
     case "ollama":
       return new OllamaClient(options);
+    case "strata":
+      return new StrataClient(options);
   }
 }

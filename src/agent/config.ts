@@ -197,13 +197,17 @@ export type StartingDeckConfig = z.infer<typeof startingDeckSchema>;
 // Every field is required and unknown keys are an error. Defaults live in config/agent.json, not in code.
 export const agentConfigSchema = z
   .object({
-    backend: z.enum(["openrouter", "deepseek", "ollama"]),
+    backend: z.enum(["openrouter", "deepseek", "ollama", "strata"]),
     model: z.string().min(1),
     reasoningEffort: z.enum(REASONING_EFFORTS),
     maxOutputTokens: z.number().int().positive(),
     temperature: z.number().min(0).max(2).nullable(),
     providerRouting: z.record(z.string(), z.unknown()),
-    apiKeyEnv: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/),
+    // The variable that holds the API key. Null means no key: only the Strata backend, a local server, takes it.
+    apiKeyEnv: z
+      .string()
+      .regex(/^[A-Za-z_][A-Za-z0-9_]*$/)
+      .nullable(),
     envFile: z.string().min(1),
     summarizeAtTokens: z.number().int().positive(),
     summaryMaxOutputTokens: z.number().int().positive(),
@@ -251,6 +255,14 @@ export const agentConfigSchema = z
         code: "custom",
         path: ["includeReasoningInHistory"],
         message: "must be true with the DeepSeek backend, which needs the reasoning passback with tools",
+      });
+    }
+    // Only the local Strata server runs without a key; a cloud backend needs the variable it reads its key from.
+    if (value.apiKeyEnv === null && value.backend !== "strata") {
+      context.addIssue({
+        code: "custom",
+        path: ["apiKeyEnv"],
+        message: "may be null only with the strata backend, which needs no key",
       });
     }
   });

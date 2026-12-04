@@ -1,0 +1,99 @@
+{
+  "backend": "strata",
+  "model": "qwen4-35b-a3b-compact",
+  "reasoningEffort": "high",
+  "maxOutputTokens": 32768,
+  "temperature": null,
+  "providerRouting": {},
+  "apiKeyEnv": null,
+  "envFile": ".env",
+  "summarizeAtTokens": 196608,
+  "summaryMaxOutputTokens": 16384,
+  "summaryPromptFile": "prompts/summarize.md",
+  "summaryMemoryPromptFile": "prompts/summarize-memory.md",
+  "finalTurnPromptFile": "prompts/final-turn.md",
+  "stream": true,
+  "includeReasoningInHistory": true,
+  "maxInvalidRetries": 3,
+  "repetitionRetries": 3,
+  "maxConsecutiveRejections": 5,
+  "maxDecisions": 3000,
+  "stopAfterFloors": null,
+  "maxCostUsdPerRun": 5,
+  "pricing": {},
+  "requestTimeoutMs": 1800000,
+  "httpRetries": 5,
+  "promptFiles": [
+    "prompts/system.md",
+    "prompts/repl-api.md",
+    "prompts/game-primer.md",
+    "prompts/memory.md"
+  ],
+  "profile": "agent",
+  "freshProfile": false,
+  "unlockAll": true,
+  "startingDeck": {
+    "mode": "weighted",
+    "difficulty": 0,
+    "priority": []
+  },
+  "timeScale": 1,
+  "animationSpeed": null,
+  "windowed": true,
+  "viewer": {
+    "enabled": true,
+    "port": 47800,
+    "fps": 60,
+    "saveDecisionFrames": true
+  },
+  "memory": {
+    "enabled": true,
+    "database": "data/memory.sqlite",
+    "maxTextChars": 2000
+  },
+  "repl": {
+    "database": "data/repl.sqlite",
+    "memoryLimitMb": 128,
+    "scriptCpuMs": 2000,
+    "scriptWallMs": 120000,
+    "maxScriptsPerReply": 4,
+    "maxIdleScripts": 10,
+    "maxActsPerScript": null,
+    "maxPickerChain": 10,
+    "maxCodeChars": 20000,
+    "maxOutputChars": 12000,
+    "maxConsoleEntries": 200,
+    "sleepMaxMs": 10000,
+    "envMaxEntryBytes": 65536,
+    "envMaxTotalBytes": 1048576
+  },
+  "direction": {
+    "enabled": true,
+    "model": null,
+    "reasoningEffort": "xhigh",
+    "auditModel": null,
+    "auditReasoningEffort": "xhigh",
+    "searchModel": null,
+    "searchReasoningEffort": "none",
+    "promptFiles": [
+      "prompts/direction.md",
+      "prompts/game-primer.md"
+    ],
+    "auditPromptFiles": [
+      "prompts/memory-audit.md",
+      "prompts/game-primer.md"
+    ],
+    "auditLogChars": 40000,
+    "decisionLogChars": 40000,
+    "searchPromptFile": "prompts/memory-search.md",
+    "thresholds": [
+      0.5,
+      0.9
+    ],
+    "maxOutputTokens": 32768,
+    "maxToolRounds": 8,
+    "searchChunkChars": 40000,
+    "searchSampleChars": 40000,
+    "digestRounds": 12
+  }
+}

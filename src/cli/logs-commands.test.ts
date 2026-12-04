@@ -91,4 +91,14 @@ describe("configuredSecrets", () => {
 
     expect(secrets).toEqual([]);
   });
+
+  it("adds no key for a config with a null apiKeyEnv, and still returns the keys of the others", async () => {
+    await writeConfig("agent.strata.json", { backend: "strata", apiKeyEnv: null });
+    await writeConfig("agent.one.json", { apiKeyEnv: KEY_ONE });
+    setEnv(KEY_ONE, "test-key-one");
+
+    const secrets = await configuredSecrets(dir);
+
+    expect(secrets).toEqual(["test-key-one"]);
+  });
 });

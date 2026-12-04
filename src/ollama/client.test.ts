@@ -597,7 +597,9 @@ describe("OllamaClient streaming", () => {
   });
 
   it("reports null content and thinking when no text arrived", async () => {
-    const { client } = clientWith([streamResponse(streamedFinal.replace('"content":"ok"', '"content":""'), NDJSON_STREAM)]);
+    const { client } = clientWith([
+      streamResponse(streamedFinal.replace('"content":"ok"', '"content":""'), NDJSON_STREAM),
+    ]);
     const result = await client.complete(streamed);
     expect(result.content).toBeNull();
     expect(result.reasoning).toBeNull();
@@ -608,7 +610,10 @@ describe("OllamaClient streaming", () => {
       '{"message":{"role":"assistant","content":"partial"},"done":false}',
       '{"error":"upstream"}',
     );
-    const { client, sleeps } = clientWith([streamResponse(failing, NDJSON_STREAM), streamResponse(streamedFinal, NDJSON_STREAM)]);
+    const { client, sleeps } = clientWith([
+      streamResponse(failing, NDJSON_STREAM),
+      streamResponse(streamedFinal, NDJSON_STREAM),
+    ]);
     const deltas: ChatDelta[] = [];
     const result = await client.complete(streamed, undefined, (delta) => {
       deltas.push(delta);
@@ -623,7 +628,10 @@ describe("OllamaClient streaming", () => {
 
   it("scrubs the key from a mid-stream error", async () => {
     const failing = ndjson(`{"error":"bad key ${SECRET}"}`);
-    const { client, sleeps } = clientWith([streamResponse(failing, NDJSON_STREAM), streamResponse(streamedFinal, NDJSON_STREAM)]);
+    const { client, sleeps } = clientWith([
+      streamResponse(failing, NDJSON_STREAM),
+      streamResponse(streamedFinal, NDJSON_STREAM),
+    ]);
     const result = await client.complete(streamed);
     expect(result.content).toBe("ok");
     expect(sleeps).toHaveLength(1);
@@ -631,7 +639,10 @@ describe("OllamaClient streaming", () => {
 
   it("retries a stream that ends without its done line", async () => {
     const early = ndjson('{"message":{"role":"assistant","content":"x"},"done":false}');
-    const { client, sleeps } = clientWith([streamResponse(early, NDJSON_STREAM), streamResponse(streamedFinal, NDJSON_STREAM)]);
+    const { client, sleeps } = clientWith([
+      streamResponse(early, NDJSON_STREAM),
+      streamResponse(streamedFinal, NDJSON_STREAM),
+    ]);
     const result = await client.complete(streamed);
     expect(result.content).toBe("ok");
     expect(sleeps).toHaveLength(1);
@@ -670,7 +681,10 @@ describe("OllamaClient streaming", () => {
 
   it("stops at once when the caller aborts mid-stream", async () => {
     const controller = new AbortController();
-    const fetchFn = abortableFetch(ndjson('{"message":{"role":"assistant","content":"a"},"done":false}'), "application/x-ndjson");
+    const fetchFn = abortableFetch(
+      ndjson('{"message":{"role":"assistant","content":"a"},"done":false}'),
+      "application/x-ndjson",
+    );
     const client = new OllamaClient({
       apiKey: SECRET,
       requestTimeoutMs: 5000,
