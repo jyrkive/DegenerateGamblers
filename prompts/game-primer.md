@@ -8,7 +8,7 @@
 - Each floor is a fixed sequence of rooms: encounters (blackjack duels), events, shops, and rewards of a Unique Chip or Lucky Charm. Sometimes you pick one of several rooms ("Pick your poison"). The floor's last room is a boss.
 - You win the run by beating the boss of the final floor. Winning the run ends it with a victory screen.
 - You lose the run when your HP reaches 0: "The house always wins... Better luck next time."
-- Before a run you choose a starting deck (for example a Full Deck of 52 cards, a Random deck of 13 random cards, Red (Hearts and Diamonds), Black (Clubs and Spades), or a Nothing Deck whose starting cards have no blackjack effect), and a difficulty chip ("Place your bet"). Each difficulty chip includes the ones below it:
+- Before a run the harness chooses a starting deck (for example a Full Deck of 52 cards, a Random deck of 13 random cards, Red (Hearts and Diamonds), Black (Clubs and Spades), or a Nothing Deck whose starting cards have no blackjack effect), and a difficulty chip ("Place your bet"). Each difficulty chip includes the ones below it:
   1. Play It Safe: standard rules.
   2. Double Down!: Advantage is harder to get, and bosses have Lucky Charms.
   3. Triple Down!: you start each encounter with a random Minor Arcana 5 (a cursed card) in your draw pile.
