@@ -20,6 +20,8 @@ export interface CreateArtifactsOptions {
   // 1-based index of the run within this invocation.
   runIndex: number;
   model: string;
+  // The split run this run continues (agent --continue). Absent for a new game.
+  continues?: string;
 }
 
 // The run folder name, which is also the run's id in the log database: UTC timestamp as yyyymmddThhmmssZ, then the
@@ -55,6 +57,7 @@ export class RunArtifacts implements RunRecorder, RunEventStore {
       startedAt: options.now,
       model: options.model,
       framesDir: join(dir, "frames"),
+      continues: options.continues ?? null,
     });
     return new RunArtifacts(options.store, id, dir);
   }

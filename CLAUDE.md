@@ -31,6 +31,7 @@ npm run cli -- event-test --room <id> [--chips <n>] [--add-card <id>]... [--seed
 npm run cli -- agent [--config <path>] [--runs <n>] [--stub-model first|random]       # the real agent run (config/agent.json = Ollama Cloud)
 npm run cli -- agent --config config/agent.openrouter.json                            # the OpenRouter backend
 npm run cli -- agent --config config/agent.memtest.json                               # the DeepSeek backend, scratch profile
+npm run cli -- agent --continue [<run id>] [--config <path>]                           # carry on a run that ended `split` (split mode, config/agent.strata.json)
 npm run cli -- agent --config config/agent.strata.json                                # the Strata backend, a local model (Strata must be running)
 npm run cli -- view <run id> [--port <n>]                                              # replay a stored run (no game)
 npm run cli -- memory view [--port <n>]                                                # browse the agents' memories in a browser (no game)
@@ -39,7 +40,7 @@ npm run cli -- repl list|show <name>|forget <name>|clear [--config <path> | --da
 npm run cli -- runs list                                                               # the runs in output/logs.sqlite
 npm run cli -- runs export <run id> [--out <dir>]                                      # a run as config/turns/events/records/summary files
 npm run cli -- import-logs                                                             # import the old per-run files into output/logs.sqlite
-.\scripts\launch.ps1 [-Config <path>]                                                 # agent run + viewer opened in Firefox
+.\scripts\launch.ps1 [-Config <path>] [-Continue]                                                 # agent run + viewer opened in Firefox
 ```
 
 Room ids for `event-test` come from the bridge's `dev_list_rooms`. `--stub-model` runs the agent loop without a model backend. `config/agent.json` is the default (the Ollama Cloud backend) and the user changes its model often, so nothing may depend on which model it names; `config/agent.openrouter.json` is the OpenRouter/Xiaomi one, `config/agent.memtest.json` the DeepSeek one (a scratch profile with every deck unlocked) and `config/agent.strata.json` the Strata one (a local model: start it first with `strata launch --preset "Qwen4-35B-A3B"`).

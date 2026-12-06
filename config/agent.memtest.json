@@ -8,6 +8,7 @@
   "apiKeyEnv": "DEEPSEEK_API_KEY",
   "envFile": ".env",
   "summarizeAtTokens": 120000,
+  "split": { "enabled": false, "graceTokens": 32768 },
   "summaryMaxOutputTokens": 16384,
   "summaryPromptFile": "prompts/summarize.md",
   "summaryMemoryPromptFile": "prompts/summarize-memory.md",

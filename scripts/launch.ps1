@@ -18,6 +18,9 @@
 .PARAMETER NoBrowser
     Does not open the viewer page. The viewer still runs.
 
+.PARAMETER Continue
+    Carries on the latest run that ended `split` (agent --continue). Needs a config with split mode.
+
 .PARAMETER Browser
     The browser the viewer page opens in. It must exist unless -NoBrowser is given.
 
@@ -35,6 +38,8 @@ param(
     [string]$Config,
 
     [switch]$NoBrowser,
+
+    [switch]$Continue,
 
     [string]$Browser = 'F:\FirefoxPortable\FirefoxPortable.exe'
 )
@@ -71,6 +76,10 @@ if ($PSBoundParameters.ContainsKey('ProfileName')) {
 }
 if (-not [string]::IsNullOrWhiteSpace($Config)) {
     $npmArgs += @('--config', $configPath)
+}
+
+if ($Continue) {
+    $npmArgs += '--continue'
 }
 
 $job = $null

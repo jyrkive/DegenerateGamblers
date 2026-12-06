@@ -21,6 +21,7 @@ import { loadEnvFileIfPresent } from "./env.js";
 import { backendLabel, createModel } from "./model.js";
 import type { RunOutcome } from "./outcome.js";
 import { runAgentRun, type RunSummary } from "./loop.js";
+import { checkSplitOptions, resolveContinuation, type Continuation } from "./split.js";
 import { alwaysMemoriesSection, buildSystemPrompt, memoryIndexSection, restoredEnvSection } from "./prompt.js";
 import { EnvStore } from "../repl/env-store.js";
 import { probeSandbox } from "../repl/sandbox.js";
@@ -70,6 +71,17 @@ export async function runAgent(options: AgentOptions): Promise<number> {
   }
 
   const logs = LogStore.open(LOGS_DB_PATH, setup.apiKey === "" ? [] : [setup.apiKey]);
+  let continuation: Continuation | null = null;
+  if (options.continueRun !== undefined) {
+    try {
+      continuation = resolveContinuation(logs, options.continueRun, setup.config.profile);
+    } catch (error: unknown) {
+      logs.close();
+      console.error(`${errorText(error)} (no game was launched)`);
+      return EXIT_USAGE;
+    }
+    console.log(`continuing split run ${continuation.runId}`);
+  }
   const hub = new ViewerHub("live");
   let server: ViewerServer | null = null;
   if (setup.config.viewer.enabled) {
@@ -106,7 +118,7 @@ export async function runAgent(options: AgentOptions): Promise<number> {
   try {
     let exitCode = 0;
     for (let runIndex = 1; runIndex <= setup.runs; runIndex += 1) {
-      const outcome = await runOnce(setup, logs, memory, env, choices, runIndex, controller.signal, hub, (game) => {
+      const outcome = await runOnce(setup, logs, memory, env, choices, continuation, runIndex, controller.signal, hub, (game) => {
         current.game = game;
       });
       exitCode = Math.max(exitCode, exitCodeOf(outcome));
@@ -163,6 +175,12 @@ export function memoryPromptText(store: MemoryStore): string {
 async function prepareSetup(options: AgentOptions): Promise<AgentSetup> {
   const configPath = options.configPath === undefined ? DEFAULT_CONFIG_PATH : resolve(options.configPath);
   const loaded = await loadAgentConfig(configPath);
+  checkSplitOptions({
+    splitEnabled: loaded.split.enabled,
+    runs: options.runs,
+    maxDecisions: options.maxDecisions,
+    continueRun: options.continueRun,
+  });
   const config: AgentConfig = {
     ...loaded,
     profile: options.profile ?? loaded.profile,
@@ -186,7 +204,9 @@ async function prepareSetup(options: AgentOptions): Promise<AgentSetup> {
   if (options.stubModel === undefined) {
     apiKey = apiKeyOf(config);
     if (config.backend === "strata") {
-      console.log(await checkStrataStartup(config.summarizeAtTokens));
+      // A split run's history can grow by its grace before the summary, so the context must hold that too.
+      const grace = config.split.enabled ? config.split.graceTokens : 0;
+      console.log(await checkStrataStartup(config.summarizeAtTokens, globalThis.fetch, grace));
     }
   }
   // {maxTextChars} in a prompt file is the memory text limit, so the agent is told the real number.
@@ -237,10 +257,12 @@ function apiKeyOf(config: AgentConfig): string {
 }
 
 // The startup check of a Strata run (architecture.md section 5.18). Returns the line to log about the server. Throws a
-// SetupError when nothing answers, or when summarizeAtTokens is not below the server's context.
+// SetupError when nothing answers, or when summarizeAtTokens plus graceTokens (0 when split runs are off) is not below the
+// server's context.
 export async function checkStrataStartup(
   summarizeAtTokens: number,
   fetchFn: typeof fetch = globalThis.fetch,
+  graceTokens = 0,
 ): Promise<string> {
   const origin = new URL(STRATA_BASE_URL).origin;
   let server: StrataServerInfo;
@@ -251,9 +273,15 @@ export async function checkStrataStartup(
       `nothing answers at ${origin}; start Strata (strata launch --preset "Qwen4-35B-A3B") and run again (${errorText(error)})`,
     );
   }
-  if (server.contextTokens !== null && summarizeAtTokens >= server.contextTokens) {
+  const limit = summarizeAtTokens + graceTokens;
+  if (server.contextTokens !== null && limit >= server.contextTokens) {
+    const reached =
+      graceTokens === 0
+        ? `summarizeAtTokens is ${String(summarizeAtTokens)}`
+        : `summarizeAtTokens ${String(summarizeAtTokens)} plus split.graceTokens ${String(graceTokens)} is ${String(limit)}`;
+    const lower = graceTokens === 0 ? "summarizeAtTokens" : "summarizeAtTokens or split.graceTokens";
     throw new SetupError(
-      `summarizeAtTokens is ${String(summarizeAtTokens)}, which is not below the Strata server's context of ${String(server.contextTokens)} tokens; lower summarizeAtTokens in the config`,
+      `${reached}, which is not below the Strata server's context of ${String(server.contextTokens)} tokens; lower ${lower} in the config`,
     );
   }
   const models = server.modelIds.length === 0 ? "none listed" : server.modelIds.join(", ");
@@ -267,6 +295,7 @@ async function runOnce(
   memory: MemoryStore | null,
   env: EnvStore,
   choices: ChoiceHistory | null,
+  continuation: Continuation | null,
   runIndex: number,
   signal: AbortSignal,
   hub: ViewerHub,
@@ -282,6 +311,7 @@ async function runOnce(
     now: startedAt,
     runIndex,
     model: config.model,
+    ...(continuation === null ? {} : { continues: continuation.runId }),
   });
   console.log(
     `run ${String(runIndex)} of ${String(setup.runs)}: backend ${config.backend}, profile ${config.profile}${config.freshProfile ? " (fresh)" : ""}, ` +
@@ -377,6 +407,7 @@ async function runOnce(
         onChoicePicks: (picks) => {
           logs.writeChoicePicks([artifacts.id], picks);
         },
+        continuation,
       });
     } catch (error: unknown) {
       if (!isBridgeFailure(error)) {
@@ -507,6 +538,10 @@ function exitCodeOf(outcome: RunOutcome): number {
     case "bridge_error":
     case "repl_idle":
       return 1;
+    case "split":
+      return 0;
+    case "save_mismatch":
+      return EXIT_USAGE;
     case "interrupted":
       return EXIT_INTERRUPTED;
   }

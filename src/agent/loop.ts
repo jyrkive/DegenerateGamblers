@@ -71,6 +71,7 @@ import { actLogEntries, codeFinishedEvent } from "./script-view.js";
 import { chooseDeck, chooseDifficulty, chooseWeightedDeck, type SetupChoice } from "./setup.js";
 import { RoundStatsTracker } from "./stats.js";
 import { RUN_CODE, runCodeTool } from "./tool.js";
+import type { Continuation, SplitRecord } from "./split.js";
 
 // Waits after a timed-out act or wait before the run gives up on the bridge.
 export const STALL_RETRIES = 3;
@@ -236,6 +237,8 @@ export interface AgentLoopDeps {
   directionPrompts: DirectionPrompts | null;
   // The REPL's environment store and its sandbox limits (config.repl). The caller opens the store and closes it.
   repl: { store: EnvStore; limits: ReplLimits };
+  // The split run this run continues (agent --continue). Null or absent for a new game.
+  continuation?: Continuation | null;
 }
 
 export function runAgentRun(deps: AgentLoopDeps): Promise<RunSummary> {
@@ -365,6 +368,14 @@ class AgentRun {
   private countedSeq = -1;
   // Set once a reply reports prompt tokens at or above summarizeAtTokens. The summary runs before the next move.
   private summarizeDue = false;
+  // Set once a reply reports prompt tokens at or above summarizeAtTokens in a split run. The next room pick is the save point.
+  private splitDue = false;
+  // Set at the save point: a room pick was accepted while splitDue. The run stops at its next turn (splitRun).
+  private splitReady = false;
+  // The split run this run continues, until its first decision has its history. The harness presses continue on the title
+  // for it, once (continuePressed).
+  private continuation: Continuation | null;
+  private continuePressed = false;
   // Set once a direction threshold is crossed. The direction is asked at the next move, unless a summary runs first.
   private directionDue = false;
   // The seq of the last round before the last direction given (0 for none): the statistics report counts from it.
@@ -405,6 +416,7 @@ class AgentRun {
     this.viewer = deps.viewer ?? noopViewerSink;
     this.systemMessage = { role: "system", content: deps.systemPrompt };
     this.history = [this.systemMessage];
+    this.continuation = deps.continuation ?? null;
     this.indexAtStart = deps.memory === null ? null : memoryIndexSection(deps.memory.store.list());
     this.stats = new RoundStatsTracker({ persist: (record) => deps.artifacts.appendRecord(record) });
     this.direction = this.directionState(deps);
@@ -605,6 +617,9 @@ class AgentRun {
       if (ended !== null) {
         return this.endRun(ended);
       }
+      if (this.splitReady) {
+        return this.splitRun(observation);
+      }
       const limit = await this.stateStop(observation);
       if (limit !== null) {
         return limit;
@@ -612,6 +627,15 @@ class AgentRun {
       const decision = observation.decision;
       if (decision === null) {
         return this.dumpAndStop("the settled observation has no decision", observation);
+      }
+      if (observation.phase === "title" && this.deps.config.split.enabled) {
+        const title = await this.titleTurn(observation, decision);
+        if (!title.ok) {
+          return title.stop;
+        }
+        if (title.value) {
+          continue;
+        }
       }
       if (observation.phase === "deck_selection" && this.deps.config.startingDeck.mode !== "model") {
         const setup = await this.chooseSetup(observation, decision);
@@ -623,7 +647,10 @@ class AgentRun {
       this.setupActions = 0;
       const setupText = this.takePendingSetup();
       let loaded: string[];
-      if (this.summarizeDue) {
+      const continuation = this.continuation;
+      if (continuation !== null) {
+        loaded = this.resumeHistory(continuation, observation, setupText);
+      } else if (this.summarizeDue) {
         const summary = await this.summarizeHistory(observation);
         if (!summary.ok) {
           return summary.stop;
@@ -662,7 +689,7 @@ class AgentRun {
     if (floor !== null) {
       return floor;
     }
-    if (this.decisions >= this.deps.config.maxDecisions) {
+    if (this.decisionLimitReached()) {
       return { outcome: "max_decisions", message: `reached ${String(this.decisions)} accepted actions` };
     }
     if (observation.decision !== null && observation.decision.actions.length === 0) {
@@ -952,10 +979,109 @@ class AgentRun {
     }
   }
 
+  // The split at the save point (split.ts): the history is summarized, and the handoff record goes to the run's records. The
+  // run then stops with the split outcome; a later invocation continues the saved game from that record.
+  private async splitRun(observation: Observation): Promise<Stop> {
+    const summary = await this.summarizeHistory(observation);
+    if (!summary.ok) {
+      return summary.stop;
+    }
+    const record: SplitRecord = {
+      kind: "split",
+      summary: summary.value,
+      direction: this.directions.at(-1) ?? null,
+      lastScriptOutput: this.lastScriptOutput,
+      summaries: this.summaries,
+    };
+    await this.deps.artifacts.appendRecord(record);
+    this.notice(`split after decision #${String(observation.seq)}: the run stops here; agent --continue carries it on`, observation.seq);
+    return { outcome: "split", message: `split after ${String(this.decisions)} accepted actions; continue with agent --continue` };
+  }
+
+  // The title of a split run. A continuation presses continue, once, so the saved game loads; a new game leaves its new_game
+  // to the model. A save the title offers is never overwritten by a new game, and a continuation with no save to load is a
+  // mismatch. Returns true when the harness pressed continue.
+  private async titleTurn(observation: Observation, decision: Decision): Promise<Step<boolean>> {
+    const offered = decision.actions.find((action) => action.id === "continue");
+    const offers = decision.actions.map((action) => action.id).join(", ");
+    const { continuation } = this;
+    if (continuation === null) {
+      if (offered !== undefined) {
+        return saveMismatch(
+          `the profile ${this.deps.config.profile} has a saved game to continue, and this run would start a new game over it; continue the split run with agent --continue`,
+        );
+      }
+      return { ok: true, value: false };
+    }
+    if (this.continuePressed || offered === undefined) {
+      return saveMismatch(
+        `split run ${continuation.runId} has no saved game to continue: the title offers ${offers}`,
+      );
+    }
+    this.continuePressed = true;
+    const outcome = await this.act(offered.id);
+    const settled = await this.harnessOutcome(
+      observation,
+      offered.id,
+      offered.label,
+      `continues split run ${continuation.runId}`,
+      outcome,
+    );
+    if (!settled.ok) {
+      return { ok: false, stop: settled.stop };
+    }
+    return { ok: true, value: true };
+  }
+
+  // The outcome of an act the harness made: the setup event and the log line when it was taken, then the settle after it. A
+  // refusal, a timeout or a bridge failure is handled as on the deck screen.
+  private async harnessOutcome(
+    observation: Observation,
+    actionId: string,
+    label: string,
+    reason: string,
+    outcome: ActAttempt,
+  ): Promise<Step<Observation>> {
+    switch (outcome.kind) {
+      case "ok":
+        this.emit({ type: "setup", seq: observation.seq, actionId, label, reason });
+        this.deps.log(`#${String(observation.seq)} ${observation.phase} -> ${actionId} (harness: ${reason})`);
+        return this.settleFrom(outcome.observation);
+      case "refused":
+        return {
+          ok: false,
+          stop: { outcome: "agent_error", message: `the harness could not take ${actionId}: ${outcome.refusal}: ${outcome.text}` },
+        };
+      case "timeout":
+        return this.recoverStall(outcome.error, `act ${actionId}`);
+      case "failed":
+        return { ok: false, stop: { outcome: "bridge_error", message: describe(outcome.error) } };
+    }
+  }
+
+  // The history of a continuation's first decision: the summary the split run stopped with, as a summary reset gives it. The
+  // record's latest direction and last script output are the ones the reset repeats, and its summary count carries on.
+  private resumeHistory(continuation: Continuation, observation: Observation, setup: string | null): string[] {
+    const { record } = continuation;
+    this.continuation = null;
+    this.summaries = record.summaries;
+    this.lastScriptOutput = record.lastScriptOutput;
+    if (record.direction !== null) {
+      this.directions.push(record.direction);
+    }
+    return this.resetHistory(record.summary, observation, setup, null, continuation.runId);
+  }
+
   // The history after a summary: the single message that holds the summary, the last script output, the latest direction,
   // the index when it changed, the memories due now, the setup, and the final prompt (null outside the final turn). Returns
-  // the paths of the memories auto-loaded for it.
-  private resetHistory(summary: string, observation: Observation, setup: string | null, finalPrompt: string | null): string[] {
+  // the paths of the memories auto-loaded for it. continuedFrom is the split run a continuation starts from, for the notice.
+  private resetHistory(
+    summary: string,
+    observation: Observation,
+    setup: string | null,
+    finalPrompt: string | null,
+    continuedFrom: string | null = null,
+  ): string[] {
     this.memoryLoaded.clear();
     const recalled = this.recall(observation);
     const latest = this.directions.at(-1);
@@ -976,10 +1102,12 @@ class AgentRun {
     this.queued = [];
     this.lastScriptOutput = null;
     this.summarizeDue = false;
+    this.splitDue = false;
     this.directionDue = false;
     this.latestSummary = summary;
     this.direction?.trigger.resetSegment();
-    this.notice(`summary ${String(this.summaries)} written; the history was replaced before decision #${String(observation.seq)}`, observation.seq);
+    const origin = continuedFrom === null ? `summary ${String(this.summaries)} written` : `continued from run ${continuedFrom}`;
+    this.notice(`${origin}; the history was replaced before decision #${String(observation.seq)}`, observation.seq);
     return recalled.paths;
   }
 
@@ -1019,7 +1147,16 @@ class AgentRun {
       const reply: Reply = { base, result: called.value };
       if (kind !== "summary") {
         const promptTokens = promptTokensOf(reply.result, messages);
+        const split = config.split;
         if (promptTokens >= config.summarizeAtTokens) {
+          if (split.enabled) {
+            this.splitDue = true;
+          } else {
+            this.summarizeDue = true;
+          }
+        }
+        // A split run that has no room pick in time summarizes in the run, so its history cannot outgrow the context.
+        if (split.enabled && promptTokens >= config.summarizeAtTokens + split.graceTokens) {
           this.summarizeDue = true;
         }
         if (this.direction?.trigger.update(promptTokens) === true) {
@@ -1071,6 +1208,10 @@ class AgentRun {
         this.logMove({ seq: before.seq, phase: before.phase, label, log: attempt.log });
         this.decisions += 1;
         this.consecutiveRejections = 0;
+        if (this.splitDue && before.phase === "room_choice" && actionId.startsWith("room:")) {
+          // The game saves when a room is picked, so the room pick is where a split can resume from.
+          this.splitReady = true;
+        }
         this.emit({ type: "answer", seq: before.seq, actionId, label, invalid: null });
         this.emit({
           type: "act_result",
@@ -1133,15 +1274,21 @@ class AgentRun {
     if (this.stop !== null) {
       return;
     }
-    if (this.decisions >= this.deps.config.maxDecisions) {
+    if (this.decisionLimitReached()) {
       this.stop = { outcome: "max_decisions", message: `reached ${String(this.decisions)} accepted actions` };
       return;
     }
     this.stop = this.floorLimitStop(observation);
   }
 
-  // What the REPL may do now: nothing during a summary, and nothing while the harness chooses the deck. The final turn's
-  // action is always allowed.
+  // Whether the maxDecisions limit (null: none) has been reached.
+  private decisionLimitReached(): boolean {
+    const limit = this.deps.config.maxDecisions;
+    return limit !== null && this.decisions >= limit;
+  }
+
+  // What the REPL may do now: nothing during a summary, and nothing while the harness chooses the deck or continues the
+  // saved game. The final turn's action is always allowed.
   private blockedReason(): string | null {
     if (this.mode === "summary") {
       return "no actions during a summary";
@@ -1153,15 +1300,19 @@ class AgentRun {
     if (observation.phase === "deck_selection" && this.deps.config.startingDeck.mode !== "model") {
       return "the harness chooses the deck";
     }
+    if (observation.phase === "title" && this.continuation !== null) {
+      return "the harness continues the saved game";
+    }
     return null;
   }
 
-  // The run's end as the REPL sees it: stopped once the loop has stopped the run, over once the game has ended.
+  // The run's end as the REPL sees it: stopped once the loop has stopped the run, over once the game has ended. A room pick
+  // that is the save point of a split ends the script in play, so the summary of the split can run (splitRun).
   private runEnd(): RunEnd | null {
     if (this.mode === "final" && !this.finalDone) {
       return null;
     }
-    if (this.stop !== null || this.isAborted()) {
+    if (this.stop !== null || this.isAborted() || (this.mode === "play" && this.splitReady)) {
       return { kind: "stopped" };
     }
     const phase = this.observation?.phase;
@@ -1608,24 +1759,10 @@ class AgentRun {
     const { id: actionId, label } = choice.action;
     this.setupStage = this.setupStage === "deck" ? "difficulty" : "deck";
     const outcome = await this.act(actionId);
-    switch (outcome.kind) {
-      case "ok":
-        if (actionId !== "confirm_deck") {
-          this.pendingSetup.push(label);
-        }
-        this.emit({ type: "setup", seq: observation.seq, actionId, label, reason: choice.reason });
-        this.deps.log(`#${String(observation.seq)} ${observation.phase} -> ${actionId} (harness: ${choice.reason})`);
-        return this.settleFrom(outcome.observation);
-      case "refused":
-        return {
-          ok: false,
-          stop: { outcome: "agent_error", message: `the harness could not take ${actionId}: ${outcome.refusal}: ${outcome.text}` },
-        };
-      case "timeout":
-        return this.recoverStall(outcome.error, `act ${actionId}`);
-      case "failed":
-        return { ok: false, stop: { outcome: "bridge_error", message: describe(outcome.error) } };
+    if (outcome.kind === "ok" && actionId !== "confirm_deck") {
+      this.pendingSetup.push(label);
     }
+    return this.harnessOutcome(observation, actionId, label, choice.reason, outcome);
   }
 
   private async act(actionId: string): Promise<ActAttempt> {
@@ -1693,14 +1830,20 @@ class AgentRun {
     this.costUsd += usage.costUsd;
   }
 
+  // Whether the maxCostUsdPerRun limit (null: none) has been reached.
   private overBudget(): boolean {
-    return this.costUsd >= this.deps.config.maxCostUsdPerRun;
+    const limit = this.deps.config.maxCostUsdPerRun;
+    return limit !== null && this.costUsd >= limit;
   }
 
   private budgetStop(): Stop {
+    const limit = this.deps.config.maxCostUsdPerRun;
+    if (limit === null) {
+      throw new Error("the budget stop was asked with no cost limit");
+    }
     return {
       outcome: "budget",
-      message: `cost ${formatUsd(this.costUsd)} reached the limit of ${formatUsd(this.deps.config.maxCostUsdPerRun)}`,
+      message: `cost ${formatUsd(this.costUsd)} reached the limit of ${formatUsd(limit)}`,
     };
   }
 
@@ -1995,6 +2138,11 @@ function finalRunOf(run: RunState | null): FinalRun | null {
     chips: run.chips,
     encounterCount: run.encounterCount,
   };
+}
+
+// The step that stops a split run because its saved game and its handoff record do not match (outcome save_mismatch).
+function saveMismatch<T>(message: string): Step<T> {
+  return { ok: false, stop: { outcome: "save_mismatch", message } };
 }
 
 function floorStop(limit: number): Stop {

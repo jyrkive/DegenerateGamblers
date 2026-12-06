@@ -89,4 +89,11 @@ export const LOG_MIGRATIONS: readonly Migration[] = [
       )`,
     ],
   },
+  {
+    version: 3,
+    statements: [
+      // The run a continuation (agent --continue) carries on from. Null for every other run.
+      `ALTER TABLE runs ADD COLUMN continues TEXT`,
+    ],
+  },
 ];

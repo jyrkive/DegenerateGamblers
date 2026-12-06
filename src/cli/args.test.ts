@@ -281,6 +281,26 @@ describe("parseCliArgs agent", () => {
     expect(() => parseCliArgs(["agent", "--stub-model", "smart"])).toThrow(/--stub-model must be one of/);
     expect(() => parseCliArgs(["agent", "--dev"])).toThrow(/unknown option "--dev"/);
   });
+
+  it("parses --continue with a run id, without one, and before another flag", () => {
+    expect(parseCliArgs(["agent", "--continue", "20261206T101010Z-1"])).toMatchObject({
+      kind: "agent",
+      options: { continueRun: "20261206T101010Z-1" },
+    });
+    expect(parseCliArgs(["agent", "--continue"])).toMatchObject({
+      kind: "agent",
+      options: { continueRun: null },
+    });
+    expect(parseCliArgs(["agent", "--continue", "--runs", "1"])).toMatchObject({
+      kind: "agent",
+      options: { continueRun: null, runs: 1 },
+    });
+  });
+
+  it("leaves continueRun unset when --continue is not given", () => {
+    const parsed = parseCliArgs(["agent"]);
+    expect(parsed.kind === "agent" && "continueRun" in parsed.options).toBe(false);
+  });
 });
 
 describe("parseCliArgs view", () => {

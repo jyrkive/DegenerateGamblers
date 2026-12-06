@@ -19,6 +19,8 @@ export interface NewRun {
   startedAt: Date;
   model: string | null;
   framesDir: string | null;
+  // The split run this run carries on from (agent --continue), when it is a continuation.
+  continues?: string | null;
 }
 
 // A run as stored. The JSON payloads are decoded; null when the run has none.
@@ -30,6 +32,7 @@ export interface RunRecord {
   model: string | null;
   outcome: string | null;
   framesDir: string | null;
+  continues: string | null;
   config: unknown;
   summary: unknown;
   debug: unknown;
@@ -41,6 +44,8 @@ export interface RunListItem {
   startedAt: string;
   outcome: string | null;
   model: string | null;
+  // The split run this run continues, when it is a continuation.
+  continues: string | null;
   // Decisions of an agent run (its observation events); the actions taken by a smoke or event-test run.
   decisions: number;
 }
@@ -155,6 +160,7 @@ interface RunRow {
   model: string | null;
   outcome: string | null;
   framesDir: string | null;
+  continues: string | null;
   config: Uint8Array | null;
   summary: Uint8Array | null;
   debug: Uint8Array | null;
@@ -166,6 +172,7 @@ interface ListRow {
   startedAt: string;
   outcome: string | null;
   model: string | null;
+  continues: string | null;
   decisions: number;
 }
 
@@ -204,12 +211,13 @@ export class LogStore {
   }
 
   createRun(run: NewRun): void {
-    this.prepare("INSERT INTO runs (id, kind, started_at, model, frames_dir) VALUES (?, ?, ?, ?, ?)").run(
+    this.prepare("INSERT INTO runs (id, kind, started_at, model, frames_dir, continues) VALUES (?, ?, ?, ?, ?, ?)").run(
       run.id,
       run.kind,
       run.startedAt.toISOString(),
       run.model,
       run.framesDir,
+      run.continues ?? null,
     );
   }
 
@@ -321,7 +329,7 @@ export class LogStore {
 
   readRun(runId: string): RunRecord | null {
     const row = this.prepare(
-      "SELECT id, kind, started_at AS startedAt, ended_at AS endedAt, model, outcome, frames_dir AS framesDir, config, summary, debug FROM runs WHERE id = ?",
+      "SELECT id, kind, started_at AS startedAt, ended_at AS endedAt, model, outcome, frames_dir AS framesDir, continues, config, summary, debug FROM runs WHERE id = ?",
     ).get(runId) as RunRow | undefined;
     if (row === undefined) {
       return null;
@@ -334,6 +342,7 @@ export class LogStore {
       model: row.model,
       outcome: row.outcome,
       framesDir: row.framesDir,
+      continues: row.continues,
       config: decodeBlob(row.config),
       summary: decodeBlob(row.summary),
       debug: decodeBlob(row.debug),
@@ -344,6 +353,7 @@ export class LogStore {
   listRuns(): RunListItem[] {
     const rows = this.prepare(
       `SELECT r.id AS id, r.kind AS kind, r.started_at AS startedAt, r.outcome AS outcome, r.model AS model,
+         r.continues AS continues,
          CASE WHEN r.kind = 'agent'
            THEN (SELECT COUNT(*) FROM events e WHERE e.run_id = r.id AND e.type = 'observation')
            ELSE (SELECT COUNT(*) FROM records c WHERE c.run_id = r.id AND c.kind = 'action')
@@ -356,8 +366,33 @@ export class LogStore {
       startedAt: row.startedAt,
       outcome: row.outcome,
       model: row.model,
+      continues: row.continues,
       decisions: row.decisions,
     }));
+  }
+
+  // Whether some run continues the given run.
+  hasContinuation(runId: string): boolean {
+    return this.prepare("SELECT 1 FROM runs WHERE continues = ?").get(runId) !== undefined;
+  }
+
+  // The newest agent run that stopped at a split and that no run has continued yet, or null when there is none.
+  latestOpenSplitRun(): { id: string } | null {
+    const row = this.prepare(
+      `SELECT r.id AS id FROM runs r
+       WHERE r.kind = 'agent' AND r.outcome = 'split'
+         AND NOT EXISTS (SELECT 1 FROM runs c WHERE c.continues = r.id)
+       ORDER BY r.started_at DESC LIMIT 1`,
+    ).get() as { id: string } | undefined;
+    return row ?? null;
+  }
+
+  // The body of the split record a run wrote when it stopped at a split (the last one, when there are several), or null.
+  readSplitRecord(runId: string): unknown {
+    const row = this.prepare("SELECT body FROM records WHERE run_id = ? AND kind = 'split' ORDER BY n DESC LIMIT 1").get(
+      runId,
+    ) as { body: Uint8Array } | undefined;
+    return row === undefined ? null : decompressJson(row.body);
   }
 
   // The JSON text of each event of a run, in order, exactly as stored (scrubbed).
@@ -414,9 +449,11 @@ export class LogStore {
     return rows;
   }
 
-  // The ids of the agent runs, oldest first.
+  // The ids of the agent runs, oldest first. A continuation is not listed: it is the same game as the run it continues.
   listAgentRuns(): { id: string }[] {
-    return this.prepare("SELECT id FROM runs WHERE kind = 'agent' ORDER BY started_at").all() as { id: string }[];
+    return this.prepare("SELECT id FROM runs WHERE kind = 'agent' AND continues IS NULL ORDER BY started_at").all() as {
+      id: string;
+    }[];
   }
 
   // How many times each starting deck was taken in agent runs, by deck id. A deck counts once per `setup` event that took

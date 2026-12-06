@@ -8,6 +8,7 @@ import { DEFAULT_REPL_CONFIG, replLimits, type AgentConfig } from "./config.js";
 import type { DirectionPrompts } from "./direction.js";
 import { runAgentRun, STALL_WAIT_MS, type RunSummary, type TurnRecord } from "./loop.js";
 import { CALL_RUN_CODE, finalReAsk, NEW_RUN, notRunText, SUMMARY_NUDGE } from "./prompt.js";
+import type { Continuation } from "./split.js";
 import {
   actOk,
   bridgeError,
@@ -44,6 +45,7 @@ interface RunOptions {
   finalTurnPrompt?: string;
   memory?: MemoryStore;
   directionPrompts?: DirectionPrompts;
+  continuation?: Continuation;
 }
 
 // Runs the loop against the scripted model and bridge, with the REPL session and its environment store for real.
@@ -75,6 +77,7 @@ async function runLoop(options: RunOptions): Promise<Run> {
       runId: "test-run",
       directionPrompts: options.directionPrompts ?? null,
       repl: { store: env, limits: replLimits(config.repl) },
+      continuation: options.continuation ?? null,
     });
     return { summary, model, bridge, recorder, sink, lines };
   } finally {
@@ -719,5 +722,131 @@ describe("runAgentRun: run_code events", () => {
     });
     const argumentsText = JSON.stringify({ code: "await hit();" });
     expect(eventsOf(run.sink, "reply")[0]).toMatchObject({ seq: 1, toolCallChars: RUN_CODE.length + argumentsText.length });
+  });
+});
+
+// A split run's config: the split is on, and the limits a split run must not have are off.
+const SPLIT_CONFIG: Partial<AgentConfig> = {
+  split: { enabled: true, graceTokens: 1000 },
+  summarizeAtTokens: 10,
+  maxDecisions: null,
+  maxCostUsdPerRun: null,
+};
+
+const SPLIT_RECORD: Continuation["record"] = {
+  kind: "split",
+  summary: "earlier summary",
+  direction: "go left",
+  lastScriptOutput: "old output",
+  summaries: 2,
+};
+
+function titleObservation(actionIds: readonly string[]): Observation {
+  return makeObservation(1, actionIds, { phase: "title" });
+}
+
+describe("runAgentRun: split runs", () => {
+  it("stops at the first room pick once the history is due, after summarizing it and writing the handoff record", async () => {
+    const run = await runLoop({
+      waits: [makeObservation(1, ["room:1", "room:2"], { phase: "room_choice" })],
+      acts: [actOk(makeObservation(2, ["hit"], { phase: "encounter" }))],
+      replies: [withUsage(runCodeReply("await room(1);"), { promptTokens: 20 }), reply("the summary text")],
+      config: SPLIT_CONFIG,
+    });
+    expect(run.summary.outcome).toBe("split");
+    expect(run.summary.summaries).toBe(1);
+    expect(run.bridge.acts).toEqual(["room:1"]);
+    expect(run.model.requests).toHaveLength(2);
+    expect(run.recorder.records).toEqual([
+      expect.objectContaining({
+        kind: "split",
+        summary: "the summary text",
+        direction: null,
+        summaries: 1,
+      }),
+    ]);
+  });
+
+  it("does not split at a room pick made before the history is due", async () => {
+    const run = await runLoop({
+      waits: [makeObservation(1, ["room:1"], { phase: "room_choice" })],
+      acts: [actOk(terminal(2, "run_won"))],
+      replies: [withUsage(runCodeReply("await room(1);"), { promptTokens: 5 })],
+      config: SPLIT_CONFIG,
+    });
+    expect(run.summary.outcome).toBe("won");
+    expect(run.recorder.records).toEqual([]);
+  });
+
+  it("summarizes in the run past the grace, keeps playing, and writes no record", async () => {
+    const run = await runLoop({
+      waits: [makeObservation(1, ["hit"])],
+      acts: [actOk(makeObservation(2, ["hit"])), actOk(terminal(3, "run_won"))],
+      replies: [
+        withUsage(runCodeReply("await hit();"), { promptTokens: 20 }),
+        reply("the summary text"),
+        runCodeReply("await hit();"),
+      ],
+      config: { ...SPLIT_CONFIG, split: { enabled: true, graceTokens: 5 } },
+    });
+    expect(run.summary.outcome).toBe("won");
+    expect(run.summary.summaries).toBe(1);
+    expect(run.recorder.records).toEqual([]);
+    expect(run.bridge.acts).toEqual(["hit", "hit"]);
+  });
+
+  it("lets a new game start on the title of a split run when the title offers no save", async () => {
+    const run = await runLoop({
+      waits: [titleObservation(["new_game"])],
+      acts: [actOk(terminal(2, "run_won"))],
+      replies: [runCodeReply("await new_game();")],
+      config: SPLIT_CONFIG,
+    });
+    expect(run.summary.outcome).toBe("won");
+    expect(run.bridge.acts).toEqual(["new_game"]);
+  });
+
+  it("stops with save_mismatch on a new game when the title offers a save to continue", async () => {
+    const run = await runLoop({
+      waits: [titleObservation(["continue", "new_game"])],
+      replies: [],
+      config: SPLIT_CONFIG,
+    });
+    expect(run.summary.outcome).toBe("save_mismatch");
+    expect(run.summary.message).toContain("agent --continue");
+    expect(run.bridge.acts).toEqual([]);
+    expect(run.model.requests).toHaveLength(0);
+  });
+
+  it("presses continue on the title, seeds the history from the record, and plays on", async () => {
+    const run = await runLoop({
+      waits: [titleObservation(["continue", "new_game"])],
+      acts: [actOk(makeObservation(2, ["hit"])), actOk(terminal(3, "run_won"))],
+      replies: [runCodeReply("await hit();")],
+      config: SPLIT_CONFIG,
+      continuation: { runId: "run-a", record: SPLIT_RECORD },
+    });
+    expect(run.summary.outcome).toBe("won");
+    expect(run.bridge.acts).toEqual(["continue", "hit"]);
+    expect(run.lines).toContain("continued from run run-a; the history was replaced before decision #2");
+    const first = requestAt(run, 0);
+    const text = JSON.stringify(first.messages);
+    expect(text).toContain("earlier summary");
+    expect(text).toContain("go left");
+    expect(text).toContain("old output");
+    expect(run.recorder.records).toEqual([]);
+  });
+
+  it("stops with save_mismatch when a continuation's title offers no save to continue", async () => {
+    const run = await runLoop({
+      waits: [titleObservation(["new_game"])],
+      replies: [],
+      config: SPLIT_CONFIG,
+      continuation: { runId: "run-a", record: SPLIT_RECORD },
+    });
+    expect(run.summary.outcome).toBe("save_mismatch");
+    expect(run.summary.message).toContain("run-a");
+    expect(run.bridge.acts).toEqual([]);
+    expect(run.model.requests).toHaveLength(0);
   });
 });

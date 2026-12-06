@@ -30,7 +30,7 @@ const USAGE = `usage:
                             [--add-charm <id>]... [--time-scale <factor>] [--animation-speed <factor>]
                             [--policy explore|first|random] [--seed <n>]
   npm run cli -- agent [--config <path>] [--runs <n>] [--profile <name>] [--max-decisions <n>]
-                       [--stub-model first|random] [--seed <n>]
+                       [--stub-model first|random] [--seed <n>] [--continue [<run id>]]
   npm run cli -- view <run id> [--port <n>]
   npm run cli -- replay-decision <run id> --seq <n> [--variants fresh,summary,full] [--repeat <n>]
                                  [--out <path>] [--dry-run] [--save-prompts] [--with-memory]

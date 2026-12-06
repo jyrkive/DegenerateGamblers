@@ -58,6 +58,7 @@ describe("LogStore runs", () => {
       model: "m",
       outcome: "run_lost",
       framesDir: null,
+      continues: null,
       config,
       summary: { outcome: "run_lost", endedAt: "2026-10-01T10:05:00.000Z", requests: 3 },
       debug: { reason: "bridge_gone" },
@@ -176,9 +177,9 @@ describe("LogStore runs", () => {
     store.appendRecord("smoke-x", { kind: "start" });
 
     expect(store.listRuns()).toEqual([
-      { id: "smoke-x", kind: "smoke", startedAt: "2026-10-03T00:00:00.000Z", outcome: null, model: null, decisions: 1 },
-      { id: "agent-new", kind: "agent", startedAt: "2026-10-02T00:00:00.000Z", outcome: null, model: "m", decisions: 2 },
-      { id: "agent-old", kind: "agent", startedAt: "2026-10-01T00:00:00.000Z", outcome: null, model: null, decisions: 0 },
+      { id: "smoke-x", kind: "smoke", startedAt: "2026-10-03T00:00:00.000Z", outcome: null, model: null, continues: null, decisions: 1 },
+      { id: "agent-new", kind: "agent", startedAt: "2026-10-02T00:00:00.000Z", outcome: null, model: "m", continues: null, decisions: 2 },
+      { id: "agent-old", kind: "agent", startedAt: "2026-10-01T00:00:00.000Z", outcome: null, model: null, continues: null, decisions: 0 },
     ]);
     store.close();
   });
@@ -210,6 +211,73 @@ describe("LogStore runs", () => {
     const chunk = store.db.prepare("SELECT text FROM game_log_chunks").get() as unknown as { text: string };
     expect(chunk.text).toBe("error with [redacted]\n");
     expect(store.readGameLogText(writer.id)).toBe("error with [redacted]\n");
+    store.close();
+  });
+});
+
+describe("LogStore continuations", () => {
+  const handoff = { kind: "split", summary: "the summary", direction: null, lastScriptOutput: null, summaries: 1 };
+
+  // An agent run that stopped at a split, with its handoff record.
+  function splitRun(store: LogStore, id: string, startedAt: Date): void {
+    store.createRun({ id, kind: "agent", startedAt, model: "m", framesDir: null });
+    store.appendRecord(id, handoff);
+    store.endRun(id, startedAt, "split");
+  }
+
+  it("migrates to version 3 and stores the run that a continuation carries on from", () => {
+    const store = openStore();
+    expect(Object.values(store.db.prepare("PRAGMA user_version").get() ?? {})).toEqual([3]);
+    store.createRun({ id: "first", kind: "agent", startedAt: START, model: null, framesDir: null });
+    store.createRun({ id: "second", kind: "agent", startedAt: START, model: null, framesDir: null, continues: "first" });
+
+    expect(store.readRun("second")?.continues).toBe("first");
+    expect(store.readRun("first")?.continues).toBeNull();
+    expect(store.hasContinuation("first")).toBe(true);
+    expect(store.hasContinuation("second")).toBe(false);
+    store.close();
+  });
+
+  it("lists the agent runs without the continuations, which are the same game as the run they continue", () => {
+    const store = openStore();
+    store.createRun({ id: "first", kind: "agent", startedAt: START, model: null, framesDir: null });
+    store.createRun({ id: "second", kind: "agent", startedAt: START, model: null, framesDir: null, continues: "first" });
+    store.createRun({ id: "smoke-1", kind: "smoke", startedAt: START, model: null, framesDir: null });
+
+    expect(store.listAgentRuns()).toEqual([{ id: "first" }]);
+    expect(store.listRuns().find((run) => run.id === "second")?.continues).toBe("first");
+    store.close();
+  });
+
+  it("finds the newest split run that no run has continued yet, following a chain of continuations", () => {
+    const store = openStore();
+    splitRun(store, "old", new Date("2026-10-01T00:00:00Z"));
+    splitRun(store, "new", new Date("2026-10-02T00:00:00Z"));
+    store.createRun({ id: "finished", kind: "agent", startedAt: new Date("2026-10-03T00:00:00Z"), model: null, framesDir: null });
+    store.endRun("finished", new Date("2026-10-03T00:00:00Z"), "run_won");
+    expect(store.latestOpenSplitRun()).toEqual({ id: "new" });
+
+    store.createRun({ id: "carry", kind: "agent", startedAt: new Date("2026-10-04T00:00:00Z"), model: null, framesDir: null, continues: "new" });
+    store.endRun("carry", new Date("2026-10-04T00:00:00Z"), "split");
+    expect(store.latestOpenSplitRun()).toEqual({ id: "carry" });
+
+    store.createRun({ id: "carry-old", kind: "agent", startedAt: new Date("2026-10-05T00:00:00Z"), model: null, framesDir: null, continues: "carry" });
+    expect(store.latestOpenSplitRun()).toEqual({ id: "old" });
+
+    store.createRun({ id: "old-carry", kind: "agent", startedAt: new Date("2026-10-06T00:00:00Z"), model: null, framesDir: null, continues: "old" });
+    expect(store.latestOpenSplitRun()).toBeNull();
+    store.close();
+  });
+
+  it("reads the last split record of a run, and null when the run wrote none", () => {
+    const store = openStore();
+    store.createRun({ id: "r1", kind: "agent", startedAt: START, model: null, framesDir: null });
+    expect(store.readSplitRecord("r1")).toBeNull();
+
+    store.appendRecord("r1", { ...handoff, summary: "first" });
+    store.appendRecord("r1", { kind: "action", actionId: "a1" });
+    store.appendRecord("r1", { ...handoff, summary: "second", summaries: 2 });
+    expect(store.readSplitRecord("r1")).toEqual({ ...handoff, summary: "second", summaries: 2 });
     store.close();
   });
 });

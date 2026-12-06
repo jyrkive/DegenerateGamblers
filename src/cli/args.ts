@@ -58,6 +58,9 @@ export interface AgentOptions {
   stubModel: StubKind | undefined;
   // Seed of the random stub. Undefined lets the run pick one and record it.
   seed: number | undefined;
+  // --continue: the split run to carry on from, by its run id. Null is --continue with no id (the latest open split run).
+  // Undefined when the flag is not given.
+  continueRun?: string | null;
 }
 
 // The live viewer of a launch (manual play): on by default, with its port from config/agent.json unless given.
@@ -439,6 +442,17 @@ function parseAgentOptions(args: readonly string[]): AgentOptions {
         options.seed = parseSeed(readValue(args, index, flag), flag);
         index += 1;
         break;
+      case "--continue": {
+        // The run id is optional: the next word is it, unless it is another option or nothing.
+        const next = args[index + 1];
+        if (next === undefined || next.startsWith("--")) {
+          options.continueRun = null;
+        } else {
+          options.continueRun = next;
+          index += 1;
+        }
+        break;
+      }
       default:
         throw new Error(`unknown option "${flag}"`);
     }

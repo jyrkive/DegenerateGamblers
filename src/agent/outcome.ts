@@ -10,7 +10,11 @@ export type RunOutcome =
   | "rejections"
   | "bridge_error"
   | "interrupted"
-  | "repl_idle";
+  | "repl_idle"
+  // The run stopped at a split (split.ts): its history was summarized and a later invocation continues the game.
+  | "split"
+  // The saved game does not match the handoff record of the split run it continues (split.ts).
+  | "save_mismatch";
 
 // The outcomes a run ends with at the game's end screen. The final turn is asked only for these.
 export type EndedOutcome = Extract<RunOutcome, "won" | "lost">;

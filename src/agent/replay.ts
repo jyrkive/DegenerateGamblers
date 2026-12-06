@@ -11,7 +11,7 @@ import {
 import { legalActionSchema, type LegalAction, type Phase } from "../protocol/index.js";
 import { readPromptFiles, type PromptFileHash } from "./artifacts.js";
 import { estimatePromptTokens } from "../chat/tokens.js";
-import { agentConfigSchema, DEFAULT_REPL_CONFIG, DISABLED_DIRECTION_CONFIG, type AgentConfig } from "./config.js";
+import { agentConfigSchema, DEFAULT_REPL_CONFIG, DISABLED_DIRECTION_CONFIG, DISABLED_SPLIT_CONFIG, type AgentConfig } from "./config.js";
 import type { TurnRecord } from "./loop.js";
 import { TURN_KINDS, type TurnKind } from "./outcome.js";
 import { alwaysMemoriesSection, buildSystemPrompt, memoryIndexSection, resultSection } from "./prompt.js";
@@ -221,13 +221,16 @@ const REMOVED_CONFIG_KEYS: readonly string[] = ["answerFormat", "structuredOutpu
 // keeps its prompt file list under the new name auditPromptFiles; one from before stopAfterFloors
 // replays with no floor limit; one from before the per-role models gets null for each of their direction keys, and one
 // from before the price table replays with an empty table, one from before the repetition guard gets null for it, and one
-// from before the director's decisions section gets the disabled block's decisionLogChars.
+// from before the director's decisions section gets the disabled block's decisionLogChars, and one from before split runs
+// gets the disabled split block.
 export function parseRunConfigRecord(value: unknown): StoredRunConfig {
   const parsed = runConfigRecordSchema.safeParse(
     withDefaultRepl(
-      withRepetitionRetries(
-        withPricing(
-          withFloorLimit(withDirectionModels(withDecisionLogChars(withAuditSettings(withDisabledDirection(withoutRemovedConfigKeys(value)))))),
+      withSplit(
+        withRepetitionRetries(
+          withPricing(
+            withFloorLimit(withDirectionModels(withDecisionLogChars(withAuditSettings(withDisabledDirection(withoutRemovedConfigKeys(value)))))),
+          ),
         ),
       ),
     ),
@@ -384,6 +387,19 @@ function withDefaultRepl(value: unknown): unknown {
     return value;
   }
   return { ...value, config: { ...config, repl: DEFAULT_REPL_CONFIG } };
+}
+
+// The record with the disabled split block added to its config when the config has none (a stored config from before split
+// runs). A config that has the block is returned as it is.
+function withSplit(value: unknown): unknown {
+  if (typeof value !== "object" || value === null || !("config" in value)) {
+    return value;
+  }
+  const { config } = value;
+  if (typeof config !== "object" || config === null || "split" in config) {
+    return value;
+  }
+  return { ...value, config: { ...config, split: DISABLED_SPLIT_CONFIG } };
 }
 
 // The record with repetitionRetries set to null when its config has none (a stored config from before the repetition

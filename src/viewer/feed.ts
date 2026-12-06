@@ -329,6 +329,10 @@ export function outcomeLabel(outcome: RunOutcome): string {
       return "interrupted";
     case "repl_idle":
       return "REPL idle";
+    case "split":
+      return "split";
+    case "save_mismatch":
+      return "save mismatch";
   }
 }
 

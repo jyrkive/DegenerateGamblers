@@ -34,7 +34,7 @@ function listRuns(): number {
       console.log(`no runs in ${LOGS_DB_PATH}`);
       return 0;
     }
-    console.log(table(["id", "kind", "started", "decisions", "outcome", "model"], runs.map(runRow)));
+    console.log(table(["id", "kind", "started", "decisions", "outcome", "model", "continues"], runs.map(runRow)));
     return 0;
   } finally {
     store.close();
@@ -122,7 +122,7 @@ function reportText(report: ImportReport, dbPath: string): string {
 }
 
 function runRow(run: RunListItem): string[] {
-  return [run.id, run.kind, run.startedAt, String(run.decisions), run.outcome ?? "-", run.model ?? "-"];
+  return [run.id, run.kind, run.startedAt, String(run.decisions), run.outcome ?? "-", run.model ?? "-", run.continues ?? "-"];
 }
 
 function table(headers: readonly string[], rows: readonly string[][]): string {

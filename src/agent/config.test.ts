@@ -429,6 +429,65 @@ describe("loadAgentConfig stopAfterFloors", () => {
   });
 });
 
+describe("loadAgentConfig split", () => {
+  // The fields a split run needs: the split on, and the limits and the fresh profile it must not have.
+  const SPLIT_ON = {
+    split: { enabled: true, graceTokens: 1000 },
+    maxDecisions: null,
+    maxCostUsdPerRun: null,
+    stopAfterFloors: null,
+    freshProfile: false,
+  };
+
+  it("accepts the split block with a boolean enabled and a positive integer graceTokens", async () => {
+    const config = await loadAgentConfig(await configWith(SPLIT_ON));
+    expect(config.split).toEqual({ enabled: true, graceTokens: 1000 });
+    const off = await loadAgentConfig(await configWith({ split: { enabled: false, graceTokens: 32768 } }));
+    expect(off.split.enabled).toBe(false);
+  });
+
+  it("requires the split block, its keys, and a valid enabled and graceTokens", async () => {
+    await expect(loadAgentConfig(await configWith({ split: undefined }))).rejects.toThrow(/split/);
+    await expect(loadAgentConfig(await configWith({ split: { enabled: "yes", graceTokens: 1 } }))).rejects.toThrow(/enabled/);
+    for (const graceTokens of [0, -1, 1.5, "3"]) {
+      await expect(loadAgentConfig(await configWith({ split: { enabled: true, graceTokens } }))).rejects.toThrow(/graceTokens/);
+    }
+    await expect(loadAgentConfig(await configWith({ split: { enabled: true, graceTokens: 1, extra: 1 } }))).rejects.toThrow(
+      /Unrecognized key: "extra"/,
+    );
+  });
+
+  it("accepts the limits and a fresh profile with the split off", async () => {
+    const config = await loadAgentConfig(
+      await configWith({
+        split: { enabled: false, graceTokens: 32768 },
+        maxDecisions: 50,
+        maxCostUsdPerRun: 1,
+        stopAfterFloors: 2,
+        freshProfile: true,
+      }),
+    );
+    expect(config.maxDecisions).toBe(50);
+    expect(config.maxCostUsdPerRun).toBe(1);
+    expect(config.freshProfile).toBe(true);
+  });
+
+  it("accepts null maxDecisions and maxCostUsdPerRun, which mean no limit", async () => {
+    const config = await loadAgentConfig(await configWith({ ...SPLIT_ON, split: { enabled: false, graceTokens: 32768 }, maxDecisions: null, maxCostUsdPerRun: null }));
+    expect(config.maxDecisions).toBeNull();
+    expect(config.maxCostUsdPerRun).toBeNull();
+  });
+
+  it("rejects a split run with a decision, cost or floor limit, or with a fresh profile", async () => {
+    for (const field of [{ maxDecisions: 5 }, { maxCostUsdPerRun: 1 }, { stopAfterFloors: 2 }]) {
+      await expect(loadAgentConfig(await configWith({ ...SPLIT_ON, ...field }))).rejects.toThrow(/split\.enabled is true/);
+    }
+    await expect(loadAgentConfig(await configWith({ ...SPLIT_ON, freshProfile: true }))).rejects.toThrow(
+      /freshProfile.*split\.enabled is true/,
+    );
+  });
+});
+
 describe("loadManualViewerConfig", () => {
   it("reads the port and fps of the viewer object of the committed config", async () => {
     const original = JSON.parse(await readFile(join(REPO_ROOT, "config", "agent.json"), "utf8")) as {

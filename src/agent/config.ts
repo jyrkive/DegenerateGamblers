@@ -131,6 +131,23 @@ export const directionConfigSchema = z
 
 export type DirectionConfig = z.infer<typeof directionConfigSchema>;
 
+// The split of a long run (src/agent/split.ts). With enabled, the run stops at the first room pick made once its history
+// reaches summarizeAtTokens, after summarizing the history, and a later invocation continues the same game (agent --continue).
+// graceTokens is the room pick's allowance: at summarizeAtTokens plus graceTokens the history is summarized in the run when
+// no room was picked in time, so it cannot outgrow the context. With enabled, maxDecisions, maxCostUsdPerRun and
+// stopAfterFloors must be null and freshProfile false (agentConfigSchema).
+export const splitConfigSchema = z
+  .object({
+    enabled: z.boolean(),
+    graceTokens: z.number().int().positive(),
+  })
+  .strict();
+
+export type SplitConfig = z.infer<typeof splitConfigSchema>;
+
+// The split block replay fills in for a stored config that predates split runs: disabled.
+export const DISABLED_SPLIT_CONFIG: SplitConfig = { enabled: false, graceTokens: 32768 };
+
 // The price of one model's tokens, in USD per million tokens: the prompt tokens not served from the cache, the cached prompt
 // tokens and the completion tokens. The table in agentConfigSchema's pricing key prices the requests of a backend that reports
 // no cost (pricing.ts).
@@ -224,11 +241,13 @@ export const agentConfigSchema = z
     // repetition guard off.
     repetitionRetries: z.number().int().nonnegative().nullable(),
     maxConsecutiveRejections: z.number().int().positive(),
-    maxDecisions: z.number().int().positive(),
+    // The accepted actions per run. Null turns the limit off.
+    maxDecisions: z.number().int().positive().nullable(),
     // The maximum number of floors the run may enter, the starting Tavern counting as the first (architecture.md section
     // 5.1). Null turns the limit off.
     stopAfterFloors: z.number().int().positive().nullable(),
-    maxCostUsdPerRun: z.number().nonnegative(),
+    // The cost at which the run stops (architecture.md section 5.1). Null turns the limit off.
+    maxCostUsdPerRun: z.number().nonnegative().nullable(),
     // The price of each model's tokens, for the backends that report no cost (see Pricing). {} prices nothing.
     pricing: pricingSchema,
     requestTimeoutMs: z.number().int().positive(),
@@ -246,6 +265,7 @@ export const agentConfigSchema = z
     memory: memoryConfigSchema,
     repl: replConfigSchema,
     direction: directionConfigSchema,
+    split: splitConfigSchema,
   })
   .strict()
   .superRefine((value, context) => {
@@ -264,6 +284,26 @@ export const agentConfigSchema = z
         path: ["apiKeyEnv"],
         message: "may be null only with the strata backend, which needs no key",
       });
+    }
+    // A split run is one game across invocations: its limits would count each invocation apart, and a fresh profile would
+    // start a new game on the continuation.
+    if (value.split.enabled) {
+      for (const key of ["maxDecisions", "maxCostUsdPerRun", "stopAfterFloors"] as const) {
+        if (value[key] !== null) {
+          context.addIssue({
+            code: "custom",
+            path: [key],
+            message: "must be null when split.enabled is true",
+          });
+        }
+      }
+      if (value.freshProfile) {
+        context.addIssue({
+          code: "custom",
+          path: ["freshProfile"],
+          message: "must be false when split.enabled is true",
+        });
+      }
     }
   });
 

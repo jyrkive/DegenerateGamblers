@@ -12,7 +12,7 @@ import type {
   SideState,
 } from "../protocol/index.js";
 import type { ViewerEventBody, ViewerSink } from "../viewer/events.js";
-import { DEFAULT_REPL_CONFIG, DISABLED_DIRECTION_CONFIG, type AgentConfig, type DirectionConfig } from "./config.js";
+import { DEFAULT_REPL_CONFIG, DISABLED_DIRECTION_CONFIG, DISABLED_SPLIT_CONFIG, type AgentConfig, type DirectionConfig } from "./config.js";
 import type { AgentBridge, RunRecorder, TurnRecord } from "./loop.js";
 import { CHOOSE_ACTION } from "./replay-legacy.js";
 import { RUN_CODE } from "./tool.js";
@@ -58,6 +58,7 @@ export function testConfig(overrides: Partial<AgentConfig> = {}): AgentConfig {
     memory: { enabled: false, database: ":memory:", maxTextChars: 2000 },
     repl: { ...DEFAULT_REPL_CONFIG, database: ":memory:" },
     direction: DISABLED_DIRECTION_CONFIG,
+    split: DISABLED_SPLIT_CONFIG,
     ...overrides,
   };
 }
