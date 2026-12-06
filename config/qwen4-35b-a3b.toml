@@ -1,0 +1,27 @@
+model = "C:\Users\sandg\.cache\huggingface\hub\models--unsloth--Qwen4-35B-A3B-GGUF\snapshots\85a51187d937d87d799be9a10fa30732ee31432c\UD-IQ4_XS\Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf"
+gpu = true
+
+# Reserve some VRAM for everything else, including OBS Studio
+vram-margin = 1024
+
+# 256k, plus a 16k margin for summarization
+ctx = 278528
+
+kv = "q8"
+
+# Recommended by Alibaba
+temp = 1.0
+top-k = 20
+top-p = 0.95
+
+# Was necessary with Strata Compact quant to prevent looping. RustingStrata's DRY sampler might work better here.
+repeat-penalty = 1.05
+penalty-last-n = 1024
+
+# Was used by the other guy who used Qwen4 35B-A3B with long context on a 4070 Ti:
+# https://github.com/RustingStudio/RustingStrata/blob/main/docs/qwen4-long-context-results.md
+# I'm guessing the purpose is to save VRAM for the experts.
+prefill-cpu = true
+
+alias = "Qwen4 35B-A3B"
+no-webui = true
