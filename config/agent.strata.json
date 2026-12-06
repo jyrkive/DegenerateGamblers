@@ -70,9 +70,9 @@
   "direction": {
     "enabled": true,
     "model": null,
-    "reasoningEffort": "xhigh",
+    "reasoningEffort": "high",
     "auditModel": null,
-    "auditReasoningEffort": "xhigh",
+    "auditReasoningEffort": "high",
     "searchModel": null,
     "searchReasoningEffort": "none",
     "promptFiles": [
