@@ -675,6 +675,11 @@ func _value_entry(before: int, after: int, card: Dictionary) -> Dictionary:
 	# The charm is its owner's, on either side: Bamboo raises its owner's first played card (_bamboo_change).
 	if _bamboo_change(card, before, after):
 		return _entry("value", "%s: %s raised the value of %s %s %d -> %d" % [who, str(card["bamboo"]), target_whose, target, before, after])
+	# A card the Fingerprint Card is exploiting right now changes its own value: its exploit is synchronous, so the bridge never sees its
+	# connection and the cause it holds is the previous card of the chain (_exploiting_now).
+	if _exploiting_now(card):
+		var exploit_verb: String = "raised" if after > before else "lowered"
+		return _entry("value", "%s: %s %s its own value %d -> %d" % [who, target, exploit_verb, before, after])
 	var cause := _cause_of(card)
 	if cause.is_empty():
 		return _entry("value", "%s: %s changed value %d -> %d" % [who, target, before, after])
@@ -1343,6 +1348,33 @@ func _exploiter_of(card: Object) -> int:
 			if is_instance_valid(exploited_card) and exploited_card == card:
 				return int(candidate.get_instance_id())
 	return 0
+
+
+# Whether the card is one a Fingerprint Card of its side is exploiting now: in the Fingerprint Card's exploited_cards, which it
+# appends before each click and clears at the end. Synchronous exploits can run several cards in one frame, so the last card alone
+# is not enough (two Jacks in a Box changed in one frame). The Fingerprint Card exploits its owner's other cards one after another, so the previous card's effect can still be the held cause when the next card (Jack
+# in a Box, 10 -> 0) changes its value in a synchronous exploit; that change is the exploited card's own (fix, 2026-12-06).
+func _exploiting_now(card: Dictionary) -> bool:
+	if str(card["pile"]) != PILE_PLAY:
+		return false
+	var node: Variant = instance_from_id(int(card["id"]))
+	if not is_instance_valid(node) or not (node is Card) or not node.is_inside_tree() or node.is_queued_for_deletion():
+		return false
+	var side: Node = (node as Node).get_parent()
+	if not is_instance_valid(side):
+		return false
+	for candidate in _side_cards(side):
+		if not is_instance_valid(candidate) or candidate == node:
+			continue
+		if _effect_card_id(candidate) != FINGERPRINT_CARD_ID:
+			continue
+		var resource: Variant = Utilities.get_effective_card_effect_resource(candidate)
+		if not is_instance_valid(resource) or _connected_effect(resource) == "":
+			continue
+		var exploited: Variant = resource.get("exploited_cards")
+		if typeof(exploited) == TYPE_ARRAY and (exploited as Array).has(node):
+			return true
+	return false
 
 
 # A benefit event for a card: its instance, its card id and the kind of benefit. A benefit caused by an exploit names the
