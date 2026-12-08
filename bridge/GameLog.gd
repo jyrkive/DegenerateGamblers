@@ -122,6 +122,13 @@ const CHOSEN_MOVE_BENEFITS := {
 # The cards whose own effect shreds a card of the player's that the player picked (XIII Death, 135, CardEffect135.gd). The shred
 # is a benefit of that card, one per shred (docs/architecture.md section 5.16). _credit_shred credits it only to these ids.
 const SHRED_BENEFIT_IDS := {"135": true}
+# The cards whose own effect locks a card the player picked: Key Card 165 locks one of the foe's play-pile cards and Card Sleeve 181
+# one of the player's own played cards. The lock is a benefit of that card, one per lock. _credit_listed credits it only to these ids.
+const LOCK_BENEFIT_IDS := {"165": true, "181": true}
+# The cards whose own effect unlocks a foe card that is locked: Key Card 165 unlocks a picked foe card, Radiation Detector 304
+# transforms a random foe play-pile card and unlocks it if locked (CardEffect304.gd). 216 is left out: its unlocks are part of its
+# discard sweep, which is already credited. The unlock is a benefit of that card, one per unlock. _credit_listed credits it only to these ids.
+const UNLOCK_BENEFIT_IDS := {"165": true, "304": true}
 # How long a value change may still be attributed to the effect that caused it, in frames. The game's effect chains
 # run one effect at a time, with awaits between them, so a cause stays the best explanation for a short while. The
 # window is short on purpose: a cause that is too old is a wrong cause, and a wrong cause is worse than none.
@@ -1199,6 +1206,10 @@ func _attribute_pending() -> void:
 				_credit_transform(int(cause["id"]), pending)
 			elif kind == "shred":
 				_credit_shred(int(cause["id"]))
+			elif kind == "lock":
+				_credit_listed("lock", int(cause["id"]), LOCK_BENEFIT_IDS)
+			elif kind == "unlock":
+				_credit_listed("unlock", int(cause["id"]), UNLOCK_BENEFIT_IDS)
 			else:
 				# One foe_card_value per activation: more cards raised by the same activation, or over more frames, earn nothing more.
 				if kind == "foe_card_value":
@@ -1240,6 +1251,15 @@ func _credit_shred(id: int) -> void:
 	if _shredder(id) == null:
 		return
 	_credit_cause("shred", id)
+
+
+# Credits a lock or an unlock of a card to the cause only when the cause's effect is one listed in ids (LOCK_BENEFIT_IDS or
+# UNLOCK_BENEFIT_IDS). A Glitched Card that copies one of them counts too (_effect_card_id).
+func _credit_listed(kind: String, id: int, ids: Dictionary) -> void:
+	var card: Object = instance_from_id(id)
+	if not is_instance_valid(card) or not ids.has(_effect_card_id(card)):
+		return
+	_credit_cause(kind, id)
 
 
 # The card with this instance id when it is valid and one that shreds a picked card (SHRED_BENEFIT_IDS), else null.
@@ -2187,6 +2207,10 @@ func _compare_cards(previous: Dictionary, current: Dictionary, entries: Array[Di
 				played_cards.append({"id": int(id), "is_player": now["is_player"], "frame": _frame})
 		if previous.has(id) and bool(previous[id]["locked"]) != bool(now["locked"]):
 			entries.append(_entry("card", "%s: %s %s" % [now["who"], _visible_name(now["name"]), "locked" if now["locked"] else "unlocked"]))
+			# A lock is a benefit of its cause, and an unlock is one only for a foe card (the player's own unlocks never count).
+			# The card is the exclude, so a card never credits its own lock or unlock.
+			_pend_if(bool(now["locked"]), "lock", int(id))
+			_pend_if(not bool(now["locked"]) and not bool(now["is_player"]), "unlock", int(id))
 	for id in previous:
 		if not current.has(id):
 			var gone: Dictionary = previous[id]

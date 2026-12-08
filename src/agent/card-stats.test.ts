@@ -98,6 +98,14 @@ describe("CardStatsTracker plays and benefits", () => {
     await tracker.recordAct(act(encounterObs(), [play(1, "090"), { type: "benefit", instance: 1, cardId: "090", kind: "flex" }]));
     expect(tracker.counts.get("090")).toEqual({ plays: 1, benefits: 1, rounds: 0 });
   });
+
+  it("counts a lock benefit of the Key Card that locked a card, to that card's play, one per lock", async () => {
+    const tracker = new CardStatsTracker();
+    await tracker.recordAct(
+      act(encounterObs(), [play(1, "165"), { type: "benefit", instance: 1, cardId: "165", kind: "lock" }, { type: "benefit", instance: 1, cardId: "165", kind: "lock" }]),
+    );
+    expect(tracker.counts.get("165")).toEqual({ plays: 1, benefits: 2, rounds: 0 });
+  });
 });
 
 describe("CardStatsTracker blackjack", () => {
