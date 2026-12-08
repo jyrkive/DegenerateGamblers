@@ -1,11 +1,11 @@
 {
-  "backend": "ollama",
-  "model": "mimo-v2.6-flash",
-  "reasoningEffort": "medium",
+  "backend": "openrouter",
+  "model": "meta/muse-ember-1.1:free",
+  "reasoningEffort": "max",
   "maxOutputTokens": 65536,
   "temperature": null,
   "providerRouting": {},
-  "apiKeyEnv": "OLLAMA_API_KEY",
+  "apiKeyEnv": "OPENROUTER_API_KEY",
   "envFile": ".env",
   "summarizeAtTokens": 262144,
   "split": { "enabled": false, "graceTokens": 32768 },
@@ -81,11 +81,11 @@
   },
   "direction": {
     "enabled": true,
-    "model": "mimo-v2.6-pro",
-    "reasoningEffort": null,
-    "auditModel": "mimo-v2.6-pro",
-    "auditReasoningEffort": null,
-    "searchModel": "mimo-v2.6-flash",
+    "model": "meta/muse-ember-1.1:free",
+    "reasoningEffort": "max",
+    "auditModel": "meta/muse-ember-1.1:free",
+    "auditReasoningEffort": "max",
+    "searchModel": "meta/muse-ember-1.1:free",
     "searchReasoningEffort": "low",
     "promptFiles": [
       "prompts/direction.md",
@@ -99,8 +99,13 @@
     "decisionLogChars": 40000,
     "searchPromptFile": "prompts/memory-search.md",
     "thresholds": [
-      0.5,
-      0.9
+      0.125,
+      0.250,
+      0.375,
+      0.500,
+      0.625,
+      0.750,
+      0.875
     ],
     "maxOutputTokens": 32768,
     "maxToolRounds": 8,
