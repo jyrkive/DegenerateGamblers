@@ -94,6 +94,7 @@
     ],
     "auditLogChars": 40000,
     "decisionLogChars": 40000,
+    "sleeveLogChars": 20000,
     "searchPromptFile": "prompts/memory-search.md",
     "thresholds": [
       0.375,

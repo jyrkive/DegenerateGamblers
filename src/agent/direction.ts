@@ -22,7 +22,7 @@ import type {
   RoomView,
   TextOptionView,
 } from "../protocol/index.js";
-import type { AgentConfig, ReasoningEffort } from "./config.js";
+import type { AgentConfig, DirectionConfig, ReasoningEffort } from "./config.js";
 import { mergeDirection } from "./direction-merge.js";
 import type { ActRecord, TurnRecord, TurnUsage } from "./loop.js";
 import { modelCardJson, modelCardsJson, modelObservation } from "./model-view.js";
@@ -83,6 +83,21 @@ export interface PastDecision {
   result: string[];
 }
 
+// One act of the player in an encounter when it could play at least two sleeve cards: the foe, the score and the Advantage
+// it had, whether Advantage could be bought on command (a Bargaining Chip or Chipotle Pepper activation was offered), the
+// sleeve cards it could play in hand order, and the action it took. The score is null while it is hidden (moon-shrouded).
+export interface SleeveDecision {
+  seq: number;
+  foe: string;
+  score: number | null;
+  maxScore: number;
+  advantage: number;
+  buyable: boolean;
+  cards: readonly CardView[];
+  takenId: string;
+  takenLabel: string;
+}
+
 // What the loop knows when it asks for a direction.
 export interface DirectionRequest {
   // The decision the direction is given before, and its phase.
@@ -105,6 +120,9 @@ export interface DirectionRequest {
   inView: readonly string[];
   // The player's decisions outside encounters since the last direction given, oldest first. Only the director sees them.
   decisions: readonly PastDecision[];
+  // The player's acts in encounters since the last direction given, when it could play at least two sleeve cards, oldest
+  // first. Only the director sees them.
+  sleeveDecisions: readonly SleeveDecision[];
   // The run's deck when the decisions section starts: when the last direction was given, or the run's first deck before the
   // first direction. Only the director sees it. Null when unknown.
   startDeck: readonly CardView[] | null;
@@ -320,7 +338,7 @@ function directorSpec(request: DirectionRequest, deps: DirectionDeps): SessionSp
     party: DIRECTOR_PARTY,
     searchKind: "memory_search",
     systemPrompt: deps.prompts.system,
-    userMessage: directionMessage(request, deps.store, deps.config.direction.decisionLogChars),
+    userMessage: directionMessage(request, deps.store, deps.config.direction),
     tools: deps.store === null ? [READ_REASONING_TOOL, GIVE_TOOL] : [SEARCH_TOOL, READ_TOOL, READ_REASONING_TOOL, GIVE_TOOL],
     final: { spec: GIVE_TOOL, parse: directionText, refused: GIVE_REFUSED, noun: "direction" },
   };
@@ -339,14 +357,17 @@ function auditorSpec(request: DirectionRequest, deps: DirectionDeps, store: Memo
   };
 }
 
+// The rendered-character caps of the director's message sections, from the direction config.
+export type DirectionLogLimits = Pick<DirectionConfig, "decisionLogChars" | "sleeveLogChars">;
+
 // The director's user message: the request marker, the run state, the events left on the floor, the statistics, the player's
-// decisions outside encounters (at most decisionLogChars rendered characters of them), the latest summary and the director's
-// earlier texts, then the top-level memory index when memory is on. The index is the one the player sees, with a count of the
-// notes below each note.
-export function directionMessage(request: DirectionRequest, store: MemoryStore | null, decisionLogChars: number): string {
+// decisions outside encounters (at most decisionLogChars rendered characters of them), the player's sleeve decisions (at most
+// sleeveLogChars), the latest summary and the director's earlier texts, then the top-level memory index when memory is on. The
+// index is the one the player sees, with a count of the notes below each note.
+export function directionMessage(request: DirectionRequest, store: MemoryStore | null, limits: DirectionLogLimits): string {
   const sections = [
     `${DIRECTION_REQUEST_HEADING}\n\nReview the player's run and answer by calling ${GIVE_DIRECTION}. The statistics are the evidence; the player's reasoning is not shown to you, but it can be read on demand with ${READ_REASONING}.`,
-    ...directionSections(request, decisionLogChars).map((section) => section.text),
+    ...directionSections(request, limits).map((section) => section.text),
   ];
   if (store !== null) {
     sections.push(directorIndexSection(store.list()));
@@ -463,11 +484,13 @@ export interface DirectionSection {
 
 // The parts of the director's message: the run state, the events left on the floor, each part of the statistics report (cut
 // at its heading lines), the player's decisions outside encounters (decisionsSection, at most decisionLogChars rendered
-// characters), the latest summary and the director's earlier texts.
-export function directionSections(request: DirectionRequest, decisionLogChars: number): DirectionSection[] {
+// characters), the player's sleeve decisions (sleeveSection, at most sleeveLogChars), the latest summary and the director's
+// earlier texts.
+export function directionSections(request: DirectionRequest, limits: DirectionLogLimits): DirectionSection[] {
   const floor = floorSection(request);
   const texts = [runStateSection(request.observation), ...(floor === null ? [] : [floor]), ...splitReport(request.report)];
-  texts.push(decisionsSection(request, decisionLogChars));
+  texts.push(decisionsSection(request, limits.decisionLogChars));
+  texts.push(sleeveSection(request, limits.sleeveLogChars));
   if (request.summary !== null) {
     texts.push(["## Latest run summary", request.summary].join("\n\n"));
   }
@@ -556,6 +579,60 @@ export function floorSection(request: DirectionRequest): string | null {
   const possibleHeading = `Possible: some, all or none of these will come, in the ${String(undecided)} ${noun} not picked yet (each at most once):`;
   const possiblePart = undecided === 0 || possible.length === 0 ? "Possible: none." : [possibleHeading, ...possible].join("\n");
   return [heading, certainPart, possiblePart].join("\n\n");
+}
+
+const SLEEVE_HEADING = "## Sleeve decisions since the last direction";
+const SLEEVE_INTRO =
+  "The player's acts in encounters when it could play at least two sleeve cards, oldest first: its score, the cards it could play, and what it did.";
+// The separator between two sleeve decision blocks of the sleeve section.
+const SLEEVE_GAP = "\n\n";
+
+// The player's sleeve decisions since the last direction given, as the director reads them, oldest first. When their blocks
+// (joined by a blank line) exceed maxChars rendered characters, the largest block is left out, again and again, until the rest
+// fit (on a tie the oldest goes first). A line after the intro names the blocks left out by their seqs, so the director can
+// still read their reasoning. With no sleeve decision, "(none)". Only the heading, the intro and the left-out line are outside
+// the count.
+export function sleeveSection(request: DirectionRequest, maxChars: number): string {
+  if (request.sleeveDecisions.length === 0) {
+    return [SLEEVE_HEADING, "(none)"].join("\n\n");
+  }
+  const blocks = request.sleeveDecisions.map((sleeve) => ({ seq: sleeve.seq, text: sleeveBlock(sleeve) }));
+  const kept = [...blocks];
+  while (kept.length > 0 && joinedLength(kept) > maxChars) {
+    let largest = 0;
+    kept.forEach((block, index) => {
+      if (block.text.length > (kept[largest]?.text.length ?? 0)) {
+        largest = index;
+      }
+    });
+    kept.splice(largest, 1);
+  }
+  const dropped = blocks.filter((block) => !kept.includes(block));
+  const parts = [SLEEVE_HEADING, SLEEVE_INTRO];
+  if (dropped.length > 0) {
+    const seqs = dropped.map((block) => `#${String(block.seq)}`).join(", ");
+    parts.push(`(${String(dropped.length)} largest ${dropped.length === 1 ? "decision" : "decisions"} left out for length: ${seqs})`);
+  }
+  return [...parts, ...kept.map((block) => block.text)].join("\n\n");
+}
+
+// The rendered length of blocks joined by the sleeve gap.
+function joinedLength(blocks: readonly { text: string }[]): number {
+  const texts = blocks.reduce((total, block) => total + block.text.length, 0);
+  return texts + SLEEVE_GAP.length * Math.max(0, blocks.length - 1);
+}
+
+// One sleeve decision as the director reads it: its header with the score and the Advantage (the score is "hidden by The Moon
+// XVIII" while the game hides it), the playable cards in hand order as their compact JSON, and the action taken.
+function sleeveBlock(sleeve: SleeveDecision): string {
+  const score =
+    sleeve.score === null
+      ? `score hidden by The Moon XVIII (max ${String(sleeve.maxScore)})`
+      : `score ${String(sleeve.score)}/${String(sleeve.maxScore)}`;
+  const buyable = sleeve.buyable ? " (buyable)" : "";
+  const header = `#${String(sleeve.seq)} vs ${sleeve.foe}: ${score}, Advantage ${String(sleeve.advantage)}${buyable}`;
+  const cards = sleeve.cards.map((card) => `  ${cardLabel(card)} ${modelCardJson(card)}`);
+  return [header, "Could play:", ...cards, `Took: ${sleeve.takenLabel}`].join("\n");
 }
 
 function earlierSection(earlier: readonly string[]): string {

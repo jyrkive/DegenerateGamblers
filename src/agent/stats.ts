@@ -117,7 +117,7 @@ type Odds = NonNullable<ActResult["odds"]>;
 
 const HIT_ACTION = "hit";
 const STAND_ACTION = "stand";
-const PLAY_HAND_PREFIX = "play_hand:";
+export const PLAY_HAND_PREFIX = "play_hand:";
 const ACTIVATE_PLAY_PREFIX = "activate_play:";
 const ACTIVATE_OPPONENT_PLAY_PREFIX = "activate_opponent_play:";
 const ACTIVATE_RELIC_PREFIX = "activate_relic:";
@@ -186,6 +186,15 @@ function bustChanceOf(odds: Odds | undefined): number | null {
   return odds.bustCount / odds.drawCount;
 }
 
+// Whether a Bargaining Chip or Chipotle Pepper activation is offered: Advantage can be bought on command, so a sleeve card
+// can be played whatever the Advantage is.
+export function advantageBuyable(encounter: EncounterState, actionIds: readonly string[]): boolean {
+  return actionIds.some((id) => {
+    const relic = relicClicked(encounter, id);
+    return relic === BARGAINING_CHIP_RELIC || relic === CHIPOTLE_PEPPER_RELIC;
+  });
+}
+
 // Advantage that could have been spent on the stand decision (architecture.md 5.16): a sleeve play was offered
 // (Advantage at least 1), or a Bargaining Chip or Chipotle Pepper activation was (Advantage could be bought).
 function sleeveAccessOf(encounter: EncounterState, actionIds: readonly string[], sleeve: number): SleeveAccess {
@@ -195,11 +204,7 @@ function sleeveAccessOf(encounter: EncounterState, actionIds: readonly string[],
   if (actionIds.some((id) => id.startsWith(PLAY_HAND_PREFIX))) {
     return "playable";
   }
-  const buyable = actionIds.some((id) => {
-    const relic = relicClicked(encounter, id);
-    return relic === BARGAINING_CHIP_RELIC || relic === CHIPOTLE_PEPPER_RELIC;
-  });
-  return buyable ? "buyable" : "locked";
+  return advantageBuyable(encounter, actionIds) ? "buyable" : "locked";
 }
 
 function standOf(actionIds: readonly string[], encounter: EncounterState, odds: Odds | undefined): Stand {

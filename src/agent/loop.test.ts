@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ChatRequest, ChatResult, ToolCall } from "../chat/types.js";
-import type { ActResult, Observation } from "../protocol/index.js";
+import type { ActResult, CardView, Observation, RelicView } from "../protocol/index.js";
 import { MemoryStore } from "../memory/store.js";
 import { memoryEnvStore } from "../repl/test-support.js";
 import type { ViewerEventBody } from "../viewer/events.js";
@@ -13,7 +13,9 @@ import {
   actOk,
   bridgeError,
   callReply,
+  cardView,
   ENABLED_DIRECTION_CONFIG,
+  encounterState,
   FakeBridge,
   makeObservation,
   MemoryRecorder,
@@ -23,6 +25,7 @@ import {
   runState,
   ScriptedModel,
   type ScriptedReply,
+  sideState,
   terminal,
   testConfig,
 } from "./test-support.js";
@@ -651,6 +654,120 @@ describe("runAgentRun: run_code turns", () => {
     expect(finalReAsk("grieve")).toBe("End the turn with `grieve()`.");
     expect(requestAt(run, 1).messages.at(-1)).toEqual({ role: "user", content: finalReAsk("grieve") });
     expect(turnAt(run, 1).chosenActionId).toBe("grieve");
+  });
+});
+
+describe("runAgentRun: sleeve decisions", () => {
+  const SLEEVE_HEADING = "## Sleeve decisions since the last direction";
+
+  // The text of a request: its messages, one after another.
+  function textOf(request: ChatRequest): string {
+    return request.messages.map((message) => message.content).join("\n\n");
+  }
+
+  // An encounter observation against "Foe": the player at 12 of 21 with the given hand, Advantage, relics and actions.
+  function sleeveObservation(
+    seq: number,
+    actionIds: readonly string[],
+    hand: CardView[],
+    options: { advantage?: number; relics?: RelicView[] } = {},
+  ): Observation {
+    return makeObservation(seq, actionIds, {
+      run: runState("floor", 1),
+      encounter: encounterState({
+        player: sideState({ score: 12, maxScore: 21, advantage: options.advantage ?? 1, hand, relics: options.relics ?? [] }),
+      }),
+    });
+  }
+
+  // A run with the director on: the first act (hit) is taken on the first observation, the director gives a direction before the
+  // next play turn (request 1), and the play turn stands and ends the run.
+  function directedRun(first: Observation): Promise<Run> {
+    return runLoop({
+      waits: [first],
+      acts: [actOk(makeObservation(2, ["stand"])), actOk(terminal(3, "run_won"))],
+      replies: [
+        withUsage(runCodeReply("await hit();"), { promptTokens: 60 }),
+        callReply("give_direction", { direction: "Keep going." }),
+        runCodeReply("await stand();"),
+      ],
+      config: { summarizeAtTokens: 100, direction: { ...ENABLED_DIRECTION_CONFIG, thresholds: [0.5] } },
+      directionPrompts: { system: "DIRECTOR", audit: "AUDIT", search: "SEARCH" },
+    });
+  }
+
+  it("shows the director the act when the player could play two sleeve cards", async () => {
+    const run = await directedRun(
+      sleeveObservation(1, ["hit", "play_hand:0", "play_hand:1"], [cardView("ace", { name: "Ace" }), cardView("king", { name: "King" })]),
+    );
+    const text = textOf(requestAt(run, 1));
+    expect(text).toContain("#1 vs Foe: score 12/21, Advantage 1\nCould play:\n  Ace ");
+    expect(text).toContain("\n  King ");
+    expect(text).toContain("Took: label hit");
+  });
+
+  it("does not record an act when the player could play one sleeve card", async () => {
+    const run = await directedRun(
+      sleeveObservation(1, ["hit", "play_hand:0"], [cardView("ace", { name: "Ace" }), cardView("king", { name: "King" })]),
+    );
+    expect(textOf(requestAt(run, 1))).toContain(`${SLEEVE_HEADING}\n\n(none)`);
+  });
+
+  it("counts every sleeve card while a Bargaining Chip can buy Advantage, and marks the block buyable", async () => {
+    const relic = { id: "001", name: "Bargaining Chip", text: "", clickable: true };
+    const run = await directedRun(
+      sleeveObservation(1, ["hit", "activate_relic:0"], [cardView("ace", { name: "Ace" }), cardView("king", { name: "King" })], {
+        advantage: 0,
+        relics: [relic],
+      }),
+    );
+    const text = textOf(requestAt(run, 1));
+    expect(text).toContain("#1 vs Foe: score 12/21, Advantage 0 (buyable)\nCould play:\n  Ace ");
+    expect(text).toContain("\n  King ");
+  });
+
+  it("counts a foil sleeve card with Advantage 0, which its play does not cost", async () => {
+    const run = await directedRun(
+      sleeveObservation(
+        1,
+        ["hit", "play_hand:0", "play_hand:1"],
+        [cardView("ace", { name: "Ace", foil: true }), cardView("king", { name: "King", foil: true })],
+        { advantage: 0 },
+      ),
+    );
+    const text = textOf(requestAt(run, 1));
+    expect(text).toContain("#1 vs Foe: score 12/21, Advantage 0\nCould play:\n  Ace ");
+    expect(text).not.toContain("(buyable)");
+  });
+
+  it("clears the sleeve decisions once a direction is given, so the next director sees none", async () => {
+    const run = await runLoop({
+      waits: [sleeveObservation(1, ["hit", "play_hand:0", "play_hand:1"], [cardView("ace", { name: "Ace" }), cardView("king", { name: "King" })])],
+      acts: [actOk(makeObservation(2, ["stand"])), actOk(makeObservation(3, ["hit"])), actOk(terminal(4, "run_won"))],
+      replies: [
+        withUsage(runCodeReply("await hit();"), { promptTokens: 60 }),
+        callReply("give_direction", { direction: "First." }),
+        withUsage(runCodeReply("await stand();"), { promptTokens: 95 }),
+        callReply("give_direction", { direction: "Second." }),
+        runCodeReply("await hit();"),
+      ],
+      config: { summarizeAtTokens: 100, direction: { ...ENABLED_DIRECTION_CONFIG, thresholds: [0.5, 0.9] } },
+      directionPrompts: { system: "DIRECTOR", audit: "AUDIT", search: "SEARCH" },
+    });
+    expect(run.summary.outcome).toBe("won");
+    expect(textOf(requestAt(run, 1))).toContain("#1 vs Foe");
+    expect(textOf(requestAt(run, 3))).toContain(`${SLEEVE_HEADING}\n\n(none)`);
+    expect(textOf(requestAt(run, 3))).not.toContain("#1 vs Foe");
+  });
+
+  it("records nothing, and asks no director, when direction is off", async () => {
+    const run = await runLoop({
+      waits: [sleeveObservation(1, ["hit", "play_hand:0", "play_hand:1"], [cardView("ace", { name: "Ace" }), cardView("king", { name: "King" })])],
+      acts: [actOk(terminal(2, "run_won"))],
+      replies: [runCodeReply("await hit();")],
+    });
+    expect(run.summary.outcome).toBe("won");
+    expect(run.model.requests).toHaveLength(1);
   });
 });
 

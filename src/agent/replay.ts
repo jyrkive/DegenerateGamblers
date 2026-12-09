@@ -221,15 +221,15 @@ const REMOVED_CONFIG_KEYS: readonly string[] = ["answerFormat", "structuredOutpu
 // keeps its prompt file list under the new name auditPromptFiles; one from before stopAfterFloors
 // replays with no floor limit; one from before the per-role models gets null for each of their direction keys, and one
 // from before the price table replays with an empty table, one from before the repetition guard gets null for it, and one
-// from before the director's decisions section gets the disabled block's decisionLogChars, and one from before split runs
-// gets the disabled split block.
+// from before the director's decisions section gets the disabled block's decisionLogChars, one from before the sleeve decisions
+// section gets its sleeveLogChars, and one from before split runs gets the disabled split block.
 export function parseRunConfigRecord(value: unknown): StoredRunConfig {
   const parsed = runConfigRecordSchema.safeParse(
     withDefaultRepl(
       withSplit(
         withRepetitionRetries(
           withPricing(
-            withFloorLimit(withDirectionModels(withDecisionLogChars(withAuditSettings(withDisabledDirection(withoutRemovedConfigKeys(value)))))),
+            withFloorLimit(withDirectionModels(withDirectionLogChars(withAuditSettings(withDisabledDirection(withoutRemovedConfigKeys(value)))))),
           ),
         ),
       ),
@@ -345,9 +345,10 @@ function withAuditSettings(value: unknown): unknown {
   return { ...value, config: { ...config, direction: { ...settings, ...renamed, ...stored } } };
 }
 
-// The record with decisionLogChars filled in from the disabled block where its direction block lacks it (a block from before
-// the director's decisions section). A block that has the key keeps its value.
-function withDecisionLogChars(value: unknown): unknown {
+// The record with decisionLogChars and sleeveLogChars filled in from the disabled block where its direction block lacks them (a
+// block from before the director's decisions section, or from before the sleeve decisions section). A block that has a key
+// keeps its value.
+function withDirectionLogChars(value: unknown): unknown {
   if (typeof value !== "object" || value === null || !("config" in value)) {
     return value;
   }
@@ -359,7 +360,10 @@ function withDecisionLogChars(value: unknown): unknown {
   if (typeof direction !== "object" || direction === null) {
     return value;
   }
-  const setting = { decisionLogChars: DISABLED_DIRECTION_CONFIG.decisionLogChars };
+  const setting = {
+    decisionLogChars: DISABLED_DIRECTION_CONFIG.decisionLogChars,
+    sleeveLogChars: DISABLED_DIRECTION_CONFIG.sleeveLogChars,
+  };
   return { ...value, config: { ...config, direction: { ...setting, ...direction } } };
 }
 

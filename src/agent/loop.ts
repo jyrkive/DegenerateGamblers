@@ -47,6 +47,7 @@ import {
   type PastDecision,
   type PlayerReasoning,
   type RequestMeta,
+  type SleeveDecision,
 } from "./direction.js";
 import type { EndedOutcome, RunOutcome, TurnKind } from "./outcome.js";
 import {
@@ -69,7 +70,7 @@ import {
 } from "./prompt.js";
 import { actLogEntries, codeFinishedEvent } from "./script-view.js";
 import { chooseDeck, chooseDifficulty, chooseWeightedDeck, type SetupChoice } from "./setup.js";
-import { RoundStatsTracker } from "./stats.js";
+import { advantageBuyable, PLAY_HAND_PREFIX, RoundStatsTracker } from "./stats.js";
 import { RUN_CODE, runCodeTool } from "./tool.js";
 import type { Continuation, SplitRecord } from "./split.js";
 
@@ -295,8 +296,9 @@ type CallMode = "play" | "summary" | "final";
 // deps is what the director's and the memory auditor's conversations run with. gameLog holds the accepted moves since the last
 // direction given, for the memory auditor (trimmed from the front to the auditLogChars limit as it grows), and gameLogDropped
 // how many moves that trimming has dropped since. decisions holds the accepted decisions of the player outside encounters
-// since the last direction given, oldest first. startDeck is the run's deck when the decisions log starts. Null until a run
-// deck is seen. reasoning keeps the player's text of each accepted act, by seq, for the director's read_reasoning tool.
+// since the last direction given, oldest first. sleeveDecisions holds the acts in encounters, since the last direction given,
+// when the player could play at least two sleeve cards. startDeck is the run's deck when the decisions log starts. Null until a
+// run deck is seen. reasoning keeps the player's text of each accepted act, by seq, for the director's read_reasoning tool.
 interface DirectionState {
   trigger: DirectionTrigger;
   cards: CardStatsTracker;
@@ -304,6 +306,7 @@ interface DirectionState {
   gameLog: LoggedMove[];
   gameLogDropped: number;
   decisions: PastDecision[];
+  sleeveDecisions: SleeveDecision[];
   startDeck: CardView[] | null;
   reasoning: Map<number, PlayerReasoning>;
 }
@@ -450,6 +453,7 @@ class AgentRun {
       gameLog: [],
       gameLogDropped: 0,
       decisions: [],
+      sleeveDecisions: [],
       startDeck: null,
       reasoning: new Map(),
     };
@@ -1203,6 +1207,7 @@ class AgentRun {
         await this.recordRound(before, actionId, attempt.result);
         if (decision !== null) {
           this.recordDecision(before, decision, actionId, attempt.result.log);
+          this.recordSleeveDecision(before, decision, actionId, label);
         }
         this.moves.push({ seq: before.seq, phase: before.phase, actionId, label, log: attempt.result.log });
         this.logMove({ seq: before.seq, phase: before.phase, label, log: attempt.log });
@@ -1511,6 +1516,7 @@ class AgentRun {
         gameLogDropped: direction.gameLogDropped,
         inView: [...this.memoryLoaded],
         decisions: [...direction.decisions],
+        sleeveDecisions: [...direction.sleeveDecisions],
         startDeck: direction.startDeck,
         reasoning: new Map(direction.reasoning),
       },
@@ -1532,6 +1538,7 @@ class AgentRun {
     direction.gameLog = [];
     direction.gameLogDropped = 0;
     direction.decisions = [];
+    direction.sleeveDecisions = [];
     // The next decision is asked on this observation, so its deck is the deck at the start of the next decisions log.
     direction.startDeck = observation.run === null || observation.run.deck.length === 0 ? null : [...observation.run.deck];
     this.emit({ type: "direction", seq: this.directions.length, text: outcome.text });
@@ -1663,6 +1670,36 @@ class AgentRun {
       decision,
       takenId: actionId,
       result: log.flatMap((entry) => (entry.kind === "game" && DECISION_RESULT_EVENTS.has(entry.event) ? [renderLogEntry(entry)] : [])),
+    });
+  }
+
+  // Keeps an accepted act in an encounter for the director's sleeve decisions section, when the player could play at least two
+  // sleeve cards: a hand card whose play_hand action was offered, and with a Bargaining Chip or Chipotle Pepper activation
+  // offered (Advantage can be bought on command), every non-foil hand card too. Every kind of act counts, not only a sleeve play.
+  private recordSleeveDecision(observation: Observation, decision: Decision, actionId: string, label: string): void {
+    const direction = this.direction;
+    const encounter = observation.encounter;
+    if (direction === null || observation.phase !== "encounter" || encounter === null) {
+      return;
+    }
+    const actionIds = decision.actions.map((action) => action.id);
+    const offered = new Set(actionIds);
+    const buyable = advantageBuyable(encounter, actionIds);
+    const cards = encounter.player.hand.filter((card, index) => offered.has(PLAY_HAND_PREFIX + String(index)) || (buyable && !card.foil));
+    if (cards.length < 2) {
+      return;
+    }
+    const { player } = encounter;
+    direction.sleeveDecisions.push({
+      seq: observation.seq,
+      foe: encounter.opponent.name,
+      score: player.score,
+      maxScore: player.maxScore,
+      advantage: player.advantage,
+      buyable,
+      cards,
+      takenId: actionId,
+      takenLabel: label,
     });
   }
 

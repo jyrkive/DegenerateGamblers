@@ -22,6 +22,7 @@ import {
   keepNewestMoves,
   renderLoggedMove,
   runDirection,
+  sleeveSection,
   type DirectionDeps,
   type DirectionOutcome,
   type DirectionRequest,
@@ -29,6 +30,7 @@ import {
   type PastDecision,
   type PlayerReasoning,
   type RequestMeta,
+  type SleeveDecision,
 } from "./direction.js";
 import type { DirectionConfig } from "./config.js";
 import { renderMemory } from "./memory-search.js";
@@ -195,6 +197,7 @@ function directionRequest(overrides: Partial<DirectionRequest> = {}): DirectionR
     gameLogDropped: 0,
     inView: [],
     decisions: [],
+    sleeveDecisions: [],
     startDeck: null,
     reasoning: new Map(),
     ...overrides,
@@ -1161,7 +1164,7 @@ describe("directionMessage", () => {
     const text = directionMessage(
       directionRequest({ summary: "The run so far.", earlier: ["Stop bluffing.", "Rest first."] }),
       null,
-      DECISION_CHARS,
+      LOG_LIMITS,
     );
     expect(text.startsWith(DIRECTION_REQUEST_HEADING)).toBe(true);
     expect(text).toContain('"floor":"floor 2"');
@@ -1173,17 +1176,17 @@ describe("directionMessage", () => {
   });
 
   it("says the player's reasoning can be read on demand with read_reasoning", () => {
-    const text = directionMessage(directionRequest(), null, DECISION_CHARS);
+    const text = directionMessage(directionRequest(), null, LOG_LIMITS);
     expect(text).toContain("the player's reasoning is not shown to you, but it can be read on demand with read_reasoning.");
   });
 
   it("says the player can't see nextDraw when nothing in the run has foresight", () => {
-    const text = directionMessage(directionRequest(), null, DECISION_CHARS);
+    const text = directionMessage(directionRequest(), null, LOG_LIMITS);
     expect(text).toContain("can't see `nextDraw`");
   });
 
   it("says there are none earlier, and leaves the summary out when there is none", () => {
-    const text = directionMessage(directionRequest(), null, DECISION_CHARS);
+    const text = directionMessage(directionRequest(), null, LOG_LIMITS);
     expect(text).toContain("## Earlier directions\n\n(none yet)");
     expect(text).not.toContain("## Latest run summary");
   });
@@ -1192,7 +1195,7 @@ describe("directionMessage", () => {
     const text = directionMessage(
       directionRequest({ gameLog: [move(1, "Play card A", ["A played"])], inView: ["notes/bluff"] }),
       null,
-      DECISION_CHARS,
+      LOG_LIMITS,
     );
     expect(text).not.toContain("Game log");
     expect(text).not.toContain("Play card A");
@@ -1213,7 +1216,7 @@ describe("directionMessage", () => {
       { op: "save", path: "notes", title: "Notes", text: "", conditions: [] },
       { runId: null, model: null },
     );
-    const text = directionMessage(directionRequest(), store, DECISION_CHARS);
+    const text = directionMessage(directionRequest(), store, LOG_LIMITS);
     store.close();
     expect(text).toContain("## Memory index");
     expect(text).toContain("rules: Rules");
@@ -1422,38 +1425,42 @@ describe("directionSections", () => {
         summary: "The run so far.",
         earlier: ["Stop bluffing."],
       }),
-      DECISION_CHARS,
+      LOG_LIMITS,
     );
     expect(sections.map((section) => section.heading)).toEqual([
       "## Run state",
       "## Round statistics",
       "### Cards",
       "## Decisions outside encounters since the last direction",
+      "## Sleeve decisions since the last direction",
       "## Latest run summary",
       "## Earlier directions",
     ]);
     expect(at(sections, 1).text).toBe("## Round statistics\n(statistics)");
     expect(at(sections, 2).text).toBe("### Cards\nrow one");
     expect(at(sections, 3).text).toBe("## Decisions outside encounters since the last direction\n\n(none)");
-    expect(at(sections, 4).text).toBe("## Latest run summary\n\nThe run so far.");
+    expect(at(sections, 4).text).toBe("## Sleeve decisions since the last direction\n\n(none)");
+    expect(at(sections, 5).text).toBe("## Latest run summary\n\nThe run so far.");
   });
 
   it("keeps the lines before the first heading as their own part", () => {
-    const sections = directionSections(directionRequest({ report: "Lead line\n## Round statistics\n(statistics)" }), DECISION_CHARS);
+    const sections = directionSections(directionRequest({ report: "Lead line\n## Round statistics\n(statistics)" }), LOG_LIMITS);
     expect(sections.map((section) => section.heading)).toEqual([
       "## Run state",
       "Lead line",
       "## Round statistics",
       "## Decisions outside encounters since the last direction",
+      "## Sleeve decisions since the last direction",
       "## Earlier directions",
     ]);
   });
 
   it("has no statistics part for an empty report", () => {
-    const sections = directionSections(directionRequest({ report: "" }), DECISION_CHARS);
+    const sections = directionSections(directionRequest({ report: "" }), LOG_LIMITS);
     expect(sections.map((section) => section.heading)).toEqual([
       "## Run state",
       "## Decisions outside encounters since the last direction",
+      "## Sleeve decisions since the last direction",
       "## Earlier directions",
     ]);
   });
@@ -1465,14 +1472,15 @@ describe("directionSections", () => {
       earlier: ["Stop bluffing."],
       decisions: [pastDecision()],
     });
-    expect(directionSections(request, DECISION_CHARS).map((part) => part.heading)).toEqual([
+    expect(directionSections(request, LOG_LIMITS).map((part) => part.heading)).toEqual([
       "## Run state",
       "## Round statistics",
       "## Decisions outside encounters since the last direction",
+      "## Sleeve decisions since the last direction",
       "## Latest run summary",
       "## Earlier directions",
     ]);
-    const text = directionMessage(request, null, DECISION_CHARS);
+    const text = directionMessage(request, null, LOG_LIMITS);
     expect(text.indexOf("## Round statistics")).toBeLessThan(text.indexOf("## Decisions outside encounters since the last direction"));
     expect(text.indexOf("## Decisions outside encounters since the last direction")).toBeLessThan(text.indexOf("## Latest run summary"));
     const store = MemoryStore.open(":memory:", { maxTextChars: 2000 });
@@ -1482,8 +1490,116 @@ describe("directionSections", () => {
   });
 });
 
+describe("sleeveSection", () => {
+  const heading = "## Sleeve decisions since the last direction";
+  const intro =
+    "The player's acts in encounters when it could play at least two sleeve cards, oldest first: its score, the cards it could play, and what it did.";
+
+  // A sleeve decision of the Beam encounter at 12 of 21 with no Advantage: two cards could be played and Hit was taken.
+  function sleeveDecision(overrides: Partial<SleeveDecision> = {}): SleeveDecision {
+    return {
+      seq: 7,
+      foe: "Beam",
+      score: 12,
+      maxScore: 21,
+      advantage: 0,
+      buyable: false,
+      cards: [cardView("blockbreaker", { name: "Blockbreaker Card" }), cardView("spade", { name: "Spade of 5's" })],
+      takenId: "hit",
+      takenLabel: "Hit",
+      ...overrides,
+    };
+  }
+
+  // The one block of a sleeve decision, as the section writes it, with no heading, intro or left-out line.
+  function blockOf(sleeve: SleeveDecision): string {
+    return sleeveSection(directionRequest({ sleeveDecisions: [sleeve] }), 40000).split(`${intro}\n\n`)[1] ?? "";
+  }
+
+  it("says there are none, and nothing else, when there are no sleeve decisions", () => {
+    expect(sleeveSection(directionRequest(), 40000)).toBe(`${heading}\n\n(none)`);
+  });
+
+  it("shows the score, the Advantage, the cards it could play and the action taken", () => {
+    expect(sleeveSection(directionRequest({ sleeveDecisions: [sleeveDecision()] }), 40000)).toBe(
+      [
+        heading,
+        intro,
+        [
+          "#7 vs Beam: score 12/21, Advantage 0",
+          "Could play:",
+          `  Blockbreaker Card ${BLOCKBREAKER}`,
+          `  Spade of 5's ${SPADE}`,
+          "Took: Hit",
+        ].join("\n"),
+      ].join("\n\n"),
+    );
+  });
+
+  it("says the score is hidden by The Moon XVIII, with its maximum, and marks a buyable Advantage", () => {
+    const text = sleeveSection(directionRequest({ sleeveDecisions: [sleeveDecision({ score: null, buyable: true, advantage: 1 })] }), 40000);
+    expect(text).toContain("#7 vs Beam: score hidden by The Moon XVIII (max 21), Advantage 1 (buyable)\nCould play:\n");
+    expect(text).not.toContain("score 12");
+    expect(text).not.toContain("?/21");
+  });
+
+  it("drops the largest block when the blocks do not fit, keeps the smaller older ones in order, and names the dropped one", () => {
+    const small = [1, 3].map((seq) => sleeveDecision({ seq, takenLabel: `Took ${String(seq)}` }));
+    const huge = sleeveDecision({ seq: 2, cards: [cardView("long", { name: "x".repeat(500) })] });
+    const [first, third] = small;
+    if (first === undefined || third === undefined) {
+      throw new Error("two small decisions expected");
+    }
+    const decisions = [first, huge, third];
+    const fitsSmall = blockOf(first).length + 2 + blockOf(third).length;
+    const text = sleeveSection(directionRequest({ sleeveDecisions: decisions }), fitsSmall);
+    expect(text).toBe(
+      [heading, intro, "(1 largest decision left out for length: #2)", blockOf(first), blockOf(third)].join("\n\n"),
+    );
+  });
+
+  it("drops the oldest of two blocks of equal size when they do not both fit", () => {
+    const decisions = [1, 2].map((seq) => sleeveDecision({ seq }));
+    const [older, newer] = decisions;
+    if (older === undefined || newer === undefined) {
+      throw new Error("two decisions expected");
+    }
+    const text = sleeveSection(directionRequest({ sleeveDecisions: decisions }), blockOf(newer).length);
+    expect(text).toBe([heading, intro, "(1 largest decision left out for length: #1)", blockOf(newer)].join("\n\n"));
+    expect(text).not.toContain(blockOf(older));
+  });
+
+  it("lists the dropped seqs in ascending order in the plural, and leaves them all out when none fits", () => {
+    const decisions = [1, 2].map((seq) => sleeveDecision({ seq }));
+    const newest = blockOf(decisions[1] ?? sleeveDecision());
+    const text = sleeveSection(directionRequest({ sleeveDecisions: decisions }), newest.length - 1);
+    expect(text).toBe([heading, intro, "(2 largest decisions left out for length: #1, #2)"].join("\n\n"));
+  });
+
+  it("does not count the heading and the intro toward the cap", () => {
+    const decisions = [sleeveDecision({ seq: 1 }), sleeveDecision({ seq: 2 })];
+    const exact = blockOf(decisions[0] ?? sleeveDecision()).length + 2 + blockOf(decisions[1] ?? sleeveDecision()).length;
+    const text = sleeveSection(directionRequest({ sleeveDecisions: decisions }), exact);
+    expect(text).not.toContain("left out for length");
+    expect(text).toContain("#1 vs Beam");
+    expect(text).toContain("#2 vs Beam");
+  });
+
+  it("is in the director's message, after the decisions section", () => {
+    const request = directionRequest({ decisions: [pastDecision()], sleeveDecisions: [sleeveDecision()] });
+    const text = directionMessage(request, null, LOG_LIMITS);
+    expect(text.indexOf("## Decisions outside encounters since the last direction")).toBeLessThan(text.indexOf(heading));
+    expect(text.indexOf(heading)).toBeLessThan(text.indexOf("## Earlier directions"));
+    expect(text).toContain("#7 vs Beam: score 12/21, Advantage 0\nCould play:");
+    expect(directionMessage(directionRequest(), null, LOG_LIMITS)).toContain(`${heading}\n\n(none)`);
+  });
+});
+
 // The decisions section's cap in the tests that do not test the cap: far more than their decisions take.
 const DECISION_CHARS = 40000;
+
+// The director's log caps in the tests that do not test them: far more than their sections take.
+const LOG_LIMITS = { decisionLogChars: DECISION_CHARS, sleeveLogChars: 40000 };
 
 // The compact JSON of the cards a test offers, as the model view writes them: foil false, empty text and no flags are left out.
 // The suit is hearts and the value 5 unless a card says otherwise.
@@ -2050,14 +2166,15 @@ describe("floorSection", () => {
     const request = floorRequest([floorRoom("Stay a Night", "event"), null], 0, "event", [floorRoom("Have a Drink", "event")]);
     const section = floorSection(request) ?? "";
     expect(section.split("\n").filter((line) => line.startsWith("#"))).toEqual(["## Events left on this floor (Lounge)"]);
-    expect(directionSections(request, DECISION_CHARS).map((part) => part.heading)).toEqual([
+    expect(directionSections(request, LOG_LIMITS).map((part) => part.heading)).toEqual([
       "## Run state",
       "## Events left on this floor (Lounge)",
       "## Round statistics",
       "## Decisions outside encounters since the last direction",
+      "## Sleeve decisions since the last direction",
       "## Earlier directions",
     ]);
-    const text = directionMessage(request, null, DECISION_CHARS);
+    const text = directionMessage(request, null, LOG_LIMITS);
     expect(text.indexOf("## Run state")).toBeLessThan(text.indexOf("## Events left on this floor (Lounge)"));
     expect(text.indexOf("## Events left on this floor (Lounge)")).toBeLessThan(text.indexOf("## Round statistics"));
     expect(text).toContain("- now: Stay a Night");
