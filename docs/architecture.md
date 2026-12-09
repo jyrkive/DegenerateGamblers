@@ -1340,7 +1340,7 @@ The rest is a harness ruling. This section replaces §5.12 and §5.15, and the p
   | `scriptCpuMs` | `2000` | CPU per script |
   | `scriptWallMs` | `120000` | wall per script, less the host acts |
   | `maxScriptsPerReply` | `4` | calls run per reply |
-  | `maxIdleScripts` | `10` | idle scripts in a row before `repl_idle` |
+  | `maxIdleScripts` | `25` | idle scripts in a row before `repl_idle` |
   | `maxActsPerScript` | `null` | null is unlimited; past it, actions throw `ActionUnavailable` |
   | `maxPickerChain` | `10` | `on_choice` picks per action |
   | `maxCodeChars` | `20000` | longer code is an invalid reply |

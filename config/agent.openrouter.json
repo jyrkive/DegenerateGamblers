@@ -72,7 +72,7 @@
     "scriptCpuMs": 2000,
     "scriptWallMs": 120000,
     "maxScriptsPerReply": 4,
-    "maxIdleScripts": 10,
+    "maxIdleScripts": 25,
     "maxActsPerScript": null,
     "maxPickerChain": 10,
     "maxCodeChars": 20000,
