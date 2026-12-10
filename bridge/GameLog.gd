@@ -96,6 +96,9 @@ const FOUR_MANA_SEVEN_SEVEN_ID := "150"
 # Communist Party Card (CardEffect254.gd). Its clicked effect sets its value so that its owner's score equals the other player's,
 # so an exploit of a foe's copy raises the foe's score up to the player's (_is_foe_communist_exploit).
 const COMMUNIST_PARTY_CARD_ID := "254"
+# The Proxy Card (id 314). At the start of each encounter it becomes a card the player picks, in place (Card.set_card_id), and keeps
+# original_card_id "314". Its plays and benefits are counted under this id (_counted_card_id, section 5.16).
+const PROXY_CARD_ID := "314"
 # How many frames after a push by a player card the foe may go over its max score and still be that card's foe_bust benefit. A push
 # is the 7 of Clubs entering the foe's play pile, or the foe's score rising or its max score falling under a player card's cause.
 # The window has to cover the player's turn at real speed (time scale 1), where the agent's decision takes seconds before the foe
@@ -1327,7 +1330,7 @@ func _credit_create(id: int, created: int) -> void:
 func _credit_take(taker: int, pending: Dictionary) -> void:
 	var taken := int(pending["created"])
 	if str(pending["to"]) == PILE_PLAY:
-		_card_stats.append(_play_event(taken, str(pending["card_id"]), str(pending["from"]), bool(pending["foil"])))
+		_card_stats.append(_play_event(taken, str(pending["card_id"]), str(pending["card_id"]), str(pending["from"]), bool(pending["foil"])))
 	_credit_create(taker, taken)
 
 
@@ -1546,17 +1549,27 @@ func _note_card_entry(id: int, now: Dictionary, from_pile: String, appeared: boo
 	if appeared:
 		_pending.append({"kind": "create", "exclude": id, "created": id})
 	if pile == PILE_PLAY:
-		_card_stats.append(_play_event(id, str(now["id"]), from_pile, bool(now.get("foil", false))))
+		_card_stats.append(_play_event(id, _counted_card_id(now), str(now["id"]), from_pile, bool(now.get("foil", false))))
 	elif not appeared and pile == PILE_HAND:
 		_pending.append({"kind": "to_sleeve", "exclude": id})
 
 
-# A play event for the card-stat tracker (CardStatEvent "play"). A foil copy adds "foil": true; a plain copy has no such field.
-func _play_event(instance: int, card_id: String, from_pile: String, foil: bool) -> Dictionary:
-	var entry: Dictionary = {"type": "play", "instance": instance, "cardId": card_id, "from": from_pile, "handy": HANDY_IDS.has(card_id)}
+# A play event for the card-stat tracker (CardStatEvent "play"). card_id is the id the play is counted under (_counted_card_id for a
+# proxied card); handy_id is the card's current id, which decides "handy" (the chosen card's behaviour). A foil copy adds "foil": true;
+# a plain copy has no such field.
+func _play_event(instance: int, card_id: String, handy_id: String, from_pile: String, foil: bool) -> Dictionary:
+	var entry: Dictionary = {"type": "play", "instance": instance, "cardId": card_id, "from": from_pile, "handy": HANDY_IDS.has(handy_id)}
 	if foil:
 		entry["foil"] = true
 	return entry
+
+
+# A proxied card (original id 314, current id something else) is counted as a play of the Proxy Card, so its plays and benefits go
+# to the Proxy Card (docs/architecture.md section 5.16).
+func _counted_card_id(now: Dictionary) -> String:
+	if str(now.get("original", "")) == PROXY_CARD_ID:
+		return PROXY_CARD_ID
+	return str(now["id"])
 
 
 # A card that landed in the discard pile or the draw pile, from any pile, or that changed side within the draw pile (221 sends a
@@ -1871,10 +1884,12 @@ func _collect_cards(side: Node, is_player: bool, out: Dictionary) -> void:
 		for card in cards:
 			if not is_instance_valid(card):
 				continue
+			var original: Variant = card.get("original_card_id")
 			out[card.get_instance_id()] = {
 				"who": who,
 				"name": _shown_card_name(card, is_player, pile_name, moon),
 				"id": str(card.get("card_id")),
+				"original": str(original) if original != null else "",
 				"pile": pile_name,
 				"is_player": is_player,
 				"moon": moon,
