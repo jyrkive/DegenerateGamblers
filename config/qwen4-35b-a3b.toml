@@ -7,7 +7,7 @@ vram-margin = 1024
 # 256k, plus a 16k margin for summarization
 ctx = 278528
 
-kv = "q8"
+kv = "f16"
 
 # Recommended by Alibaba
 temp = 1.0
