@@ -478,6 +478,28 @@ describe("runAgentRun: run_code turns", () => {
     expect(JSON.stringify(requestAt(run, 3).messages)).toContain("Keep going.");
   });
 
+  it("gives the director the stored functions a script used, from the script that stored them, through read_reasoning", async () => {
+    const run = await runLoop({
+      waits: [makeObservation(1, ["hit", "stand"])],
+      acts: [actOk(makeObservation(2, ["stand", "hit"])), actOk(makeObservation(3, ["hit"])), actOk(terminal(4, "run_won"))],
+      replies: [
+        withUsage(runCodeReply("function BR3_loop(n) { return n * 2; }\nawait hit();"), { promptTokens: 60 }),
+        callReply("give_direction", { direction: "First." }),
+        withUsage(runCodeReply("await BR3_loop(5);\nawait stand();"), { promptTokens: 95 }),
+        callReply("read_reasoning", { seqs: [2] }),
+        callReply("give_direction", { direction: "Second." }),
+        runCodeReply("await hit();"),
+      ],
+      config: { summarizeAtTokens: 100, direction: { ...ENABLED_DIRECTION_CONFIG, thresholds: [0.5, 0.9] } },
+      directionPrompts: { system: "DIRECTOR", audit: "AUDIT", search: "SEARCH" },
+    });
+    expect(run.summary.outcome).toBe("won");
+    const toolResult = JSON.stringify(requestAt(run, 4).messages);
+    expect(toolResult).toContain("## Stored functions the scripts used");
+    expect(toolResult).toContain("### BR3_loop (used by #2)");
+    expect(toolResult).toContain("function BR3_loop(n) { return n * 2; }");
+  });
+
   it("sends the summary request with summaryMaxOutputTokens and the other requests with maxOutputTokens", async () => {
     const run = await runLoop({
       waits: [makeObservation(1, ["hit"])],
@@ -711,6 +733,23 @@ describe("runAgentRun: sleeve decisions", () => {
       sleeveObservation(1, ["hit", "play_hand:0"], [cardView("ace", { name: "Ace" }), cardView("king", { name: "King" })]),
     );
     expect(textOf(requestAt(run, 1))).toContain(`${SLEEVE_HEADING}\n\n(none)`);
+  });
+
+  it("records a sleeve play even when the player could play only one sleeve card", async () => {
+    const run = await runLoop({
+      waits: [sleeveObservation(1, ["hit", "play_hand:0"], [cardView("ace", { name: "Ace" })])],
+      acts: [actOk(makeObservation(2, ["stand"])), actOk(terminal(3, "run_won"))],
+      replies: [
+        withUsage(runCodeReply("await hand[0].play();"), { promptTokens: 60 }),
+        callReply("give_direction", { direction: "Keep going." }),
+        runCodeReply("await stand();"),
+      ],
+      config: { summarizeAtTokens: 100, direction: { ...ENABLED_DIRECTION_CONFIG, thresholds: [0.5] } },
+      directionPrompts: { system: "DIRECTOR", audit: "AUDIT", search: "SEARCH" },
+    });
+    const text = textOf(requestAt(run, 1));
+    expect(text).toContain("#1 vs Foe: score 12/21, Advantage 1\nCould play:\n  Ace ");
+    expect(text).toContain("Took: label play_hand:0");
   });
 
   it("counts every sleeve card while a Bargaining Chip can buy Advantage, and marks the block buyable", async () => {

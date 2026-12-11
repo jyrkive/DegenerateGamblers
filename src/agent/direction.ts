@@ -28,6 +28,8 @@ import type { ActRecord, TurnRecord, TurnUsage } from "./loop.js";
 import { modelCardJson, modelCardsJson, modelObservation } from "./model-view.js";
 import { directorIndexSection, fullMemoryIndexSection } from "./prompt.js";
 import { sampleMemories, searchMemories, type SearchModel, type SearchReply } from "./memory-search.js";
+import { PLAY_HAND_PREFIX } from "./stats.js";
+import type { StoredFunction } from "./script-functions.js";
 
 export const SEARCH_MEMORIES = "search_memories";
 export const READ_MEMORIES = "read_memories";
@@ -48,11 +50,13 @@ export const TOOL_RESULT_CHARS = 30000;
 export const DECISION_REASONING_CHARS = 6000;
 const MAX_REASONING_SEQS = 10;
 
-// The player's reasoning and answer text of one accepted move, as the director reads it through read_reasoning. Each is null
-// when the reply had none.
+// The player's reasoning and answer text of one accepted script, as the director reads it through read_reasoning. Each is null
+// when the reply had none. The functions are the stored functions the script used (functionsUsed). One script's acts share
+// one object.
 export interface PlayerReasoning {
   reasoning: string | null;
   content: string | null;
+  functions: readonly StoredFunction[];
 }
 
 // The text of the system prompt files of the director, of the memory auditor and of the memory search (direction.promptFiles,
@@ -83,9 +87,10 @@ export interface PastDecision {
   result: string[];
 }
 
-// One act of the player in an encounter when it could play at least two sleeve cards: the foe, the score and the Advantage
-// it had, whether Advantage could be bought on command (a Bargaining Chip or Chipotle Pepper activation was offered), the
-// sleeve cards it could play in hand order, and the action it took. The score is null while it is hidden (moon-shrouded).
+// One act of the player in an encounter when it could play at least two sleeve cards, or when the act is a sleeve play: the
+// foe, the score and the Advantage it had, whether Advantage could be bought on command (a Bargaining Chip or Chipotle Pepper
+// activation was offered), the sleeve cards it could play in hand order, and the action it took. The score is null while it
+// is hidden (moon-shrouded).
 export interface SleeveDecision {
   seq: number;
   foe: string;
@@ -120,8 +125,8 @@ export interface DirectionRequest {
   inView: readonly string[];
   // The player's decisions outside encounters since the last direction given, oldest first. Only the director sees them.
   decisions: readonly PastDecision[];
-  // The player's acts in encounters since the last direction given, when it could play at least two sleeve cards, oldest
-  // first. Only the director sees them.
+  // The player's acts in encounters since the last direction given, when it could play at least two sleeve cards or the act
+  // was a sleeve play, oldest first. Only the director sees them.
   sleeveDecisions: readonly SleeveDecision[];
   // The run's deck when the decisions section starts: when the last direction was given, or the run's first deck before the
   // first direction. Only the director sees it. Null when unknown.
@@ -583,56 +588,113 @@ export function floorSection(request: DirectionRequest): string | null {
 
 const SLEEVE_HEADING = "## Sleeve decisions since the last direction";
 const SLEEVE_INTRO =
-  "The player's acts in encounters when it could play at least two sleeve cards, oldest first: its score, the cards it could play, and what it did.";
+  "The player's acts in encounters when it could play at least two sleeve cards, and every sleeve card it played, oldest first: its score, the cards it could play, and what it did. A card's full JSON is given when it first appears or has changed; after that, only its name and value.";
 // The separator between two sleeve decision blocks of the sleeve section.
 const SLEEVE_GAP = "\n\n";
 
 // The player's sleeve decisions since the last direction given, as the director reads them, oldest first. When their blocks
-// (joined by a blank line) exceed maxChars rendered characters, the largest block is left out, again and again, until the rest
-// fit (on a tie the oldest goes first). A line after the intro names the blocks left out by their seqs, so the director can
-// still read their reasoning. With no sleeve decision, "(none)". Only the heading, the intro and the left-out line are outside
-// the count.
+// (joined by a blank line) exceed maxChars rendered characters, the largest block that is not a sleeve play is left out, again
+// and again, until the rest fit (on a tie the oldest goes first). The blocks of sleeve plays are always kept, even alone over
+// the limit. A line after the intro names the blocks left out by their seqs, so the director can still read their reasoning.
+// With no sleeve decision, "(none)". Only the heading, the intro and the left-out line are outside the count.
 export function sleeveSection(request: DirectionRequest, maxChars: number): string {
   if (request.sleeveDecisions.length === 0) {
     return [SLEEVE_HEADING, "(none)"].join("\n\n");
   }
-  const blocks = request.sleeveDecisions.map((sleeve) => ({ seq: sleeve.seq, text: sleeveBlock(sleeve) }));
-  const kept = [...blocks];
-  while (kept.length > 0 && joinedLength(kept) > maxChars) {
-    let largest = 0;
-    kept.forEach((block, index) => {
-      if (block.text.length > (kept[largest]?.text.length ?? 0)) {
-        largest = index;
-      }
-    });
-    kept.splice(largest, 1);
+  const decisions = request.sleeveDecisions;
+  const kept = [...decisions];
+  while (joinedLength(sleeveBlocks(kept)) > maxChars) {
+    const index = largestDroppableIndex(kept);
+    if (index === null) {
+      break;
+    }
+    kept.splice(index, 1);
   }
-  const dropped = blocks.filter((block) => !kept.includes(block));
+  const dropped = decisions.filter((sleeve) => !kept.includes(sleeve));
   const parts = [SLEEVE_HEADING, SLEEVE_INTRO];
   if (dropped.length > 0) {
-    const seqs = dropped.map((block) => `#${String(block.seq)}`).join(", ");
-    parts.push(`(${String(dropped.length)} largest ${dropped.length === 1 ? "decision" : "decisions"} left out for length: ${seqs})`);
+    const seqs = dropped.map((sleeve) => `#${String(sleeve.seq)}`).join(", ");
+    const noun = dropped.length === 1 ? "decision" : "decisions";
+    parts.push(`(${String(dropped.length)} largest ${noun} without a sleeve play left out for length: ${seqs})`);
   }
-  return [...parts, ...kept.map((block) => block.text)].join("\n\n");
+  return [...parts, ...sleeveBlocks(kept)].join("\n\n");
 }
 
-// The rendered length of blocks joined by the sleeve gap.
-function joinedLength(blocks: readonly { text: string }[]): number {
-  const texts = blocks.reduce((total, block) => total + block.text.length, 0);
-  return texts + SLEEVE_GAP.length * Math.max(0, blocks.length - 1);
+// The index of the largest block that is not a sleeve play, each rendered on its own (on a tie the oldest, the first index).
+// Null when every block is a sleeve play.
+function largestDroppableIndex(decisions: readonly SleeveDecision[]): number | null {
+  let largest: number | null = null;
+  let largestLength = -1;
+  for (const [index, sleeve] of decisions.entries()) {
+    if (sleeve.takenId.startsWith(PLAY_HAND_PREFIX)) {
+      continue;
+    }
+    const length = joinedLength(sleeveBlocks([sleeve]));
+    if (length > largestLength) {
+      largest = index;
+      largestLength = length;
+    }
+  }
+  return largest;
+}
+
+// The rendered length of texts joined by the sleeve gap.
+function joinedLength(texts: readonly string[]): number {
+  return texts.join(SLEEVE_GAP).length;
+}
+
+// The blocks of sleeve decisions, rendered in order. A card's compact JSON is printed the first time its name shows and again
+// when a card of that name shows with another JSON (a Wild Card's changing number does not count, see sleeveCardLine); the
+// record of the JSON last printed per name is shared by the blocks, so a block rendered on its own prints every card in full.
+function sleeveBlocks(decisions: readonly SleeveDecision[]): string[] {
+  const printed = new Map<string, string>();
+  return decisions.map((sleeve) => sleeveBlock(sleeve, printed));
 }
 
 // One sleeve decision as the director reads it: its header with the score and the Advantage (the score is "hidden by The Moon
-// XVIII" while the game hides it), the playable cards in hand order as their compact JSON, and the action taken.
-function sleeveBlock(sleeve: SleeveDecision): string {
+// XVIII" while the game hides it), the playable cards in hand order, and the action taken.
+function sleeveBlock(sleeve: SleeveDecision, printed: Map<string, string>): string {
   const score =
     sleeve.score === null
       ? `score hidden by The Moon XVIII (max ${String(sleeve.maxScore)})`
       : `score ${String(sleeve.score)}/${String(sleeve.maxScore)}`;
   const buyable = sleeve.buyable ? " (buyable)" : "";
   const header = `#${String(sleeve.seq)} vs ${sleeve.foe}: ${score}, Advantage ${String(sleeve.advantage)}${buyable}`;
-  const cards = sleeve.cards.map((card) => `  ${cardLabel(card)} ${modelCardJson(card)}`);
+  const cards = sleeve.cards.map((card) => sleeveCardLine(card, printed));
   return [header, "Could play:", ...cards, `Took: ${sleeve.takenLabel}`].join("\n");
+}
+
+// The line of Wild Card's hover text that gives the value it would have when played, e.g. "Currently: 6" (it can be negative).
+const WILD_CARD_CURRENT = /^Currently: (-?\d+)$/m;
+
+// One playable card of a sleeve block: its name and compact JSON when that JSON was not the last one printed for the name,
+// otherwise its name and value (or its name alone when the value is null). A Wild Card's value when played replaces its own
+// value in the short form, and a change of that number alone does not print the JSON again: the JSON is compared with the
+// number left out, while the printed JSON keeps it.
+function sleeveCardLine(card: CardView, printed: Map<string, string>): string {
+  const label = cardLabel(card);
+  const json = modelCardJson(card);
+  const playedValue = wildCardPlayedValue(card);
+  const key = playedValue === null ? json : modelCardJson(withoutPlayedValue(card));
+  if (printed.get(label) !== key) {
+    printed.set(label, key);
+    return `  ${label} ${json}`;
+  }
+  if (playedValue !== null) {
+    return `  ${label} (${String(playedValue)} when played)`;
+  }
+  return card.value === null ? `  ${label}` : `  ${label} (${String(card.value)})`;
+}
+
+// The value a Wild Card would have when played, from its "Currently" line. Null when the card has no such line.
+function wildCardPlayedValue(card: CardView): number | null {
+  const match = WILD_CARD_CURRENT.exec(card.text);
+  return match?.[1] === undefined ? null : Number(match[1]);
+}
+
+// The card with the number of its "Currently" line left out of its text.
+function withoutPlayedValue(card: CardView): CardView {
+  return { ...card, text: card.text.replace(WILD_CARD_CURRENT, "Currently:") };
 }
 
 function earlierSection(earlier: readonly string[]): string {
@@ -831,7 +893,7 @@ const READ_TOOL: ToolSpec = {
 const READ_REASONING_TOOL: ToolSpec = {
   name: READ_REASONING,
   description:
-    "Read the player's reasoning and answer for each decision, by its number (the #N in the statistics). " +
+    "Read the player's reasoning and answer for each decision, by its number (the #N in the statistics), with the stored functions its script used. " +
     `At most ${String(MAX_REASONING_SEQS)} numbers per call.`,
   parameters: {
     type: "object",
@@ -1263,27 +1325,28 @@ function memoryBlock(memory: Memory): string {
   return `### ${memory.path}: ${memory.title}\n\n${text}`;
 }
 
-// The reasoning of the decisions named, one block each in the order given, within TOOL_RESULT_CHARS. The decisions with no
-// reasoning recorded are named, and so are the ones that do not fit and the ones past the per-call limit.
+// The reasoning of the decisions named, within TOOL_RESULT_CHARS, then the stored functions the shown blocks used. The decisions
+// that share one reasoning object (one script made several acts) share one block, at the place of the first one asked. The
+// decisions with no reasoning recorded are named, and so are the blocks that do not fit, the decisions past the per-call limit
+// and the functions that do not fit in what the blocks leave.
 function reasoningResult(seqs: readonly number[], reasoning: ReadonlyMap<number, PlayerReasoning>): string {
+  const asked = seqs.slice(0, MAX_REASONING_SEQS);
+  const { groups, missing } = groupReasoning(asked, reasoning);
   const blocks: string[] = [];
-  const missing: number[] = [];
+  const shown: ReasoningGroup[] = [];
   const dropped: number[] = [];
   let size = 0;
-  for (const seq of seqs.slice(0, MAX_REASONING_SEQS)) {
-    const entry = reasoning.get(seq);
-    if (entry === undefined) {
-      missing.push(seq);
-      continue;
-    }
-    const block = reasoningBlock(seq, entry);
+  for (const group of groups) {
+    const block = reasoningBlock(group.seqs, group.entry);
     if (size + block.length > TOOL_RESULT_CHARS) {
-      dropped.push(seq);
+      dropped.push(...group.seqs);
       continue;
     }
     blocks.push(block);
+    shown.push(group);
     size += block.length + BLOCK_GAP.length;
   }
+  const functions = functionsResult(shown, size);
   const notes: string[] = [];
   if (missing.length > 0) {
     notes.push(`No reasoning recorded for: ${seqList(missing)}.`);
@@ -1295,12 +1358,94 @@ function reasoningResult(seqs: readonly number[], reasoning: ReadonlyMap<number,
   if (unread.length > 0) {
     notes.push(`Not read, at most ${String(MAX_REASONING_SEQS)} decisions are read per call: ${seqList(unread)}.`);
   }
-  return [...blocks, ...notes].join("\n\n");
+  if (functions.skipped.length > 0) {
+    notes.push(
+      `Stored functions not shown, the result is capped at ${String(TOOL_RESULT_CHARS)} characters: ${functions.skipped.join(", ")}.`,
+    );
+  }
+  const functionPart = functions.text === null ? [] : [functions.text];
+  return [...blocks, ...functionPart, ...notes].join("\n\n");
 }
 
-// One decision's reasoning as a block: its heading, the reasoning ("(none recorded)" when there is none), then the answer text
-// when there is one. A block longer than DECISION_REASONING_CHARS keeps its end (the conclusion and the answer), with a note of how much was shown.
-function reasoningBlock(seq: number, entry: PlayerReasoning): string {
+// The decisions that share one reasoning object, with that object.
+interface ReasoningGroup {
+  entry: PlayerReasoning;
+  seqs: number[];
+}
+
+// The decisions asked that have reasoning, grouped by the reasoning object they share, in the order of their first decision.
+// The ones with no reasoning recorded are in missing.
+function groupReasoning(
+  seqs: readonly number[],
+  reasoning: ReadonlyMap<number, PlayerReasoning>,
+): { groups: ReasoningGroup[]; missing: number[] } {
+  const groups: ReasoningGroup[] = [];
+  const byEntry = new Map<PlayerReasoning, ReasoningGroup>();
+  const missing: number[] = [];
+  for (const seq of seqs) {
+    const entry = reasoning.get(seq);
+    if (entry === undefined) {
+      missing.push(seq);
+      continue;
+    }
+    const group = byEntry.get(entry);
+    if (group === undefined) {
+      const created: ReasoningGroup = { entry, seqs: [seq] };
+      byEntry.set(entry, created);
+      groups.push(created);
+    } else {
+      group.seqs.push(seq);
+    }
+  }
+  return { groups, missing };
+}
+
+const FUNCTIONS_HEADING = "## Stored functions the scripts used";
+
+// The stored functions the shown blocks used, one block per distinct name and source, in order of first use, each with the
+// decisions that use that version. The blocks come after a heading, within TOOL_RESULT_CHARS less the size of the decision
+// blocks; a block that does not fit is skipped, and the smaller ones after it may still be shown. The text is null when no
+// function is shown, and skipped names the functions that were left out.
+function functionsResult(
+  shown: readonly ReasoningGroup[],
+  size: number,
+): { text: string | null; skipped: string[] } {
+  const uses = new Map<string, { fn: StoredFunction; seqs: number[] }>();
+  for (const group of shown) {
+    for (const fn of group.entry.functions) {
+      const key = JSON.stringify([fn.name, fn.source]);
+      const use = uses.get(key) ?? { fn, seqs: [] };
+      use.seqs.push(...group.seqs);
+      uses.set(key, use);
+    }
+  }
+  const blocks: string[] = [];
+  const skipped: string[] = [];
+  let used = size;
+  for (const { fn, seqs } of uses.values()) {
+    const block = functionBlock(fn, seqs);
+    const heading = blocks.length === 0 ? FUNCTIONS_HEADING.length + BLOCK_GAP.length : 0;
+    if (used + heading + block.length > TOOL_RESULT_CHARS) {
+      if (!skipped.includes(fn.name)) {
+        skipped.push(fn.name);
+      }
+      continue;
+    }
+    used += heading + block.length + BLOCK_GAP.length;
+    blocks.push(block);
+  }
+  return { text: blocks.length === 0 ? null : [FUNCTIONS_HEADING, ...blocks].join("\n\n"), skipped };
+}
+
+// One stored function as a block: its name and the decisions that use it, then its source in a js block.
+function functionBlock(fn: StoredFunction, seqs: readonly number[]): string {
+  return `### ${fn.name} (used by ${seqList(seqs)})\n\n\`\`\`js\n${fn.source}\n\`\`\``;
+}
+
+// One decision's reasoning as a block, headed by its decision numbers: the reasoning ("(none recorded)" when there is none),
+// then the answer text when there is one. A block longer than DECISION_REASONING_CHARS keeps its end (the conclusion and the
+// answer), with a note of how much was shown.
+function reasoningBlock(seqs: readonly number[], entry: PlayerReasoning): string {
   const sections = [`Reasoning:\n${entry.reasoning ?? "(none recorded)"}`];
   if (entry.content !== null) {
     sections.push(`Answer:\n${entry.content}`);
@@ -1310,7 +1455,7 @@ function reasoningBlock(seq: number, entry: PlayerReasoning): string {
     body.length <= DECISION_REASONING_CHARS
       ? body
       : `(Truncated: the last ${String(DECISION_REASONING_CHARS)} of ${String(body.length)} characters shown.)\n\n${body.slice(-DECISION_REASONING_CHARS)}`;
-  return `### #${String(seq)}\n\n${shown}`;
+  return `### ${seqList(seqs)}\n\n${shown}`;
 }
 
 // The decision numbers as a list: "#3, #4".

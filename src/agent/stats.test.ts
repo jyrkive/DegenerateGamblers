@@ -24,6 +24,8 @@ interface ObservationOptions {
   deck?: CardView[];
   // The decision number of the observation (Observation.seq). Defaults to 1.
   seq?: number;
+  // The player's score (null when hidden). Defaults to 12.
+  score?: number | null;
 }
 
 // An encounter observation: the player has the given sleeve, relics, chips and Advantage; the foe is "Beam" unless
@@ -37,7 +39,7 @@ function encounterObs(options: ObservationOptions = {}): Observation {
       player: sideState({
         hp: 20,
         maxHp: 20,
-        score: 12,
+        score: options.score === undefined ? 12 : options.score,
         maxScore: 21,
         hand: options.hand ?? [],
         relics,
@@ -70,6 +72,7 @@ function roundOf(overrides: Partial<RoundRecord> = {}): RoundRecord {
     advantage: { plays: 0, foilPlays: 0, exploits: 0, bargaining: 0, chipotle: 0, chipsSpent: 0, hpSpent: 0 },
     budget: null,
     decisions: [],
+    sleevePlays: [],
     result: null,
     damage: {
       you: { gross: 0, recovery: 0, net: 0 },
@@ -313,7 +316,7 @@ describe("summarizeRounds", () => {
     );
   });
 
-  it("counts blackjack wins by each side and the damage the winner dealt", async () => {
+  it("counts blackjack wins by each side and the net damage to you and to the foe in them", async () => {
     const tracker = new RoundStatsTracker();
     const before = encounterObs();
     await play(tracker, [
@@ -322,10 +325,114 @@ describe("summarizeRounds", () => {
     ]);
     const summary = summarizeRounds(tracker.rounds);
     expect(summary.blackjacks).toEqual({ you: 1, foe: 0 });
-    expect(summary.blackjackWins).toEqual({ count: 1, dealt: 8 });
-    expect(summary.otherWins).toEqual({ count: 1, dealt: 4 });
+    expect(summary.blackjackWins).toEqual({
+      you: { count: 1, taken: 0, dealt: 8 },
+      foe: { count: 0, taken: 0, dealt: 0 },
+    });
+    expect(summary.otherWins).toEqual({
+      you: { count: 0, taken: 0, dealt: 0 },
+      foe: { count: 1, taken: 4, dealt: 0 },
+    });
     expect(summary.wins).toBe(1);
     expect(summary.losses).toBe(1);
+  });
+});
+
+describe("sleeve plays and net wins in the statistics", () => {
+  it("bands each sleeve play by the score before it, and averages the score after it", async () => {
+    const tracker = new RoundStatsTracker();
+    await play(tracker, [
+      actInput(encounterObs({ score: 7 }), "play_hand:0", [], { after: encounterObs({ score: 10 }) }),
+      actInput(encounterObs({ score: 9 }), "play_hand:0", [], { after: encounterObs({ score: 14 }) }),
+      actInput(encounterObs({ score: 25 }), "play_hand:0", [], { after: encounterObs({ score: 22 }) }),
+      actInput(encounterObs({ score: -2 }), "play_hand:0", [], { after: encounterObs({ score: 3 }) }),
+      actInput(encounterObs(), "stand", [roundEnd("you")]),
+    ]);
+    expect(summarizeRounds(tracker.rounds).sleevePlays).toEqual([
+      { label: "below 0", plays: 1, after: { sum: 3, count: 1 } },
+      { label: "0-4", plays: 0, after: { sum: 0, count: 0 } },
+      { label: "5-9", plays: 2, after: { sum: 24, count: 2 } },
+      { label: "10-14", plays: 0, after: { sum: 0, count: 0 } },
+      { label: "15-19", plays: 0, after: { sum: 0, count: 0 } },
+      { label: "20 or more", plays: 1, after: { sum: 22, count: 1 } },
+    ]);
+  });
+
+  it("leaves the score after a play out when the act closed the round or the encounter changed, and counts a hidden score apart", async () => {
+    const tracker = new RoundStatsTracker();
+    await play(tracker, [
+      actInput(encounterObs({ score: 12 }), "play_hand:0", [roundEnd("you")], { after: encounterObs({ score: 15 }) }),
+      actInput(encounterObs({ score: null }), "play_hand:0", [], { after: encounterObs({ score: 4 }) }),
+      actInput(encounterObs({ score: 8 }), "play_hand:0", [], { after: encounterEnded() }),
+      actInput(encounterObs(), "stand", [roundEnd("foe")]),
+    ]);
+    const summary = summarizeRounds(tracker.rounds);
+    expect(summary.sleevePlaysHidden).toBe(1);
+    expect(summary.sleevePlays.filter((band) => band.plays > 0)).toEqual([
+      { label: "5-9", plays: 1, after: { sum: 0, count: 0 } },
+      { label: "10-14", plays: 1, after: { sum: 0, count: 0 } },
+    ]);
+  });
+
+  it("keeps the sleeve plays of a round record, and reads an old record without them as none", () => {
+    const records = parseRoundRecords([
+      JSON.stringify(roundOf({ sleevePlays: [{ before: 12, after: 15 }] })),
+      JSON.stringify({ ...roundOf(), sleevePlays: undefined }),
+    ]);
+    expect(records.map((record) => record.sleevePlays)).toEqual([[{ before: 12, after: 15 }], []]);
+  });
+
+  it("prints the sleeve play table and the hidden count after the Stands line", () => {
+    const report = statsReport([roundOf({ sleevePlays: [{ before: 7, after: 10 }, { before: null, after: 4 }] })], {
+      since: 0,
+      digestRounds: 0,
+      current: null,
+    });
+    const lines = report.split("\n");
+    const stands = lines.findIndex((line) => line.startsWith("Stands holding sleeve cards:"));
+    const table = lines.findIndex((line) => line === "Sleeve plays by the score before them:");
+    expect(table).toBeGreaterThan(stands);
+    expect(lines.slice(table, table + 4)).toEqual([
+      "Sleeve plays by the score before them:",
+      "| score before | plays | average score after |",
+      "|---|---|---|",
+      "| 5-9 | 1 | 10.0 |",
+    ]);
+    expect(lines[table + 4]).toBe("Sleeve plays with the score hidden: 1.");
+  });
+
+  it("prints no sleeve play table when there are no sleeve plays", () => {
+    const report = statsReport([roundOf()], { since: 0, digestRounds: 0, current: null });
+    expect(report).not.toContain("Sleeve plays");
+  });
+
+  it("lists the net damage of the kinds of win that have rounds, per round, taken and dealt", async () => {
+    const tracker = new RoundStatsTracker();
+    await play(tracker, [
+      actInput(encounterObs(), "stand", [change("hp", "foe", 20, 12), roundEnd("you", { blackjack: true })]),
+      actInput(encounterObs(), "stand", [change("hp", "you", 20, 16), roundEnd("foe")]),
+    ]);
+    const report = tracker.report(encounterObs(), { since: 0, digestRounds: 0 });
+    expect(report).toContain("Net damage by kind of win, per round (taken / dealt):");
+    expect(report).toContain("- your blackjack wins (1 round): 0.0 / 8.0");
+    expect(report).toContain("- foe's other wins (1 round): 4.0 / 0.0");
+    expect(report).not.toContain("your other wins");
+  });
+
+  it("nets a heal into the damage of the win, so the taken or dealt of a win can be negative", async () => {
+    const tracker = new RoundStatsTracker();
+    await play(tracker, [
+      actInput(encounterObs(), "stand", [change("hp", "you", 10, 14), roundEnd("you")]),
+      actInput(encounterObs(), "stand", [change("hp", "foe", 10, 13), roundEnd("foe")]),
+    ]);
+    const report = tracker.report(encounterObs(), { since: 0, digestRounds: 0 });
+    expect(report).toContain("- your other wins (1 round): -4.0 / 0.0");
+    expect(report).toContain("- foe's other wins (1 round): 0.0 / -3.0");
+  });
+
+  it("prints no net damage heading when no round has a win", () => {
+    const report = statsReport([roundOf()], { since: 0, digestRounds: 0, current: null });
+    expect(report).not.toContain("Net damage by kind of win");
   });
 });
 

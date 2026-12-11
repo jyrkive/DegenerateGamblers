@@ -23,6 +23,7 @@ function roundFixture(overrides: Partial<RoundRecord> = {}): RoundRecord {
     advantage: { plays: 1, foilPlays: 0, exploits: 0, bargaining: 0, chipotle: 0, chipsSpent: 0, hpSpent: 0 },
     budget: null,
     decisions: [4, 5],
+    sleevePlays: [],
     result: null,
     damage: { you: { gross: 3, recovery: 0, net: 3 }, foe: { gross: 0, recovery: 0, net: 0 } },
     ...overrides,
@@ -54,9 +55,15 @@ describe("publicRound", () => {
     ]);
   });
 
-  it("has every field classified and present in the output", () => {
+  it("has every field classified and present in the output, except the withheld ones", () => {
     const out = publicRound(roundFixture());
-    expect(Object.keys(out).sort()).toEqual(Object.keys(ROUND_FIELD_CLASS).map(key => snakeKey(key)).sort());
+    const shown = Object.entries(ROUND_FIELD_CLASS).filter(([, fieldClass]) => fieldClass !== "withheld").map(([key]) => snakeKey(key));
+    expect(Object.keys(out).sort()).toEqual(shown.sort());
+  });
+
+  it("leaves the sleeve plays out, since the player must not see the score before and after them", () => {
+    const out = publicRound(roundFixture({ sleevePlays: [{ before: 4, after: 9 }] }));
+    expect(Object.keys(out)).not.toContain("sleeve_plays");
   });
 });
 

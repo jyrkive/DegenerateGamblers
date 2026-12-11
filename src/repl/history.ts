@@ -13,8 +13,9 @@ export interface MoveRecord {
 }
 
 // How each field of a round record reaches the guest. "public" passes as it is; "filtered" passes without the hindsight
-// inside it (the odds of a hit or stand, and the score of a shrouded stand). The table is checked against RoundRecord
-// by the compiler, so a new field fails typecheck until it is classified here.
+// inside it (the odds of a hit or stand, and the score of a shrouded stand); "withheld" is left out (the director's own
+// statistics). The table is checked against RoundRecord by the compiler, so a new field fails typecheck until it is
+// classified here.
 export const ROUND_FIELD_CLASS = {
   kind: "public",
   seq: "public",
@@ -29,9 +30,10 @@ export const ROUND_FIELD_CLASS = {
   advantage: "public",
   budget: "public",
   decisions: "public",
+  sleevePlays: "withheld",
   result: "public",
   damage: "public",
-} satisfies Record<keyof RoundRecord, "public" | "filtered">;
+} satisfies Record<keyof RoundRecord, "public" | "filtered" | "withheld">;
 
 type RoundHit = RoundRecord["hits"][number];
 type RoundStand = RoundRecord["stands"][number];

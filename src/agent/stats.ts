@@ -82,6 +82,11 @@ const advantageSchema = z.object({
 // before the budget was kept.
 const budgetSchema = z.object({ held: z.number(), gained: z.number(), lost: z.number(), spent: z.number() });
 
+// One sleeve play of the round: the player's score before it and after it. The score is null while it is hidden
+// (moon-shrouded); `after` is also null when the play closed the round or left the encounter.
+const sleevePlaySchema = z.object({ before: z.number().nullable(), after: z.number().nullable() });
+export type SleevePlay = z.infer<typeof sleevePlaySchema>;
+
 export const roundRecordSchema = z.object({
   kind: z.literal("round"),
   seq: z.number().int(),
@@ -98,6 +103,8 @@ export const roundRecordSchema = z.object({
   // The Observation.seq of each act recorded in the round, in order: the global decision numbers that the director's
   // read_reasoning takes. Empty on records stored before they were kept.
   decisions: z.array(z.number().int()).default([]),
+  // The player's score before and after each sleeve play of the round, in order. Empty on records stored before they were kept.
+  sleevePlays: z.array(sleevePlaySchema).default([]),
   result: roundResultSchema.nullable(),
   damage: z.object({ you: sideDamageSchema, foe: sideDamageSchema }),
 });
@@ -290,6 +297,8 @@ class RoundAccumulator {
   held: number | null = null;
   // The decision numbers of the round's acts, in order (see roundRecordSchema.decisions).
   readonly decisions: number[] = [];
+  // The score before and after each sleeve play, in order (see sleevePlaySchema).
+  readonly sleevePlays: SleevePlay[] = [];
   readonly budget = { gained: 0, lost: 0, spent: 0 };
   readonly you: Totals = { gross: 0, recovery: 0 };
   readonly foe: Totals = { gross: 0, recovery: 0 };
@@ -426,6 +435,14 @@ export class RoundStatsTracker {
       advantageMoved(before, encounter, actionId, result.observation),
     );
 
+    const closesRound = facts.some((fact) => fact.kind === "round");
+    if (indexAfter(actionId, PLAY_HAND_PREFIX) !== null) {
+      this.open.sleevePlays.push({
+        before: encounter.player.score,
+        after: scoreAfter(before, result.observation, closesRound),
+      });
+    }
+
     const chipotle = isChipotle(encounter, actionId);
     const closed: ClosedRound[] = [];
     let target = this.open;
@@ -470,6 +487,7 @@ export class RoundStatsTracker {
       advantage: { ...accumulator.advantage },
       budget: accumulator.held === null ? null : { held: accumulator.held, ...accumulator.budget },
       decisions: [...accumulator.decisions],
+      sleevePlays: [...accumulator.sleevePlays],
       result: closed.result,
       damage: { you: sideDamage(accumulator.you), foe: sideDamage(accumulator.foe) },
     };
@@ -553,6 +571,17 @@ function advantageMoved(
   return after.encounter.player.advantage - encounter.player.advantage + advantageSpend(encounter, actionId);
 }
 
+// The player's score after an act, for a sleeve play's record. Null when the act closed the round, or when the after
+// observation is not in the same encounter.
+function scoreAfter(before: Observation, after: Observation, closesRound: boolean): number | null {
+  const from = whereOf(before);
+  const to = whereOf(after);
+  if (closesRound || from === null || to === null || !sameEncounter(from, to) || after.encounter === null) {
+    return null;
+  }
+  return after.encounter.player.score;
+}
+
 // Parses stored round records (the lines of the records table, in order). Other kinds and malformed lines are skipped.
 export function parseRoundRecords(lines: readonly string[]): RoundRecord[] {
   return lines.flatMap((line) => {
@@ -586,10 +615,19 @@ export interface BiggestRound {
   gross: number;
 }
 
+// The rounds of one kind of win (a side's blackjack wins, or its other wins), with their net damage summed: taken is the
+// damage to you (damage.you.net) and dealt the damage to the foe (damage.foe.net), over the rounds counted.
 export interface WinTotals {
   count: number;
-  // Gross damage the winner dealt, summed over these wins.
+  taken: number;
   dealt: number;
+}
+
+// The sleeve plays whose score before them is in one band, and the score after them where it is known.
+export interface SleevePlayBand {
+  label: string;
+  plays: number;
+  after: { sum: number; count: number };
 }
 
 // Hits and stands in one bucket of bust chance (or the shrouded ones). Hindsight: a stand is hit-safe when a hit would
@@ -636,13 +674,18 @@ export interface StatsSummary {
   biggestTaken: BiggestRound | null;
   biggestDealt: BiggestRound | null;
   blackjacks: { you: number; foe: number };
-  blackjackWins: WinTotals;
-  otherWins: WinTotals;
+  // The wins of each side, by kind: a blackjack win is a round won with a blackjack, any other win is not.
+  blackjackWins: { you: WinTotals; foe: WinTotals };
+  otherWins: { you: WinTotals; foe: WinTotals };
   // One row per bust-chance bucket of 10 points, open (not shrouded) decisions only.
   calibration: CalibrationCounts[];
   shrouded: CalibrationCounts;
   advantage: AdvantageTotals;
   sleeve: { none: number; playable: number; buyable: number; locked: number };
+  // One band per score range, in ascending order, with the sleeve plays whose score before them is visible in it.
+  sleevePlays: SleevePlayBand[];
+  // The sleeve plays whose score before them is hidden.
+  sleevePlaysHidden: number;
   // Most net damage taken first.
   foes: FoeTotals[];
 }
@@ -811,6 +854,53 @@ export function advantageBudget(rounds: readonly RoundRecord[], current: Observa
   };
 }
 
+// The labels of the sleeve play bands by the score before the play. Each band is SLEEVE_BAND_WIDTH points wide from 0 up,
+// the first one holds the negative scores and the last one all the scores from 20 on.
+const SLEEVE_BAND_LABELS = ["below 0", "0-4", "5-9", "10-14", "15-19", "20 or more"];
+const SLEEVE_BAND_WIDTH = 5;
+
+function sleeveBandOf(score: number): number {
+  if (score < 0) {
+    return 0;
+  }
+  return Math.min(SLEEVE_BAND_LABELS.length - 1, Math.floor(score / SLEEVE_BAND_WIDTH) + 1);
+}
+
+// The sleeve plays of the rounds by the band of the score before them, every band listed. Plays with a hidden score
+// before them are counted apart.
+function sleevePlayBands(rounds: readonly RoundRecord[]): { bands: SleevePlayBand[]; hidden: number } {
+  const bands: SleevePlayBand[] = SLEEVE_BAND_LABELS.map((label) => ({ label, plays: 0, after: { sum: 0, count: 0 } }));
+  let hidden = 0;
+  for (const play of rounds.flatMap((round) => round.sleevePlays)) {
+    if (play.before === null) {
+      hidden += 1;
+      continue;
+    }
+    const band = bands[sleeveBandOf(play.before)];
+    if (band === undefined) {
+      continue;
+    }
+    band.plays += 1;
+    if (play.after !== null) {
+      band.after.sum += play.after;
+      band.after.count += 1;
+    }
+  }
+  return { bands, hidden };
+}
+
+// The rounds won by the given side in the given way, with the net damage to you (taken) and to the foe (dealt) in them.
+function winTotals(rounds: readonly RoundRecord[], winner: Side, blackjack: boolean): WinTotals {
+  const won = rounds.filter(
+    (round) => round.result !== null && round.result.winner === winner && round.result.blackjack === blackjack,
+  );
+  return {
+    count: won.length,
+    taken: sum(won.map((round) => round.damage.you.net)),
+    dealt: sum(won.map((round) => round.damage.foe.net)),
+  };
+}
+
 function foeTotals(rounds: readonly RoundRecord[]): FoeTotals[] {
   const byFoe = new Map<string, FoeTotals>();
   for (const round of rounds) {
@@ -849,9 +939,9 @@ export function summarizeRounds(rounds: readonly RoundRecord[]): StatsSummary {
     }
   }
   const open = items.filter((item) => !item.shrouded);
-  const blackjackWins = rounds.filter((round) => round.result?.blackjack === true && outcome(round) !== null);
-  const winnerDealt = (round: RoundRecord): number => (outcome(round) === "you" ? round.damage.foe.gross : round.damage.you.gross);
-  const otherWins = rounds.filter((round) => outcome(round) !== null && round.result?.blackjack !== true);
+  const blackjackWins = { you: winTotals(rounds, "you", true), foe: winTotals(rounds, "foe", true) };
+  const otherWins = { you: winTotals(rounds, "you", false), foe: winTotals(rounds, "foe", false) };
+  const plays = sleevePlayBands(rounds);
   const sleeveStands = rounds.flatMap((round) => round.stands.map((stand) => stand.sleeveAccess));
   return {
     rounds: rounds.length,
@@ -867,12 +957,9 @@ export function summarizeRounds(rounds: readonly RoundRecord[]): StatsSummary {
     maxHpFoe: sum(rounds.map((round) => round.maxHp.foe)),
     biggestTaken: biggest(rounds, (round) => round.damage.you),
     biggestDealt: biggest(rounds, (round) => round.damage.foe),
-    blackjacks: {
-      you: count(blackjackWins, (round) => outcome(round) === "you"),
-      foe: count(blackjackWins, (round) => outcome(round) === "foe"),
-    },
-    blackjackWins: { count: blackjackWins.length, dealt: sum(blackjackWins.map(winnerDealt)) },
-    otherWins: { count: otherWins.length, dealt: sum(otherWins.map(winnerDealt)) },
+    blackjacks: { you: blackjackWins.you.count, foe: blackjackWins.foe.count },
+    blackjackWins,
+    otherWins,
     calibration: calibrationBuckets(open),
     shrouded: calibrationOf(items.filter((item) => item.shrouded)),
     advantage: advantageTotals(rounds),
@@ -882,6 +969,8 @@ export function summarizeRounds(rounds: readonly RoundRecord[]): StatsSummary {
       buyable: count(sleeveStands, (access) => access === "buyable"),
       locked: count(sleeveStands, (access) => access === "locked"),
     },
+    sleevePlays: plays.bands,
+    sleevePlaysHidden: plays.hidden,
     foes: foeTotals(rounds),
   };
 }
@@ -982,14 +1071,59 @@ function summaryLines(title: string, rounds: readonly RoundRecord[], current: Ob
     `Taken: ${damageText(s.taken, s.rounds, s.maxHpYou)}.`,
     `Dealt: ${damageText(s.dealt, s.rounds, s.maxHpFoe)}.`,
     `Biggest round, gross: taken ${biggestText(s.biggestTaken)}; dealt ${biggestText(s.biggestDealt)}.`,
-    `Blackjacks: yours ${String(s.blackjacks.you)} (${percent(s.blackjacks.you, s.rounds)}), foe's ${String(s.blackjacks.foe)} (${percent(s.blackjacks.foe, s.rounds)}). Gross damage by the winner: ${perRound(s.blackjackWins.dealt, s.blackjackWins.count)} on ${String(s.blackjackWins.count)} blackjack wins, ${perRound(s.otherWins.dealt, s.otherWins.count)} on ${String(s.otherWins.count)} other wins.`,
+    `Blackjacks: yours ${String(s.blackjacks.you)} (${percent(s.blackjacks.you, s.rounds)}), foe's ${String(s.blackjacks.foe)} (${percent(s.blackjacks.foe, s.rounds)}).`,
+    ...netWinLines(s),
     ...calibrationLines(s),
     `Advantage per round: sleeve plays ${perRound(s.advantage.plays, s.rounds)} (${String(s.advantage.foilPlays)} foil, free), exploits ${perRound(s.advantage.exploits, s.rounds)}, Bargaining Chip ${String(s.advantage.bargaining)} (${String(s.advantage.chipsSpent)} chips), Chipotle Pepper ${String(s.advantage.chipotle)} (${String(s.advantage.hpSpent)} HP to yourself).`,
     ...advantageBudgetLines(rounds, current),
     `Stands holding sleeve cards: playable ${String(s.sleeve.playable)}, buyable ${String(s.sleeve.buyable)}, locked out ${String(s.sleeve.locked)}; stands with an empty sleeve ${String(s.sleeve.none)}.`,
+    ...sleevePlayLines(s),
     "Damage by foe, net per round (taken / dealt):",
     ...s.foes.map((foe) => `- ${foe.foe} (${String(foe.rounds)} rounds): ${perRound(foe.taken, foe.rounds)} / ${perRound(foe.dealt, foe.rounds)}`),
   ];
+}
+
+// The net damage per round of each kind of win that has a round: your blackjack wins, your other wins, foe's blackjack wins,
+// foe's other wins. Nothing when no round was won or lost.
+function netWinLines(s: StatsSummary): string[] {
+  const kinds = [
+    { label: "your blackjack wins", totals: s.blackjackWins.you },
+    { label: "your other wins", totals: s.otherWins.you },
+    { label: "foe's blackjack wins", totals: s.blackjackWins.foe },
+    { label: "foe's other wins", totals: s.otherWins.foe },
+  ].filter((kind) => kind.totals.count > 0);
+  if (kinds.length === 0) {
+    return [];
+  }
+  return [
+    "Net damage by kind of win, per round (taken / dealt):",
+    ...kinds.map(
+      ({ label, totals }) =>
+        `- ${label} (${String(totals.count)} ${totals.count === 1 ? "round" : "rounds"}): ${perRound(totals.taken, totals.count)} / ${perRound(totals.dealt, totals.count)}`,
+    ),
+  ];
+}
+
+// The sleeve plays by the score before them, one row per band with a play, and the plays whose score before is hidden. Nothing
+// when there is neither. The table names no max score, 21 or blackjack.
+function sleevePlayLines(s: StatsSummary): string[] {
+  const lines: string[] = [];
+  const bands = s.sleevePlays.filter((band) => band.plays > 0);
+  if (bands.length > 0) {
+    lines.push(
+      "Sleeve plays by the score before them:",
+      "| score before | plays | average score after |",
+      "|---|---|---|",
+      ...bands.map(
+        (band) =>
+          `| ${band.label} | ${String(band.plays)} | ${band.after.count === 0 ? "n/a" : fixed(band.after.sum / band.after.count)} |`,
+      ),
+    );
+  }
+  if (s.sleevePlaysHidden > 0) {
+    lines.push(`Sleeve plays with the score hidden: ${String(s.sleevePlaysHidden)}.`);
+  }
+  return lines;
 }
 
 // The Advantage budget table: one row for the average finished encounter (when there is one) and one for the encounter

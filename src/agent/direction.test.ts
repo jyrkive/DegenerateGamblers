@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { ChatMessage, ChatRequest, ChatResult } from "../chat/types.js";
 import type { CardView } from "../protocol/index.js";
 import { MemoryStore } from "../memory/store.js";
+import { modelCardJson } from "./model-view.js";
 import type { TurnRecord } from "./loop.js";
 import {
   DIRECTION_REQUEST_HEADING,
@@ -722,8 +723,8 @@ describe("read_reasoning", () => {
   const REASONING_HELP = "read_reasoning needs seqs: a list of decision numbers (the #N in the statistics).";
   // The player's reasoning for decision 3 (no answer text) and for decision 9 (with one).
   const recorded = new Map<number, PlayerReasoning>([
-    [3, { reasoning: "The foresight card shows a 21 next.", content: null }],
-    [9, { reasoning: "Hit once more.", content: "Hit." }],
+    [3, { reasoning: "The foresight card shows a 21 next.", content: null, functions: [] }],
+    [9, { reasoning: "Hit once more.", content: "Hit.", functions: [] }],
   ]);
 
   // The tool result the director gets back for one read_reasoning call, with the given reasoning recorded.
@@ -744,7 +745,7 @@ describe("read_reasoning", () => {
   });
 
   it("shows no reasoning as none recorded when only the answer text is kept", async () => {
-    expect(await readBack({ seqs: [4] }, new Map([[4, { reasoning: null, content: "Stand." }]]))).toBe(
+    expect(await readBack({ seqs: [4] }, new Map([[4, { reasoning: null, content: "Stand.", functions: [] }]]))).toBe(
       "### #4\n\nReasoning:\n(none recorded)\n\nAnswer:\nStand.",
     );
   });
@@ -758,7 +759,7 @@ describe("read_reasoning", () => {
   it("keeps the end of a decision's text at the per-decision cap, and says how much was shown", async () => {
     const reasoning = `${"x".repeat(7000)}END`;
     const body = `Reasoning:\n${reasoning}\n\nAnswer:\nstand`;
-    const result = await readBack({ seqs: [3] }, new Map([[3, { reasoning, content: "stand" }]]));
+    const result = await readBack({ seqs: [3] }, new Map([[3, { reasoning, content: "stand", functions: [] }]]));
     expect(result).toBe(
       `### #3\n\n(Truncated: the last ${String(DECISION_REASONING_CHARS)} of ${String(body.length)} characters shown.)\n\n${body.slice(-DECISION_REASONING_CHARS)}`,
     );
@@ -767,7 +768,7 @@ describe("read_reasoning", () => {
 
   it("reads at most ten decisions a call, and names the rest as not read", async () => {
     const all = new Map<number, PlayerReasoning>(
-      Array.from({ length: 12 }, (item, index): [number, PlayerReasoning] => [index + 1, { reasoning: `r${String(index + 1)}`, content: null }]),
+      Array.from({ length: 12 }, (item, index): [number, PlayerReasoning] => [index + 1, { reasoning: `r${String(index + 1)}`, content: null, functions: [] }]),
     );
     const seqs = Array.from({ length: 12 }, (item, index) => index + 1);
     const blocks = seqs.slice(0, 10).map((seq) => `### #${String(seq)}\n\nReasoning:\nr${String(seq)}`);
@@ -778,12 +779,68 @@ describe("read_reasoning", () => {
 
   it("names the decisions that do not fit in the result cap, after the ones that do", async () => {
     const long = new Map<number, PlayerReasoning>(
-      Array.from({ length: 10 }, (item, index): [number, PlayerReasoning] => [index + 1, { reasoning: "y".repeat(5000), content: null }]),
+      Array.from({ length: 10 }, (item, index): [number, PlayerReasoning] => [index + 1, { reasoning: "y".repeat(5000), content: null, functions: [] }]),
     );
     const seqs = Array.from({ length: 10 }, (item, index) => index + 1);
     const block = (seq: number): string => `### #${String(seq)}\n\nReasoning:\n${"y".repeat(5000)}`;
     expect(await readBack({ seqs }, long)).toBe(
       `${[1, 2, 3, 4, 5].map(block).join("\n\n")}\n\nNot shown, the result is capped at 30000 characters: #6, #7, #8, #9, #10.`,
+    );
+  });
+
+  it("lists the stored functions a decision's script used after its block, with the decisions that use them", async () => {
+    const fn = { name: "BR3_loop", source: "function BR3_loop(n) { return n * 2; }" };
+    const map = new Map<number, PlayerReasoning>([[9, { reasoning: "Hit once more.", content: "Hit.", functions: [fn] }]]);
+    expect(await readBack({ seqs: [9] }, map)).toBe(
+      "### #9\n\nReasoning:\nHit once more.\n\nAnswer:\nHit.\n\n## Stored functions the scripts used\n\n### BR3_loop (used by #9)\n\n```js\nfunction BR3_loop(n) { return n * 2; }\n```",
+    );
+  });
+
+  it("shows the decisions that share one reasoning object as one block, at the place of the first one asked", async () => {
+    const shared = { reasoning: "Shared.", content: null, functions: [] };
+    const other = { reasoning: "Other.", content: null, functions: [] };
+    const map = new Map<number, PlayerReasoning>([
+      [355, shared],
+      [356, shared],
+      [360, other],
+    ]);
+    expect(await readBack({ seqs: [360, 355, 356] }, map)).toBe(
+      "### #360\n\nReasoning:\nOther.\n\n### #355, #356\n\nReasoning:\nShared.",
+    );
+  });
+
+  it("shows each version of a stored function once, with the decisions that used that version", async () => {
+    const map = new Map<number, PlayerReasoning>([
+      [1, { reasoning: "First.", content: null, functions: [{ name: "BR3_loop", source: "function BR3_loop() { return 1; }" }] }],
+      [2, { reasoning: "Second.", content: null, functions: [{ name: "BR3_loop", source: "function BR3_loop() { return 2; }" }] }],
+    ]);
+    expect(await readBack({ seqs: [1, 2] }, map)).toBe(
+      [
+        "### #1\n\nReasoning:\nFirst.",
+        "### #2\n\nReasoning:\nSecond.",
+        "## Stored functions the scripts used\n\n### BR3_loop (used by #1)\n\n```js\nfunction BR3_loop() { return 1; }\n```\n\n### BR3_loop (used by #2)\n\n```js\nfunction BR3_loop() { return 2; }\n```",
+      ].join("\n\n"),
+    );
+  });
+
+  it("names the stored functions that do not fit in the result cap, and shows a smaller one after them", async () => {
+    const body = "y".repeat(5000);
+    const big = { name: "BIG_loop", source: `function BIG_loop() { return "${"f".repeat(5000)}"; }` };
+    const small = { name: "SMALL_fn", source: "function SMALL_fn() {}" };
+    const map = new Map<number, PlayerReasoning>([
+      [1, { reasoning: body, content: null, functions: [big] }],
+      [2, { reasoning: body, content: null, functions: [small] }],
+      [3, { reasoning: body, content: null, functions: [] }],
+      [4, { reasoning: body, content: null, functions: [] }],
+      [5, { reasoning: body, content: null, functions: [] }],
+    ]);
+    const blocks = [1, 2, 3, 4, 5].map((seq) => `### #${String(seq)}\n\nReasoning:\n${body}`);
+    expect(await readBack({ seqs: [1, 2, 3, 4, 5] }, map)).toBe(
+      [
+        ...blocks,
+        "## Stored functions the scripts used\n\n### SMALL_fn (used by #2)\n\n```js\nfunction SMALL_fn() {}\n```",
+        "Stored functions not shown, the result is capped at 30000 characters: BIG_loop.",
+      ].join("\n\n"),
     );
   });
 
@@ -1493,7 +1550,7 @@ describe("directionSections", () => {
 describe("sleeveSection", () => {
   const heading = "## Sleeve decisions since the last direction";
   const intro =
-    "The player's acts in encounters when it could play at least two sleeve cards, oldest first: its score, the cards it could play, and what it did.";
+    "The player's acts in encounters when it could play at least two sleeve cards, and every sleeve card it played, oldest first: its score, the cards it could play, and what it did. A card's full JSON is given when it first appears or has changed; after that, only its name and value.";
 
   // A sleeve decision of the Beam encounter at 12 of 21 with no Advantage: two cards could be played and Hit was taken.
   function sleeveDecision(overrides: Partial<SleeveDecision> = {}): SleeveDecision {
@@ -1509,11 +1566,6 @@ describe("sleeveSection", () => {
       takenLabel: "Hit",
       ...overrides,
     };
-  }
-
-  // The one block of a sleeve decision, as the section writes it, with no heading, intro or left-out line.
-  function blockOf(sleeve: SleeveDecision): string {
-    return sleeveSection(directionRequest({ sleeveDecisions: [sleeve] }), 40000).split(`${intro}\n\n`)[1] ?? "";
   }
 
   it("says there are none, and nothing else, when there are no sleeve decisions", () => {
@@ -1543,6 +1595,43 @@ describe("sleeveSection", () => {
     expect(text).not.toContain("?/21");
   });
 
+  // The block of the sleeve decision at 12 of 21 with both test cards offered, with their JSON in full: no earlier block printed it.
+  function fullBlock(seq: number, takenLabel = "Hit"): string {
+    return [`#${String(seq)} vs Beam: score 12/21, Advantage 0`, "Could play:", `  Blockbreaker Card ${BLOCKBREAKER}`, `  Spade of 5's ${SPADE}`, `Took: ${takenLabel}`].join("\n");
+  }
+
+  // The same block when an earlier block of the section printed both cards' JSON: their names and values only.
+  function shortBlock(seq: number, takenLabel = "Hit"): string {
+    return [`#${String(seq)} vs Beam: score 12/21, Advantage 0`, "Could play:", "  Blockbreaker Card (5)", "  Spade of 5's (5)", `Took: ${takenLabel}`].join("\n");
+  }
+
+  it("prints a card's JSON the first time its name shows, and then only its name and value", () => {
+    const decisions = [sleeveDecision({ seq: 1 }), sleeveDecision({ seq: 2 })];
+    expect(sleeveSection(directionRequest({ sleeveDecisions: decisions }), 40000)).toBe(
+      [heading, intro, fullBlock(1), shortBlock(2)].join("\n\n"),
+    );
+  });
+
+  it("prints a card's JSON again when a card of its name shows with another JSON", () => {
+    const changed = cardView("blockbreaker", { name: "Blockbreaker Card", value: 9 });
+    const decisions = [sleeveDecision({ seq: 1 }), sleeveDecision({ seq: 2, cards: [changed] })];
+    const second = [
+      "#2 vs Beam: score 12/21, Advantage 0",
+      "Could play:",
+      '  Blockbreaker Card {"id":"blockbreaker","name":"Blockbreaker Card","suit":"hearts","value":9,"x":1}',
+      "Took: Hit",
+    ].join("\n");
+    expect(sleeveSection(directionRequest({ sleeveDecisions: decisions }), 40000)).toBe([heading, intro, fullBlock(1), second].join("\n\n"));
+  });
+
+  it("prints a card with no value as its name alone once its JSON has been printed", () => {
+    const blank = cardView("blockbreaker", { name: "Blockbreaker Card", value: null });
+    const decisions = [sleeveDecision({ seq: 1, cards: [blank] }), sleeveDecision({ seq: 2, cards: [blank] })];
+    const text = sleeveSection(directionRequest({ sleeveDecisions: decisions }), 40000);
+    expect(text).toContain("  Blockbreaker Card {");
+    expect(text.endsWith("#2 vs Beam: score 12/21, Advantage 0\nCould play:\n  Blockbreaker Card\nTook: Hit")).toBe(true);
+  });
+
   it("drops the largest block when the blocks do not fit, keeps the smaller older ones in order, and names the dropped one", () => {
     const small = [1, 3].map((seq) => sleeveDecision({ seq, takenLabel: `Took ${String(seq)}` }));
     const huge = sleeveDecision({ seq: 2, cards: [cardView("long", { name: "x".repeat(500) })] });
@@ -1551,38 +1640,128 @@ describe("sleeveSection", () => {
       throw new Error("two small decisions expected");
     }
     const decisions = [first, huge, third];
-    const fitsSmall = blockOf(first).length + 2 + blockOf(third).length;
+    const fitsSmall = fullBlock(1, "Took 1").length + 2 + fullBlock(3, "Took 3").length;
     const text = sleeveSection(directionRequest({ sleeveDecisions: decisions }), fitsSmall);
     expect(text).toBe(
-      [heading, intro, "(1 largest decision left out for length: #2)", blockOf(first), blockOf(third)].join("\n\n"),
+      [
+        heading,
+        intro,
+        "(1 largest decision without a sleeve play left out for length: #2)",
+        fullBlock(1, "Took 1"),
+        shortBlock(3, "Took 3"),
+      ].join("\n\n"),
     );
   });
 
-  it("drops the oldest of two blocks of equal size when they do not both fit", () => {
+  it("drops the oldest of two blocks of equal size when they do not both fit, and the JSON moves to the block kept", () => {
     const decisions = [1, 2].map((seq) => sleeveDecision({ seq }));
-    const [older, newer] = decisions;
-    if (older === undefined || newer === undefined) {
-      throw new Error("two decisions expected");
-    }
-    const text = sleeveSection(directionRequest({ sleeveDecisions: decisions }), blockOf(newer).length);
-    expect(text).toBe([heading, intro, "(1 largest decision left out for length: #1)", blockOf(newer)].join("\n\n"));
-    expect(text).not.toContain(blockOf(older));
+    const text = sleeveSection(directionRequest({ sleeveDecisions: decisions }), fullBlock(2).length);
+    expect(text).toBe([heading, intro, "(1 largest decision without a sleeve play left out for length: #1)", fullBlock(2)].join("\n\n"));
   });
 
   it("lists the dropped seqs in ascending order in the plural, and leaves them all out when none fits", () => {
     const decisions = [1, 2].map((seq) => sleeveDecision({ seq }));
-    const newest = blockOf(decisions[1] ?? sleeveDecision());
-    const text = sleeveSection(directionRequest({ sleeveDecisions: decisions }), newest.length - 1);
-    expect(text).toBe([heading, intro, "(2 largest decisions left out for length: #1, #2)"].join("\n\n"));
+    const text = sleeveSection(directionRequest({ sleeveDecisions: decisions }), fullBlock(2).length - 1);
+    expect(text).toBe([heading, intro, "(2 largest decisions without a sleeve play left out for length: #1, #2)"].join("\n\n"));
+  });
+
+  it("never leaves out the block of a sleeve play, and leaves out the largest block without one first", () => {
+    const play = sleeveDecision({
+      seq: 1,
+      takenId: "play_hand:0",
+      takenLabel: "Played Blockbreaker",
+      cards: [cardView("long", { name: "y".repeat(500) })],
+    });
+    const plain = sleeveDecision({ seq: 2 });
+    const text = sleeveSection(directionRequest({ sleeveDecisions: [play, plain] }), 100);
+    expect(text.startsWith(`${heading}\n\n${intro}\n\n(1 largest decision without a sleeve play left out for length: #2)\n\n#1 vs Beam`)).toBe(
+      true,
+    );
+    expect(text).not.toContain("#2 vs Beam");
+  });
+
+  it("keeps a sleeve play alone even over the cap, with no left-out line", () => {
+    const play = sleeveDecision({ seq: 1, takenId: "play_hand:0", takenLabel: "Played Blockbreaker" });
+    const text = sleeveSection(directionRequest({ sleeveDecisions: [play] }), 10);
+    expect(text).not.toContain("left out for length");
+    expect(text).toContain("#1 vs Beam: score 12/21, Advantage 0\nCould play:\n");
+    expect(text).toContain("Took: Played Blockbreaker");
   });
 
   it("does not count the heading and the intro toward the cap", () => {
     const decisions = [sleeveDecision({ seq: 1 }), sleeveDecision({ seq: 2 })];
-    const exact = blockOf(decisions[0] ?? sleeveDecision()).length + 2 + blockOf(decisions[1] ?? sleeveDecision()).length;
+    const exact = [fullBlock(1), shortBlock(2)].join("\n\n").length;
     const text = sleeveSection(directionRequest({ sleeveDecisions: decisions }), exact);
     expect(text).not.toContain("left out for length");
     expect(text).toContain("#1 vs Beam");
     expect(text).toContain("#2 vs Beam");
+  });
+
+  // A Wild Card in the sleeve: its own value is 0 and its hover text gives the value it would have when played, then the line
+  // (if any) that follows it.
+  function wildCard(played: number | null, own: number | null = 0, after = ""): CardView {
+    const currently = played === null ? "" : `\n\nCurrently: ${String(played)}`;
+    return cardView("wild", {
+      name: "Wild Card",
+      value: own,
+      text: `Handy.\nOn play: change the value of this card to match the top card in your discard pile.${currently}${after}`,
+    });
+  }
+
+  // The block of a sleeve decision at 12 of 21 with one playable card line, and Hit taken.
+  function oneCardBlock(seq: number, cardLine: string): string {
+    return [`#${String(seq)} vs Beam: score 12/21, Advantage 0`, "Could play:", cardLine, "Took: Hit"].join("\n");
+  }
+
+  it("shows a Wild Card's value when played in the short form, not its own value", () => {
+    const wild = wildCard(6);
+    const decisions = [sleeveDecision({ seq: 1, cards: [wild] }), sleeveDecision({ seq: 2, cards: [wild] })];
+    expect(sleeveSection(directionRequest({ sleeveDecisions: decisions }), 40000)).toBe(
+      [heading, intro, oneCardBlock(1, `  Wild Card ${modelCardJson(wild)}`), oneCardBlock(2, "  Wild Card (6 when played)")].join(
+        "\n\n",
+      ),
+    );
+  });
+
+  it("shows a changed number in the short form, without printing the JSON again", () => {
+    const decisions = [
+      sleeveDecision({ seq: 1, cards: [wildCard(6)] }),
+      sleeveDecision({ seq: 2, cards: [wildCard(9)] }),
+    ];
+    const text = sleeveSection(directionRequest({ sleeveDecisions: decisions }), 40000);
+    expect(text).toBe(
+      [heading, intro, oneCardBlock(1, `  Wild Card ${modelCardJson(wildCard(6))}`), oneCardBlock(2, "  Wild Card (9 when played)")].join(
+        "\n\n",
+      ),
+    );
+    expect(text.split("Wild Card {").length).toBe(2);
+  });
+
+  it("shows a negative number as it is", () => {
+    const decisions = [sleeveDecision({ seq: 1, cards: [wildCard(-3)] }), sleeveDecision({ seq: 2, cards: [wildCard(-3)] })];
+    expect(sleeveSection(directionRequest({ sleeveDecisions: decisions }), 40000)).toContain(
+      oneCardBlock(2, "  Wild Card (-3 when played)"),
+    );
+  });
+
+  it("shows the number of a Wild Card with no own value, and of one whose text has a line after it", () => {
+    const decisions = [
+      sleeveDecision({ seq: 1, cards: [wildCard(6, null, "\nCreated by Someone.")] }),
+      sleeveDecision({ seq: 2, cards: [wildCard(6, null, "\nCreated by Someone.")] }),
+    ];
+    expect(sleeveSection(directionRequest({ sleeveDecisions: decisions }), 40000)).toContain(
+      oneCardBlock(2, "  Wild Card (6 when played)"),
+    );
+  });
+
+  it("prints the JSON again when the own value of a Wild Card changes", () => {
+    const changed = wildCard(6, 4);
+    const decisions = [sleeveDecision({ seq: 1, cards: [wildCard(6)] }), sleeveDecision({ seq: 2, cards: [changed] })];
+    expect(sleeveSection(directionRequest({ sleeveDecisions: decisions }), 40000)).toBe(
+      [heading, intro, oneCardBlock(1, `  Wild Card ${modelCardJson(wildCard(6))}`), oneCardBlock(2, `  Wild Card ${modelCardJson(changed)}`)].join(
+        "\n\n",
+      ),
+    );
   });
 
   it("is in the director's message, after the decisions section", () => {

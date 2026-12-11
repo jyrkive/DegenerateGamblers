@@ -81,6 +81,13 @@ function isUsingDeclaration(statement: ts.VariableStatement): boolean {
   return (statement.declarationList.flags & ts.NodeFlags.Using) !== 0;
 }
 
+// The names a script declares at its top level: functions, classes and variables, destructuring included. The parser is
+// tolerant, so code that does not parse gives the names it does parse.
+export function declaredNames(code: string): Set<string> {
+  const source = ts.createSourceFile(FILE_NAME, code, ts.ScriptTarget.ES2022, true, ts.ScriptKind.TS);
+  return new Set(source.statements.flatMap((statement) => topLevelNames(statement).map((name) => name.text)));
+}
+
 // The identifiers a top-level statement declares, for the reserved-name check.
 function topLevelNames(statement: ts.Statement): ts.Identifier[] {
   if (ts.isVariableStatement(statement)) {

@@ -9,7 +9,7 @@ import { activeConditions, conditionsHold, isAlwaysMemory } from "../memory/cond
 import { parseMemoryOps } from "../memory/ops.js";
 import type { MemoryStore } from "../memory/store.js";
 import type { Memory, MemoryOpLog, MemoryOpOutcome, MemoryRef } from "../memory/types.js";
-import type { EnvStore } from "../repl/env-store.js";
+import type { EnvEntry, EnvStore } from "../repl/env-store.js";
 import type { MoveRecord } from "../repl/history.js";
 import type { OutputEntry } from "../repl/output.js";
 import type { KillReason } from "../repl/sandbox.js";
@@ -36,6 +36,7 @@ import {
 } from "../viewer/events.js";
 import type { AgentConfig } from "./config.js";
 import { CardStatsTracker } from "./card-stats.js";
+import { functionsUsed, type StoredFunction } from "./script-functions.js";
 import { estimateDiscardedUsage } from "./pricing.js";
 import {
   DirectionTrigger,
@@ -297,8 +298,9 @@ type CallMode = "play" | "summary" | "final";
 // direction given, for the memory auditor (trimmed from the front to the auditLogChars limit as it grows), and gameLogDropped
 // how many moves that trimming has dropped since. decisions holds the accepted decisions of the player outside encounters
 // since the last direction given, oldest first. sleeveDecisions holds the acts in encounters, since the last direction given,
-// when the player could play at least two sleeve cards. startDeck is the run's deck when the decisions log starts. Null until a
-// run deck is seen. reasoning keeps the player's text of each accepted act, by seq, for the director's read_reasoning tool.
+// when the player could play at least two sleeve cards or the act is a sleeve play. startDeck is the run's deck when the
+// decisions log starts. Null until a run deck is seen. reasoning keeps the player's text of each accepted act, by seq, for
+// the director's read_reasoning tool (the acts of one script share one entry).
 interface DirectionState {
   trigger: DirectionTrigger;
   cards: CardStatsTracker;
@@ -834,13 +836,14 @@ class AgentRun {
     this.pendingReply = result;
     const seq = this.settledObservation().seq;
     this.emit({ type: "code_started", seq, callId: call.id, code });
+    const stored = this.direction === null ? [] : this.storedEntries(seq);
     const outcome = await this.replSession().runScript(code);
     this.pendingReply = null;
     this.emit(codeFinishedEvent(seq, call.id, outcome));
-    for (const act of outcome.acts) {
-      if (act.accepted) {
-        this.recordReasoning(act.seq, result, code);
-      }
+    if (this.direction !== null) {
+      const accepted = outcome.acts.filter((act) => act.accepted).map((act) => act.seq);
+      const functions = accepted.length === 0 ? [] : this.scriptFunctions(seq, code, stored);
+      this.recordReasoning(accepted, result, code, functions);
     }
     if (mode === "play") {
       this.lastScriptOutput = outcome.output;
@@ -1674,8 +1677,9 @@ class AgentRun {
   }
 
   // Keeps an accepted act in an encounter for the director's sleeve decisions section, when the player could play at least two
-  // sleeve cards: a hand card whose play_hand action was offered, and with a Bargaining Chip or Chipotle Pepper activation
-  // offered (Advantage can be bought on command), every non-foil hand card too. Every kind of act counts, not only a sleeve play.
+  // sleeve cards or the act is a sleeve play: a hand card whose play_hand action was offered, and with a Bargaining Chip or
+  // Chipotle Pepper activation offered (Advantage can be bought on command), every non-foil hand card too. Every other kind of
+  // act counts when the player could play two sleeve cards.
   private recordSleeveDecision(observation: Observation, decision: Decision, actionId: string, label: string): void {
     const direction = this.direction;
     const encounter = observation.encounter;
@@ -1686,7 +1690,7 @@ class AgentRun {
     const offered = new Set(actionIds);
     const buyable = advantageBuyable(encounter, actionIds);
     const cards = encounter.player.hand.filter((card, index) => offered.has(PLAY_HAND_PREFIX + String(index)) || (buyable && !card.foil));
-    if (cards.length < 2) {
+    if (cards.length < 2 && !actionId.startsWith(PLAY_HAND_PREFIX)) {
       return;
     }
     const { player } = encounter;
@@ -1703,19 +1707,44 @@ class AgentRun {
     });
   }
 
-  // Keeps the player's reasoning and answer text, and the code it ran, for an accepted act: the director's read_reasoning tool
-  // reads them. A blank text is not kept; the code always is.
-  private recordReasoning(seq: number, result: ChatResult, code: string): void {
+  // Keeps the player's reasoning and answer text, the code it ran and the stored functions the code uses, for the accepted acts
+  // of one script: the director's read_reasoning tool reads them. A blank text is not kept; the code always is. The acts share
+  // one object.
+  private recordReasoning(seqs: readonly number[], result: ChatResult, code: string, functions: readonly StoredFunction[]): void {
     const direction = this.direction;
-    if (direction === null) {
+    if (direction === null || seqs.length === 0) {
       return;
     }
     const codeBlock = `\`\`\`ts\n${code}\n\`\`\``;
     const content = isEmptyAnswer(result.content) ? codeBlock : `${String(result.content)}\n\n${codeBlock}`;
-    direction.reasoning.set(seq, {
+    const entry: PlayerReasoning = {
       reasoning: isEmptyAnswer(result.reasoning) ? null : result.reasoning,
       content,
-    });
+      functions,
+    };
+    for (const seq of seqs) {
+      direction.reasoning.set(seq, entry);
+    }
+  }
+
+  // The stored environment entries, read before a script runs (the script may redefine them). Empty when they cannot be read.
+  private storedEntries(seq: number): EnvEntry[] {
+    try {
+      return this.deps.repl.store.entries();
+    } catch (error: unknown) {
+      this.notice(`the stored functions could not be read: ${describe(error)}`, seq);
+      return [];
+    }
+  }
+
+  // The stored functions a script uses, from the entries read before it ran. Empty when they cannot be parsed.
+  private scriptFunctions(seq: number, code: string, stored: readonly EnvEntry[]): StoredFunction[] {
+    try {
+      return functionsUsed(code, stored);
+    } catch (error: unknown) {
+      this.notice(`the stored functions of a script could not be found: ${describe(error)}`, seq);
+      return [];
+    }
   }
 
   // Keeps an accepted move for the memory auditor's game log. Refused moves and the harness's setup moves are not kept.

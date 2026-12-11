@@ -90,12 +90,12 @@ export const DEFAULT_REPL_CONFIG: ReplConfig = {
 // system prompt and auditPromptFiles the memory auditor's, which runs beside the director when memory is on and audits the
 // notes the player is shown; auditLogChars is the most rendered characters of the game log it is shown. decisionLogChars is
 // the most rendered characters of the director's decisions section, the decisions since the last direction (the oldest are
-// kept). sleeveLogChars is the most rendered characters of its sleeve decisions section, the acts in encounters with two or
-// more sleeve cards playable, since the last direction (the largest blocks are left out first). searchPromptFile is the system
-// prompt of the memory search subagent. maxToolRounds bounds each conversation's tool rounds before it must give
-// its answer, searchChunkChars is the size of one search request's memory chunk, and digestRounds the number of recent
-// rounds the statistics report lists. A search over every memory (empty path) reads a random sample of at most
-// searchSampleChars rendered characters of them.
+// kept). sleeveLogChars is the most rendered characters of its sleeve decisions section, the sleeve plays and the other acts
+// in encounters with two or more sleeve cards playable, since the last direction (the largest blocks without a sleeve play
+// are left out first). searchPromptFile is the system prompt of the memory search subagent. maxToolRounds bounds each
+// conversation's tool rounds before it must give its answer, searchChunkChars is the size of one search request's memory
+// chunk, and digestRounds the number of recent rounds the statistics report lists. A search over every memory (empty path)
+// reads a random sample of at most searchSampleChars rendered characters of them.
 export const directionConfigSchema = z
   .object({
     enabled: z.boolean(),
