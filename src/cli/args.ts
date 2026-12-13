@@ -102,6 +102,7 @@ export type CliCommand =
   | { kind: "memory-list" }
   | { kind: "memory-clear" }
   | { kind: "memory-delete"; paths: string[] }
+  | { kind: "memory-link"; path: string; target: string }
   | { kind: "memory-view"; options: MemoryViewOptions }
   | { kind: "repl-list"; database: string | undefined; configPath: string | undefined }
   | { kind: "repl-show"; name: string; database: string | undefined; configPath: string | undefined }
@@ -295,15 +296,31 @@ function parseMemoryCommand(args: readonly string[]): CliCommand {
   if (action === "delete") {
     return parseMemoryDelete(rest);
   }
+  if (action === "link") {
+    return parseMemoryLink(rest);
+  }
   if (action !== "list" && action !== "clear") {
     throw new Error(
-      "memory needs an action: memory list, memory view [--port <n>], memory delete <path> [<path> ...], or memory clear",
+      "memory needs an action: memory list, memory view [--port <n>], memory link <path> <target>, memory delete <path> [<path> ...], or memory clear",
     );
   }
   if (rest.length > 0) {
     throw new Error(`memory ${action} takes no arguments, got "${rest[0] ?? ""}"`);
   }
   return { kind: action === "list" ? "memory-list" : "memory-clear" };
+}
+
+// The path of a new link and the path it points at: exactly two arguments, neither an option.
+function parseMemoryLink(args: readonly string[]): CliCommand {
+  if (args.length !== 2) {
+    throw new Error(`memory link takes two paths: memory link <path> <target>; got ${String(args.length)} arguments`);
+  }
+  for (const arg of args) {
+    if (arg.startsWith("-")) {
+      throw new Error(`unknown option "${arg}"`);
+    }
+  }
+  return { kind: "memory-link", path: args[0] ?? "", target: args[1] ?? "" };
 }
 
 // The paths of the memories to delete. Every path is one the store knows, so a typo is caught by the

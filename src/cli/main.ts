@@ -40,6 +40,7 @@ const USAGE = `usage:
   npm run cli -- import-logs
   npm run cli -- memory list
   npm run cli -- memory view [--port <n>]
+  npm run cli -- memory link <path> <target>
   npm run cli -- memory delete <path> [<path> ...]
   npm run cli -- memory clear
   npm run cli -- repl list [--database <path> | --config <path>]
@@ -112,7 +113,12 @@ async function main(): Promise<void> {
     process.exitCode = await runMemoryView(command.options);
     return;
   }
-  if (command.kind === "memory-list" || command.kind === "memory-clear" || command.kind === "memory-delete") {
+  if (
+    command.kind === "memory-list" ||
+    command.kind === "memory-clear" ||
+    command.kind === "memory-delete" ||
+    command.kind === "memory-link"
+  ) {
     const { runMemoryCommand } = await import("./memory-commands.js");
     process.exitCode = await runMemoryCommand(command);
     return;

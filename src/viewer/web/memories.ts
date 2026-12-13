@@ -1,10 +1,12 @@
-import type { Memory } from "../../memory/types.js";
+import type { Memory, MemoryLink } from "../../memory/types.js";
 import {
   ancestorsOf,
-  childrenOf,
+  childRows,
   conditionLabel,
   depthOf,
-  visibleMemories,
+  linksTo,
+  visibleRows,
+  type BrowseRow,
   type MemorySort,
 } from "../memory-browse.js";
 import { el, htmlElement } from "./dom.js";
@@ -18,6 +20,7 @@ const POLL_MS = 5000;
 interface Listing {
   database: string;
   memories: Memory[];
+  links: MemoryLink[];
 }
 
 const countTile = htmlElement("mem-count");
@@ -30,6 +33,7 @@ const treeButton = htmlElement("mem-sort-tree");
 const recentButton = htmlElement("mem-sort-recent");
 
 let memories: Memory[] = [];
+let links: MemoryLink[] = [];
 let lastBody = "";
 let query = "";
 let sort: MemorySort = "tree";
@@ -45,23 +49,36 @@ function render(): void {
 }
 
 function renderList(): void {
-  const rows = visibleMemories(memories, query, sort);
+  const rows = visibleRows(memories, links, query, sort);
   if (rows.length === 0) {
     listPane.replaceChildren(el("div", "mem-empty", memories.length === 0 ? "No memories yet." : "No memory matches."));
     return;
   }
-  listPane.replaceChildren(...rows.map((memory) => listRow(memory)));
+  listPane.replaceChildren(...rows.map((row) => listRow(row)));
 }
 
-function listRow(memory: Memory): HTMLElement {
+function listRow(item: BrowseRow): HTMLElement {
   const row = el("button", "mem-row");
   row.type = "button";
+  if (sort === "tree" && query === "") {
+    row.style.paddingLeft = `${String(10 + depthOf(item.path) * 16)}px`;
+  }
+  if (item.kind === "link") {
+    // A link is shown at its own path, with the note it stands for; clicking it selects that note.
+    row.classList.add("link");
+    row.append(
+      el("span", "mem-row-title", item.title),
+      el("span", "mem-row-path", `${item.path} → ${item.link.target}`),
+    );
+    row.addEventListener("click", () => {
+      select(item.link.target);
+    });
+    return row;
+  }
+  const memory = item.memory;
   row.classList.toggle("selected", memory.path === selected);
   // An auto-created parent has no text; it is only a heading for its children.
   row.classList.toggle("empty", memory.text === "");
-  if (sort === "tree" && query === "") {
-    row.style.paddingLeft = `${String(10 + depthOf(memory.path) * 16)}px`;
-  }
   row.append(el("span", "mem-row-title", memory.title), el("span", "mem-row-path", memory.path));
   row.addEventListener("click", () => {
     select(memory.path);
@@ -70,7 +87,9 @@ function listRow(memory: Memory): HTMLElement {
 }
 
 function renderDetail(): void {
-  const memory = memories.find((candidate) => candidate.path === selected);
+  // A path that names a link shows the note the link stands for.
+  const target = links.find((link) => link.path === selected)?.target ?? selected;
+  const memory = memories.find((candidate) => candidate.path === target);
   if (memory === undefined) {
     detailPane.replaceChildren(
       el("div", "mem-empty", selected === "" ? "Pick a memory from the list." : `No memory at "${selected}".`),
@@ -104,12 +123,25 @@ function renderDetail(): void {
         ? el("pre", "mem-raw", memory.text)
         : markdownElement(memory.text, "mem-text"),
   ];
-  const children = childrenOf(memories, memory.path);
+  const linkedFrom = linksTo(links, memory.path);
+  if (linkedFrom.length > 0) {
+    const list = el("ul", "mem-children");
+    for (const link of linkedFrom) {
+      list.append(el("li", "mem-link-from", link.path));
+    }
+    nodes.push(el("h3", "mem-section", "Linked from"), list);
+  }
+  const children = childRows(memories, links, memory.path);
   if (children.length > 0) {
     const list = el("ul", "mem-children");
     for (const child of children) {
       const item = el("li");
-      item.append(crumbLink(child.path, child.title));
+      if (child.kind === "link") {
+        item.classList.add("link");
+        item.append(crumbLink(child.link.target, `${child.path} → ${child.title}`));
+      } else {
+        item.append(crumbLink(child.path, child.title));
+      }
       list.append(item);
     }
     nodes.push(el("h3", "mem-section", "Children"), list);
@@ -182,6 +214,7 @@ async function refresh(): Promise<void> {
     lastBody = body;
     const listing = JSON.parse(body) as Listing;
     memories = listing.memories;
+    links = listing.links;
     databaseLine.textContent = listing.database;
     render();
   } catch {

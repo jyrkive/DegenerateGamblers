@@ -517,6 +517,34 @@ describe("runDirection with memory on", () => {
     expect(lastMessage(at(h.requestsOf("direction"), 1)).content).toBe(`${sampleLine(1, 1)}\n\nNo memory under any path matches "x".`);
   });
 
+  it("searches under a path the notes linked into it, and reads a link and its target as one note", async () => {
+    const store = MemoryStore.open(":memory:", { maxTextChars: 2000 });
+    store.apply(
+      { op: "save", path: "events/bluff", title: "Bluffing", text: "The foe folds to bluffs at low HP.", conditions: [] },
+      { runId: null, model: null },
+    );
+    store.apply({ op: "link", path: "shops/bluff", target: "events/bluff" }, { runId: null, model: null });
+    const h = harness(
+      {
+        director: [
+          callReply(SEARCH_MEMORIES, { path: "shops", criteria: "bluffing" }),
+          callReply(READ_MEMORIES, { paths: ["shops/bluff", "events/bluff"] }),
+          give("Go."),
+        ],
+        directorSearch: [reply('["events/bluff"]')],
+      },
+      { store },
+    );
+    await runDirection(directionRequest(), h.deps);
+    store.close();
+
+    expect(at(at(h.requestsOf("memory_search"), 0).messages, 1).content).toContain("### events/bluff: Bluffing");
+    expect(lastMessage(at(h.requestsOf("direction"), 1)).content).toContain("### events/bluff: Bluffing");
+    const read = lastMessage(at(h.requestsOf("direction"), 2)).content;
+    expect(read.split("### events/bluff: Bluffing")).toHaveLength(2);
+    expect(read).not.toContain("shops/bluff");
+  });
+
   it("searches a random sample of the memories when the path is empty, and says so first", async () => {
     const store = storeOf(5);
     // The store also holds the empty parent notes, which the sample leaves out.

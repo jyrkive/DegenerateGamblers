@@ -6,7 +6,7 @@ You see the run state (deck with card text, charms, relics), the game log since 
 
 ## What to flag
 
-- Duplicates.
+- Duplicates. `a -> b` in the index is a link to a note, not a duplicate.
 - Notes the game log or a card's text contradicts, e.g. advice to act after a card that stands by itself.
 - Static advice about dynamic situations.
 - Blanket "never take X" or "always take X" advice that goes beyond the condition the note observed.

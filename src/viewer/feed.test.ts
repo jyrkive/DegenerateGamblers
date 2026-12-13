@@ -245,6 +245,22 @@ describe("applyEvent", () => {
     ]);
   });
 
+  it("shows a link op as a linked row, with its path", () => {
+    const state = run(emptyFeed(), [
+      started(),
+      observation(1, 2),
+      {
+        type: "memory",
+        seq: 1,
+        loaded: [],
+        ops: [{ op: "link", path: "shops/slot_machine", ok: true }],
+        t: 3,
+      },
+    ]);
+    const [card] = decisionCards(state.cards);
+    expect(card?.memory.map((row) => row.text)).toEqual(["Linked shops/slot_machine"]);
+  });
+
   it("shows a conditions op as an updated row, and a failed one as a bad row", () => {
     const state = run(emptyFeed(), [
       started(),

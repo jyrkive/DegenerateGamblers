@@ -169,7 +169,7 @@ function openChoiceHistory(logs: LogStore): ChoiceHistory | null {
 export function memoryPromptText(store: MemoryStore): string {
   const memories = store.list();
   const always = memories.filter((memory) => isAlwaysMemory(memory.conditions));
-  return [memoryIndexSection(memories), alwaysMemoriesSection(always)].join("\n\n");
+  return [memoryIndexSection(memories, store.links()), alwaysMemoriesSection(always)].join("\n\n");
 }
 
 async function prepareSetup(options: AgentOptions): Promise<AgentSetup> {

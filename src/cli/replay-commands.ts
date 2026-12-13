@@ -120,7 +120,7 @@ function readRunStartMemoryPrompt(config: AgentConfig, startedAt: string): RunSt
   }
   const memory = MemoryStore.open(database, { maxTextChars: config.memory.maxTextChars });
   try {
-    return buildRunStartMemoryPrompt(memory.list(), startedAt);
+    return buildRunStartMemoryPrompt(memory.list(), memory.links(), startedAt);
   } finally {
     memory.close();
   }

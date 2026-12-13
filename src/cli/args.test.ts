@@ -458,6 +458,24 @@ describe("parseCliArgs memory", () => {
     expect(() => parseCliArgs(["memory", "delete", "--all"])).toThrow(/unknown option/);
   });
 
+  it("parses memory link with a path and a target", () => {
+    expect(parseCliArgs(["memory", "link", "shops/slot_machine", "events/slot_machine"])).toEqual({
+      kind: "memory-link",
+      path: "shops/slot_machine",
+      target: "events/slot_machine",
+    });
+  });
+
+  it("rejects memory link with the wrong number of paths, or with an option", () => {
+    expect(() => parseCliArgs(["memory", "link", "shops/slot_machine"])).toThrow(/memory link takes two paths/);
+    expect(() => parseCliArgs(["memory", "link", "a", "b", "c"])).toThrow(/got 3 arguments/);
+    expect(() => parseCliArgs(["memory", "link", "--force", "b"])).toThrow(/unknown option/);
+  });
+
+  it("names memory link among the actions when the action is unknown", () => {
+    expect(() => parseCliArgs(["memory", "move"])).toThrow(/memory link <path> <target>/);
+  });
+
   it("rejects a memory command without a known action, and extra arguments", () => {
     expect(() => parseCliArgs(["memory"])).toThrow(/memory needs an action/);
     expect(() => parseCliArgs(["memory", "list", "extra"])).toThrow(/takes no arguments/);

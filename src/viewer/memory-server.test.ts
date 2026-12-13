@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { Memory } from "../memory/types.js";
+import type { Memory, MemoryLink } from "../memory/types.js";
 import { startMemoryServer, type MemoryListing, type MemoryServer } from "./memory-server.js";
 
 let dir = "";
@@ -32,8 +32,8 @@ afterEach(async () => {
   await rm(dir, { recursive: true, force: true });
 });
 
-async function start(list: () => Memory[]): Promise<MemoryServer> {
-  server = await startMemoryServer({ port: 0, list, database: "data/memory.sqlite", webRoot: dir });
+async function start(list: () => Memory[], links: () => MemoryLink[] = () => []): Promise<MemoryServer> {
+  server = await startMemoryServer({ port: 0, list, links, database: "data/memory.sqlite", webRoot: dir });
   return server;
 }
 
@@ -52,10 +52,24 @@ describe("startMemoryServer", () => {
     let memories = [note];
     const { url } = await start(() => memories);
     const first = (await (await fetch(`${url}api/memories`)).json()) as MemoryListing;
-    expect(first).toEqual({ database: "data/memory.sqlite", memories: [note] });
+    expect(first).toEqual({ database: "data/memory.sqlite", memories: [note], links: [] });
     memories = [];
     const second = (await (await fetch(`${url}api/memories`)).json()) as MemoryListing;
     expect(second.memories).toEqual([]);
+  });
+
+  it("lists the links with the memories", async () => {
+    const link: MemoryLink = {
+      path: "shops/slot",
+      target: "events/slot",
+      title: "Slot",
+      conditions: [],
+      createdAt: "2026-10-18T11:00:00.000Z",
+    };
+    const { url } = await start(() => [note], () => [link]);
+    const listing = (await (await fetch(`${url}api/memories`)).json()) as MemoryListing;
+    expect(listing.links).toEqual([link]);
+    expect(listing.memories).toEqual([note]);
   });
 
   it("answers a failing store with a 500 and other methods with a 405", async () => {
@@ -71,7 +85,7 @@ describe("startMemoryServer", () => {
 
   it("rejects when the port is taken", async () => {
     const { port } = await start(() => []);
-    await expect(startMemoryServer({ port, list: () => [], database: "x", webRoot: dir })).rejects.toThrow(
+    await expect(startMemoryServer({ port, list: () => [], links: () => [], database: "x", webRoot: dir })).rejects.toThrow(
       /already in use/,
     );
   });

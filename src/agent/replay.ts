@@ -4,6 +4,7 @@ import { isAlwaysMemory } from "../memory/conditions.js";
 import {
   MEMORY_OP_NAMES,
   type Memory,
+  type MemoryLink,
   type MemoryOpLog,
   type MemoryOpOutcome,
   type MemoryOpParse,
@@ -125,11 +126,18 @@ export interface RunStartMemoryPrompt {
 
 // The memory part of the system prompt as runOnce built it at run start, from the store's current contents filtered
 // to the memories that existed then. Timestamps are ISO strings, so the cutoff is a plain string comparison.
-export function buildRunStartMemoryPrompt(memories: readonly Memory[], startedAt: string): RunStartMemoryPrompt {
+// A link counts from its own creation, and only when its target is in the snapshot.
+export function buildRunStartMemoryPrompt(
+  memories: readonly Memory[],
+  links: readonly MemoryLink[],
+  startedAt: string,
+): RunStartMemoryPrompt {
   const snapshot = memories.filter((memory) => memory.createdAt <= startedAt);
+  const snapshotPaths = new Set(snapshot.map((memory) => memory.path));
+  const snapshotLinks = links.filter((link) => link.createdAt <= startedAt && snapshotPaths.has(link.target));
   const always = snapshot.filter((memory) => isAlwaysMemory(memory.conditions));
   return {
-    text: [memoryIndexSection(snapshot), alwaysMemoriesSection(always)].join("\n\n"),
+    text: [memoryIndexSection(snapshot, snapshotLinks), alwaysMemoriesSection(always)].join("\n\n"),
     count: snapshot.length,
     always: always.length,
   };
@@ -644,6 +652,8 @@ function memoryOutcomeFromLog(log: MemoryOpLog): MemoryOpOutcome {
     case "load":
       return { ok: true, op, path: log.path };
     case "list":
+      return { ok: true, op, path: log.path };
+    case "link":
       return { ok: true, op, path: log.path };
   }
 }

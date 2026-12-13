@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { ChatMessage, ChatModel, ChatRequest, ChatResult } from "../chat/types.js";
 import { MemoryStore } from "../memory/store.js";
-import type { Memory, MemoryCondition } from "../memory/types.js";
+import type { Memory, MemoryCondition, MemoryLink } from "../memory/types.js";
 import { DEFAULT_REPL_CONFIG, DISABLED_DIRECTION_CONFIG } from "./config.js";
 import { ENABLED_DIRECTION_CONFIG, ScriptedModel, toolReply, makeObservation, testConfig } from "./test-support.js";
 import type { TurnRecord } from "./loop.js";
@@ -436,7 +436,7 @@ describe("replay: the run-start memory prompt", () => {
     // Edited after the run started: createdAt, not updatedAt, decides membership.
     const edited = memoryAt("edited", "2026-10-28T09:00:00.000Z");
     edited.updatedAt = "2026-10-28T18:00:00.000Z";
-    const built = buildRunStartMemoryPrompt([...snapshotMemories(), edited], STARTED_AT);
+    const built = buildRunStartMemoryPrompt([...snapshotMemories(), edited], [], STARTED_AT);
     expect(built.count).toBe(4);
     expect(built.always).toBe(1);
     expect(built.text).toContain("## Memory index");
@@ -452,9 +452,31 @@ describe("replay: the run-start memory prompt", () => {
     expect(built.text).not.toContain("\nstrategy/always: ");
   });
 
+  it("keeps a link created before the start whose target is in the snapshot, and no other link", () => {
+    const link = (path: string, target: string, createdAt: string): MemoryLink => ({
+      path,
+      target,
+      title: path.replace(/_/g, " "),
+      conditions: [],
+      createdAt,
+    });
+    const links = [
+      link("early_link", "early", "2026-10-28T11:00:00.000Z"),
+      link("late_link", "before", "2026-10-28T17:00:00.000Z"),
+      link("missing_link", "gone", "2026-10-28T11:00:00.000Z"),
+      link("later_link", "later", "2026-10-28T11:00:00.000Z"),
+    ];
+    const built = buildRunStartMemoryPrompt(snapshotMemories(), links, STARTED_AT);
+    expect(built.count).toBe(3);
+    expect(built.text).toContain("early_link -> early: early link [no conditions]");
+    expect(built.text).not.toContain("late_link");
+    expect(built.text).not.toContain("missing_link");
+    expect(built.text).not.toContain("later_link");
+  });
+
   it("appends the snapshot to the prompt files and compares its count with the run's recorded count", () => {
     const base = promptFiles("SYSTEM PROMPT");
-    const built = buildRunStartMemoryPrompt(snapshotMemories(), STARTED_AT);
+    const built = buildRunStartMemoryPrompt(snapshotMemories(), [], STARTED_AT);
     const included = systemPromptWithMemory(base, built, STARTED_AT, built.count);
     expect(included.text).toBe(`${base.text}\n\n${built.text}`);
     expect(included.promptFileCharacters).toBe(base.text.length);
@@ -494,7 +516,7 @@ describe("replay: the run-start memory prompt", () => {
 
   it("reports the snapshot counts and the system prompt sizes with and without the memory part", async () => {
     const base = promptFiles("SYSTEM");
-    const built = buildRunStartMemoryPrompt(snapshotMemories(), STARTED_AT);
+    const built = buildRunStartMemoryPrompt(snapshotMemories(), [], STARTED_AT);
     const systemPrompt = systemPromptWithMemory(base, built, STARTED_AT, 3);
     const output = await replayDecision({
       runId: "run-1",

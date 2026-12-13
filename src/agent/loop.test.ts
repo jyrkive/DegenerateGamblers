@@ -395,6 +395,72 @@ describe("runAgentRun: run_code turns", () => {
     }
   });
 
+  it("does not count a link as a load, and a note loaded through its link is not delivered again", async () => {
+    const memory = MemoryStore.open(":memory:", { maxTextChars: 2000 });
+    try {
+      memory.apply(
+        {
+          op: "save",
+          path: "cards/010",
+          title: "Card 010",
+          text: "Remember the 010.",
+          conditions: [{ kind: "card_offered", id: "010" }],
+        },
+        { runId: "seed", model: "test" },
+      );
+      memory.apply({ op: "link", path: "shops/010", target: "cards/010" }, { runId: "seed", model: "test" });
+      const offering = makeObservation(1, ["hit", "stand"], {
+        decision: {
+          phase: "encounter",
+          prompt: "Choose an action",
+          actions: [
+            { id: "hit", label: "label hit" },
+            { id: "stand", label: "label stand" },
+          ],
+          offers: [{ kind: "card", id: "010", name: "Card 010" }],
+        },
+      });
+      const run = await runLoop({
+        waits: [offering],
+        acts: [actOk(makeObservation(2, ["stand"])), actOk(terminal(3, "run_won"))],
+        replies: [runCodeReply("await memory.load('shops/010');\nawait hit();"), runCodeReply("await stand();")],
+        memory,
+      });
+      expect(turnAt(run, 0).memoryLoaded).toEqual(["cards/010"]);
+      expect(turnAt(run, 0).scripts?.[0]?.memoryOps[0]).toMatchObject({ op: "load", ok: true, path: "cards/010" });
+      expect(turnAt(run, 1).memoryLoaded).toEqual([]);
+    } finally {
+      memory.close();
+    }
+  });
+
+  it("makes a link in a script, and a link alone does not load its note", async () => {
+    const memory = MemoryStore.open(":memory:", { maxTextChars: 2000 });
+    try {
+      memory.apply(
+        {
+          op: "save",
+          path: "cards/999",
+          title: "Card 999",
+          text: "Not offered.",
+          conditions: [{ kind: "card_offered", id: "999" }],
+        },
+        { runId: "seed", model: "test" },
+      );
+      const run = await runLoop({
+        waits: [makeObservation(1, ["hit", "stand"])],
+        acts: [actOk(makeObservation(2, ["stand"])), actOk(terminal(3, "run_won"))],
+        replies: [runCodeReply("await memory.link('shops/999', 'cards/999');\nawait hit();"), runCodeReply("await stand();")],
+        memory,
+      });
+      expect(memory.links().map((link) => link.path)).toEqual(["shops/999"]);
+      expect(turnAt(run, 0).memoryLoaded).toEqual([]);
+      expect(turnAt(run, 0).scripts?.[0]?.memoryOps.at(-1)).toMatchObject({ op: "link", ok: true, path: "shops/999" });
+    } finally {
+      memory.close();
+    }
+  });
+
   it("stops with max_decisions once the accepted acts reach maxDecisions", async () => {
     const run = await runLoop({
       waits: [makeObservation(1, ["hit", "stand"])],

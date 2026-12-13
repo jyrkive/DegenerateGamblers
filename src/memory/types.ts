@@ -30,11 +30,13 @@ export interface RawCondition {
   id: string | null;
 }
 
-// A memory without its text: what the index lists.
+// A memory without its text: what the index lists. A link's entry carries its target's title and conditions, and `link`
+// is the target path (the key is absent for a memory).
 export interface MemoryEntry {
   path: string;
   title: string;
   conditions: MemoryCondition[];
+  link?: string;
 }
 
 export interface Memory extends MemoryEntry {
@@ -45,7 +47,7 @@ export interface Memory extends MemoryEntry {
   authorModel: string | null;
 }
 
-export const MEMORY_OP_NAMES = ["save", "edit", "conditions", "delete", "load", "list"] as const;
+export const MEMORY_OP_NAMES = ["save", "edit", "conditions", "delete", "load", "list", "link"] as const;
 export type MemoryOpName = (typeof MEMORY_OP_NAMES)[number];
 
 // A memory operation whose shape has been checked. The store checks the rules (paths, limits, ids). A conditions op
@@ -57,7 +59,8 @@ export type MemoryOp =
   | { op: "conditions"; path: string; add: RawCondition[]; remove: RawCondition[] }
   | { op: "delete"; path: string }
   | { op: "load"; path: string }
-  | { op: "list"; path: string; pattern: string | null };
+  | { op: "list"; path: string; pattern: string | null }
+  | { op: "link"; path: string; target: string };
 
 // One entry of an answer's memory list: a well-formed op, or the reason it is malformed. `op` and `path` are what the
 // agent wrote ("" when missing), so the failure can still be named.
@@ -67,7 +70,9 @@ export type MemoryOpParse = { ok: true; op: MemoryOp } | { ok: false; op: string
 // missing parents carries their paths (top-down) in `created`; the key is absent when none were created. A conditions op
 // carries the conditions it added and removed (either may be empty; an add of a condition already held is not listed).
 // A list carries the direct children it found, sorted by path, and the pattern when one was given (the key is absent
-// for all children). A list reads only, so it changes nothing.
+// for all children). A list reads only, so it changes nothing. A link carries the target it points at. A delete of a
+// memory carries the paths of the links that went with it (the key is absent when none). Every ok outcome carries the
+// resolved path: the path a link stands for, not the path the caller wrote.
 export type MemoryOpOutcome =
   | {
       ok: true;
@@ -80,6 +85,8 @@ export type MemoryOpOutcome =
       removed?: MemoryCondition[];
       entries?: MemoryEntry[];
       pattern?: string;
+      target?: string;
+      unlinked?: string[];
     }
   | { ok: false; op: string; path: string; error: string };
 
@@ -96,4 +103,13 @@ export interface MemoryOpLog {
 export interface MemoryRef {
   path: string;
   title: string;
+}
+
+// A link as the index and the browser list it: its path, the target it points at, and the target's title and conditions.
+export interface MemoryLink {
+  path: string;
+  target: string;
+  title: string;
+  conditions: MemoryCondition[];
+  createdAt: string;
 }

@@ -845,6 +845,8 @@ function memoryVerb(op: string): string {
       return "Loaded";
     case "list":
       return "Listed";
+    case "link":
+      return "Linked";
     default:
       return "Op";
   }

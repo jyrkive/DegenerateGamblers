@@ -358,6 +358,13 @@ describe("ReplSession scripts", () => {
     expect(result.output).toBe("memory: save foes/bard");
   });
 
+  it("passes a link to the host as its path and target", async () => {
+    const host = new FakeHost(encounter(1, ["hit"]));
+    const result = await run(host, 'memory.link("shops/slot_machine", "events/slot_machine");');
+    expect(host.memoryCalls).toEqual([{ op: "link", args: ["shops/slot_machine", "events/slot_machine"] }]);
+    expect(result.output).toBe("memory: link shops/slot_machine");
+  });
+
   it("gives one state object for one seq and a new one after an act", async () => {
     const host = new FakeHost(encounter(1, ["hit"])).step("hit", { next: encounter(2, ["hit"]) });
     const result = await run(host, "const first = hand; if (first !== hand) throw new Error('changed'); await hit(); if (first === hand) throw new Error('same');");

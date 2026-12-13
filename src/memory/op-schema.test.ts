@@ -26,9 +26,10 @@ function opNameOf(shape: OpShape): unknown {
 }
 
 describe("memoryOpsValueSchema", () => {
-  it("has one strict shape per op name, in the order of MEMORY_OP_NAMES", () => {
+  // The schema is the legacy replay tool's: the link op came later, and only scripts have it.
+  it("has one strict shape per op name but link, in the order of MEMORY_OP_NAMES", () => {
     const shapes = opShapes();
-    expect(shapes.map(opNameOf)).toEqual([...MEMORY_OP_NAMES]);
+    expect(shapes.map(opNameOf)).toEqual(MEMORY_OP_NAMES.filter((name) => name !== "link"));
     for (const shape of shapes) {
       expect(shape.type).toBe("object");
       expect(shape.additionalProperties).toBe(false);

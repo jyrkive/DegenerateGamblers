@@ -375,7 +375,7 @@ export function directionMessage(request: DirectionRequest, store: MemoryStore |
     ...directionSections(request, limits).map((section) => section.text),
   ];
   if (store !== null) {
-    sections.push(directorIndexSection(store.list()));
+    sections.push(directorIndexSection(store.list(), store.links()));
   }
   return sections.join("\n\n");
 }
@@ -391,7 +391,7 @@ export function auditMessage(request: DirectionRequest, store: MemoryStore, logC
     runStateSection(request.observation),
     gameLogSection(request, logChars),
     viewNotesSection(request.inView, memories, store),
-    fullMemoryIndexSection(memories),
+    fullMemoryIndexSection(memories, store.links()),
   ].join("\n\n");
 }
 
@@ -1161,11 +1161,14 @@ class Conversation<T> {
     }
     const found: Memory[] = [];
     const missing: string[] = [];
+    // A link and its target are one note: each resolved path is returned once.
+    const foundPaths = new Set<string>();
     for (const path of new Set(paths)) {
       const memory = store.get(path);
       if (memory === null) {
         missing.push(path);
-      } else {
+      } else if (!foundPaths.has(memory.path)) {
+        foundPaths.add(memory.path);
         found.push(memory);
       }
     }

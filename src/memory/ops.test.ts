@@ -184,7 +184,7 @@ describe("parseMemoryOps", () => {
         ok: false,
         op: "rename",
         path: "a",
-        error: 'unknown op "rename"; use save, edit, conditions, delete, load or list',
+        error: 'unknown op "rename"; use save, edit, conditions, delete, load, list or link',
       },
       { ok: false, op: "load", path: "", error: "load needs a path" },
       { ok: false, op: "save", path: "a", error: "save needs a title string" },
@@ -202,6 +202,19 @@ describe("parseMemoryOps", () => {
       },
       { ok: false, op: "edit", path: "a", error: 'edit needs "old" and "new" strings' },
       { ok: true, op: { op: "load", path: "ok" } },
+    ]);
+  });
+
+  it("parses a link with its path and target, and refuses one without a target", () => {
+    expect(parseMemoryOps([{ op: "link", path: "shops/a", target: "events/a" }])).toEqual([
+      { ok: true, op: { op: "link", path: "shops/a", target: "events/a" } },
+    ]);
+    expect(parseMemoryOps([{ op: "link", path: "shops/a" }, { op: "link", path: "shops/a", target: "" }])).toEqual([
+      { ok: false, op: "link", path: "shops/a", error: "link needs a target path" },
+      { ok: false, op: "link", path: "shops/a", error: "link needs a target path" },
+    ]);
+    expect(parseMemoryOps([{ op: "link", target: "events/a" }])).toEqual([
+      { ok: false, op: "link", path: "", error: "link needs a path" },
     ]);
   });
 });

@@ -195,6 +195,12 @@ export function memoryResultSection(outcomes: readonly MemoryOpOutcome[]): strin
         return [`- loaded ${outcome.path}: ${outcome.title ?? ""}`, ...(outcome.text ?? "").split("\n").map((line) => `  ${line}`)];
       case "list":
         return [listedLine(outcome), ...(outcome.entries ?? []).map((entry) => `  ${indexLine(entry)}`)];
+      case "link":
+        return [
+          outcome.target === undefined
+            ? `- linked ${outcome.path}`
+            : `- linked ${outcome.path} -> ${outcome.target}${createdNote(outcome.created)}`,
+        ];
     }
   });
   return ["## Memory", ...lines].join("\n");

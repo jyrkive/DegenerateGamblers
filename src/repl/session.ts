@@ -32,7 +32,7 @@ export type HostActResult =
   | { readonly accepted: true; readonly label: string; readonly log: readonly LogEntry[] }
   | { readonly accepted: false; readonly code: string; readonly text: string };
 
-export const MEMORY_OPS = ["save", "edit", "conditions", "delete", "load", "list"] as const;
+export const MEMORY_OPS = ["save", "edit", "conditions", "delete", "load", "list", "link"] as const;
 export type MemoryOp = (typeof MEMORY_OPS)[number];
 
 // The port the agent loop implements. The session owns the sandbox and everything the guest sees; the host owns the game,

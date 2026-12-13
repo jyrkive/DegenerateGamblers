@@ -1,6 +1,6 @@
 import type { LogEntry } from "../protocol/index.js";
 import type { EnvSummary } from "../repl/env-store.js";
-import type { Memory, MemoryEntry } from "../memory/types.js";
+import type { Memory, MemoryEntry, MemoryLink } from "../memory/types.js";
 import { conditionKey } from "../memory/conditions.js";
 import type { EndedOutcome } from "./outcome.js";
 import { RUN_CODE } from "./tool.js";
@@ -24,22 +24,23 @@ export function setupSection(labels: readonly string[]): string | null {
   return ["## Setup", `The harness chose your starting deck: ${labels.join("; ")}.`].join("\n");
 }
 
-// The memory index the player sees: one line per top-level memory, sorted by path. The rest of the tree is reached with
-// a list op, so the index stays the same while the agent saves below the top level.
-export function memoryIndexSection(memories: readonly Memory[]): string {
+// The memory index the player sees: one line per top-level memory or link, sorted by path. The rest of the tree is reached
+// with a list op, so the index stays the same while the agent saves below the top level.
+export function memoryIndexSection(memories: readonly Memory[], links: readonly MemoryLink[]): string {
   return indexSection(
-    memories.filter((memory) => !memory.path.includes("/")),
+    indexEntries(memories, links).filter((entry) => !entry.path.includes("/")),
     "Top-level notes only, as `path: title [conditions]`; sub-notes are under them.",
   );
 }
 
 // The top-level index as the director sees it: the player's index, plus the number of notes below each top-level note (at
-// any depth). The counts change when a save goes below the top level, which is why the player's index, a cached prompt
-// prefix, leaves them out.
-export function directorIndexSection(memories: readonly Memory[]): string {
-  const below = (path: string): number => memories.filter((memory) => memory.path.startsWith(`${path}/`)).length;
+// any depth). A link counts as a note at its own path. The counts change when a save goes below the top level, which is why
+// the player's index, a cached prompt prefix, leaves them out.
+export function directorIndexSection(memories: readonly Memory[], links: readonly MemoryLink[]): string {
+  const entries = indexEntries(memories, links);
+  const below = (path: string): number => entries.filter((entry) => entry.path.startsWith(`${path}/`)).length;
   return indexSection(
-    memories.filter((memory) => !memory.path.includes("/")),
+    entries.filter((entry) => !entry.path.includes("/")),
     "Top-level notes only, as `path: title [conditions] (notes below)`; the count covers every sub-note, at any depth.",
     (entry) => {
       const count = below(entry.path);
@@ -48,9 +49,18 @@ export function directorIndexSection(memories: readonly Memory[]): string {
   );
 }
 
-// The memory index with every memory, at any depth: what the memory auditor audits.
-export function fullMemoryIndexSection(memories: readonly Memory[]): string {
-  return indexSection(memories, "Every note, at any depth, as `path: title [conditions]`.");
+// The memory index with every memory and link, at any depth: what the memory auditor audits.
+export function fullMemoryIndexSection(memories: readonly Memory[], links: readonly MemoryLink[]): string {
+  return indexSection(indexEntries(memories, links), "Every note, at any depth, as `path: title [conditions]`.");
+}
+
+// The memories and the links as index entries, in path order. A link's entry is its own path with its target's title and
+// conditions, and `link` names the target.
+function indexEntries(memories: readonly Memory[], links: readonly MemoryLink[]): MemoryEntry[] {
+  const linkEntries = links.map(
+    (link): MemoryEntry => ({ path: link.path, title: link.title, conditions: link.conditions, link: link.target }),
+  );
+  return [...memories, ...linkEntries].sort((a, b) => (a.path < b.path ? -1 : 1));
 }
 
 // What an index line says for a note with no conditions. A bare "[]" read as "the memory is empty".
@@ -70,10 +80,12 @@ function indexSection(
   return ["## Memory index", legend, ...memories.map(line)].join("\n");
 }
 
-// One memory as the index and a list result show it: "path: title [conditions]".
+// One memory as the index and a list result show it: "path: title [conditions]". A link shows its target:
+// "path -> target: title [conditions]".
 export function indexLine(entry: MemoryEntry): string {
   const conditions = entry.conditions.length === 0 ? NO_CONDITIONS : entry.conditions.map(conditionKey).join(", ");
-  return `${entry.path}: ${entry.title} [${conditions}]`;
+  const arrow = entry.link === undefined ? "" : ` -> ${entry.link}`;
+  return `${entry.path}${arrow}: ${entry.title} [${conditions}]`;
 }
 
 // The full text of the memories that are always shown, placed in the system prompt after the index.

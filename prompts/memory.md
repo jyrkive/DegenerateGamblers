@@ -16,11 +16,13 @@ memory.save("cards/blood_donor", "Blood Donor Card hurts my own Hearts",
 memory.edit("cards/blood_donor", "1 lower too", "1 lower too every time it's played");
 memory.conditions("cards/blood_donor", { add: [{ kind: "card_offered", id: "185" }] });
 console.log(memory.load("cards/blood_donor").text, memory.list("cards", "*blood*"));
+memory.link("shops/slot_machine", "events/slot_machine");
 memory.delete("cards/blood_donor");
 ```
 
 - `save` creates the note or replaces it completely. `edit` replaces the one place where the old text occurs (it fails if it is missing or occurs more than once), and leaves the title and conditions alone. `conditions` adds and removes conditions without rewriting the text. `delete` removes a note for good. `list` returns a note's children, all of them or those whose last path segment matches a pattern with `*` (any characters) and `?` (one character). It lists one level only.
 - Paths are lower-case segments joined by `/`, up to six deep, e.g. `cards/blood_donor`. A parent that does not exist yet is created for you as an empty note, and a note that has children can't be deleted.
+- `link` makes a path point to an existing note: reads and writes go to that note, `delete` removes only the link. Use it when a note fits under two parents.
 - A title is at most 100 characters. Text is at most {maxTextChars} characters.
 - List the parent before you write, and edit an existing note instead of making a duplicate.
 

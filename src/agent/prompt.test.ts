@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { Memory } from "../memory/types.js";
+import type { Memory, MemoryLink } from "../memory/types.js";
 import type { EnvKind, EnvSummary } from "../repl/env-store.js";
 import {
   alwaysMemoriesSection,
@@ -172,11 +172,11 @@ describe("run_code messages", () => {
 
 describe("memory sections", () => {
   it("lists the top-level memories with each one's conditions, or says there are none", () => {
-    expect(memoryIndexSection([])).toBe("## Memory index\n(no memories yet)");
+    expect(memoryIndexSection([], [])).toBe("## Memory index\n(no memories yet)");
     const index = memoryIndexSection([
       memory("always", "Rules", "r", [{ kind: "always", id: null }]),
       memory("floor", "Tavern", "t", [{ kind: "floor_offered", id: "tavern" }]),
-    ]);
+    ], []);
     expect(index).toBe("## Memory index\nTop-level notes only, as `path: title [conditions]`; sub-notes are under them. `no conditions` means the note is never shown unless loaded.\nalways: Rules [always]\nfloor: Tavern [floor_offered:tavern]");
   });
 
@@ -186,12 +186,12 @@ describe("memory sections", () => {
       memory("cards/bard", "Bard", "b", [{ kind: "card_owned", id: "185" }]),
       memory("cards/bard/hearts", "Hearts", "h", []),
       memory("rules", "Rules", "r", [{ kind: "always", id: null }]),
-    ]);
+    ], []);
     expect(index).toBe("## Memory index\nTop-level notes only, as `path: title [conditions]`; sub-notes are under them. `no conditions` means the note is never shown unless loaded.\ncards: Cards [no conditions]\nrules: Rules [always]");
   });
 
   it("gives the director the top-level index with the count of notes below each note, at any depth", () => {
-    expect(directorIndexSection([])).toBe("## Memory index\n(no memories yet)");
+    expect(directorIndexSection([], [])).toBe("## Memory index\n(no memories yet)");
     const index = directorIndexSection([
       memory("cards", "Cards", "", []),
       memory("cards/bard", "Bard", "b", [{ kind: "card_owned", id: "185" }]),
@@ -199,7 +199,7 @@ describe("memory sections", () => {
       memory("cardsharp", "Sharp", "s", []),
       memory("rules", "Rules", "r", [{ kind: "always", id: null }]),
       memory("rules/one", "One", "o", []),
-    ]);
+    ], []);
     expect(index.split("\n").slice(2)).toEqual([
       "cards: Cards [no conditions] (2 notes below)",
       "cardsharp: Sharp [no conditions]",
@@ -209,14 +209,32 @@ describe("memory sections", () => {
   });
 
   it("gives the full index with every memory at any depth, for the memory auditor", () => {
-    expect(fullMemoryIndexSection([])).toBe("## Memory index\n(no memories yet)");
+    expect(fullMemoryIndexSection([], [])).toBe("## Memory index\n(no memories yet)");
     expect(
       fullMemoryIndexSection([
         memory("cards", "Cards", "", []),
         memory("cards/bard", "Bard", "b", [{ kind: "card_owned", id: "185" }]),
         memory("cards/bard/hearts", "Hearts", "h", []),
-      ]),
+      ], []),
     ).toBe("## Memory index\nEvery note, at any depth, as `path: title [conditions]`. `no conditions` means the note is never shown unless loaded.\ncards: Cards [no conditions]\ncards/bard: Bard [card_owned:185]\ncards/bard/hearts: Hearts [no conditions]");
+  });
+
+  it("shows a link in the index as its path, its target, its title and its conditions", () => {
+    const link: MemoryLink = {
+      path: "shops/slot_machine",
+      target: "events/slot_machine",
+      title: "Slot machine",
+      conditions: [],
+      createdAt: "2026-01-01T00:00:00.000Z",
+    };
+    expect(
+      fullMemoryIndexSection([memory("shops", "Shops", "", [])], [link]),
+    ).toBe("## Memory index\nEvery note, at any depth, as `path: title [conditions]`. `no conditions` means the note is never shown unless loaded.\nshops: Shops [no conditions]\nshops/slot_machine -> events/slot_machine: Slot machine [no conditions]");
+    expect(
+      memoryIndexSection([memory("tavern_menu", "Menu", "", [{ kind: "floor_offered", id: "tavern" }])], [
+        { ...link, path: "tavern_snacks", target: "shops/tavern", title: "Snacks", conditions: [{ kind: "floor_offered", id: "tavern" }] },
+      ]),
+    ).toBe("## Memory index\nTop-level notes only, as `path: title [conditions]`; sub-notes are under them. `no conditions` means the note is never shown unless loaded.\ntavern_menu: Menu [floor_offered:tavern]\ntavern_snacks -> shops/tavern: Snacks [floor_offered:tavern]");
   });
 
   it("gives the always memories in full, or none", () => {

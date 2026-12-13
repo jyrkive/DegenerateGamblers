@@ -1,13 +1,27 @@
 import { describe, expect, it } from "vitest";
-import type { Memory } from "../memory/types.js";
+import type { Memory, MemoryLink } from "../memory/types.js";
 import {
   ancestorsOf,
+  childRows,
   childrenOf,
   conditionLabel,
   depthOf,
+  linksTo,
+  matchesLinkQuery,
   matchesQuery,
-  visibleMemories,
+  visibleRows,
 } from "./memory-browse.js";
+
+function link(path: string, target: string, overrides: Partial<MemoryLink> = {}): MemoryLink {
+  return {
+    path,
+    target,
+    title: `Title of ${target}`,
+    conditions: [],
+    createdAt: "2026-10-18T10:00:00.000Z",
+    ...overrides,
+  };
+}
 
 function memory(path: string, overrides: Partial<Memory> = {}): Memory {
   return {
@@ -63,7 +77,7 @@ describe("matchesQuery", () => {
   });
 });
 
-describe("visibleMemories", () => {
+describe("visibleRows", () => {
   const all = [
     memory("a-b", { updatedAt: "2026-10-18T12:00:00.000Z" }),
     memory("a/b", { updatedAt: "2026-10-18T09:00:00.000Z" }),
@@ -71,15 +85,62 @@ describe("visibleMemories", () => {
   ];
 
   it("orders the tree with a parent before its children", () => {
-    expect(visibleMemories(all, "", "tree").map((m) => m.path)).toEqual(["a", "a/b", "a-b"]);
+    expect(visibleRows(all, [], "", "tree").map((row) => row.path)).toEqual(["a", "a/b", "a-b"]);
   });
 
   it("orders by the newest update first", () => {
-    expect(visibleMemories(all, "", "recent").map((m) => m.path)).toEqual(["a-b", "a", "a/b"]);
+    expect(visibleRows(all, [], "", "recent").map((row) => row.path)).toEqual(["a-b", "a", "a/b"]);
   });
 
   it("filters by the query without changing the input", () => {
-    expect(visibleMemories(all, "a/b", "tree").map((m) => m.path)).toEqual(["a/b"]);
+    expect(visibleRows(all, [], "a/b", "tree").map((row) => row.path)).toEqual(["a/b"]);
     expect(all.map((m) => m.path)).toEqual(["a-b", "a/b", "a"]);
+  });
+
+  it("lists links at their own path in tree order, with the target's title", () => {
+    const rows = visibleRows(all, [link("a/c", "a-b")], "", "tree");
+    expect(rows.map((row) => `${row.kind} ${row.path}`)).toEqual(["memory a", "memory a/b", "link a/c", "memory a-b"]);
+    const linked = rows[2];
+    expect(linked?.kind === "link" ? linked.link.target : null).toBe("a-b");
+  });
+
+  it("orders links by their creation time in the recent sort", () => {
+    const links = [link("x", "a", { createdAt: "2026-10-18T11:30:00.000Z" })];
+    expect(visibleRows(all, links, "", "recent").map((row) => row.path)).toEqual(["a-b", "x", "a", "a/b"]);
+  });
+
+  it("filters links by the query and keeps the ones that match", () => {
+    const links = [link("shops/slot", "events/slot"), link("shops/bard", "events/bard")];
+    expect(visibleRows([], links, "slot", "tree").map((row) => row.path)).toEqual(["shops/slot"]);
+  });
+});
+
+describe("matchesLinkQuery", () => {
+  const entry = link("shops/slot_machine", "events/slot_machine", { title: "Slot machine" });
+
+  it("needs every word in the path, the target or the title", () => {
+    expect(matchesLinkQuery(entry, "shops events")).toBe(true);
+    expect(matchesLinkQuery(entry, "SLOT machine")).toBe(true);
+    expect(matchesLinkQuery(entry, "shops dragon")).toBe(false);
+  });
+});
+
+describe("linksTo and childRows", () => {
+  const memories = [memory("a"), memory("a/b"), memory("a/z")];
+  const links = [link("c", "a"), link("a/l", "a/b"), link("a/m", "c")];
+
+  it("finds the links that point at a path, in tree order", () => {
+    expect(linksTo(links, "a").map((entry) => entry.path)).toEqual(["c"]);
+    expect(linksTo(links, "a/b").map((entry) => entry.path)).toEqual(["a/l"]);
+    expect(linksTo(links, "nothing")).toEqual([]);
+  });
+
+  it("lists the children of a path, memories and links together", () => {
+    expect(childRows(memories, links, "a").map((row) => `${row.kind} ${row.path}`)).toEqual([
+      "memory a/b",
+      "link a/l",
+      "link a/m",
+      "memory a/z",
+    ]);
   });
 });

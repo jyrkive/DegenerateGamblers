@@ -18,4 +18,18 @@ export const MEMORY_MIGRATIONS: readonly Migration[] = [
       )`,
     ],
   },
+  {
+    version: 2,
+    // A link is a path that stands for another memory's path. Deleting the target removes its links.
+    statements: [
+      `CREATE TABLE memory_links (
+        path TEXT PRIMARY KEY,
+        target TEXT NOT NULL REFERENCES memories(path) ON DELETE CASCADE,
+        created_at TEXT NOT NULL,
+        author_run_id TEXT,
+        author_model TEXT
+      )`,
+      "CREATE INDEX memory_links_target ON memory_links(target)",
+    ],
+  },
 ];

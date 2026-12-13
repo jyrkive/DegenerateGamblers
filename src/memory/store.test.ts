@@ -1,5 +1,10 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { openDatabase } from "../db/database.js";
 import { checkPath, MemoryStore, parentPath, type MemoryAuthor } from "./store.js";
+import { MEMORY_MIGRATIONS } from "./schema.js";
 import type { MemoryCondition, MemoryOp } from "./types.js";
 
 const AUTHOR: MemoryAuthor = { runId: "run-1", model: "test/model" };
@@ -686,3 +691,385 @@ describe("list", () => {
     expect(store.count()).toBe(count);
   });
 });
+
+function link(path: string, target: string): MemoryOp {
+  return { op: "link", path, target };
+}
+
+// events/slot_machine with a child, and shops/slot_machine linked to it (shops is created as a parent).
+function linkedStore(): MemoryStore {
+  const store = openStore();
+  store.apply(
+    save("events/slot_machine", {
+      title: "Slot machine",
+      text: "Spin the reels.",
+      conditions: [{ kind: "floor_offered", id: "tavern" }],
+    }),
+    AUTHOR,
+  );
+  store.apply(save("events/slot_machine/odds", { title: "Odds", text: "Long odds." }), AUTHOR);
+  store.apply(link("shops/slot_machine", "events/slot_machine"), AUTHOR);
+  return store;
+}
+
+describe("links: reads and writes go to the target", () => {
+  it("gives the target's memory from get, and load, edit and conditions act on it", () => {
+    const store = linkedStore();
+    expect(store.get("shops/slot_machine")).toMatchObject({
+      path: "events/slot_machine",
+      title: "Slot machine",
+      conditions: [{ kind: "floor_offered", id: "tavern" }],
+    });
+    expect(store.apply({ op: "load", path: "shops/slot_machine" }, AUTHOR)).toEqual({
+      ok: true,
+      op: "load",
+      path: "events/slot_machine",
+      title: "Slot machine",
+      text: "Spin the reels.",
+    });
+    expect(store.apply({ op: "edit", path: "shops/slot_machine", old: "reels", new: "drums" }, LATER)).toEqual({
+      ok: true,
+      op: "edit",
+      path: "events/slot_machine",
+    });
+    expect(store.get("events/slot_machine")?.text).toBe("Spin the drums.");
+    expect(
+      store.apply({ op: "conditions", path: "shops/slot_machine", add: [{ kind: "always", id: null }], remove: [] }, LATER),
+    ).toEqual({
+      ok: true,
+      op: "conditions",
+      path: "events/slot_machine",
+      added: [{ kind: "always", id: null }],
+      removed: [],
+    });
+    expect(store.get("events/slot_machine")?.conditions).toHaveLength(2);
+    expect(store.get("shops/slot_machine")?.authorRunId).toBe("run-2");
+  });
+
+  it("saves through a link by replacing the target's title, text and conditions", () => {
+    const store = linkedStore();
+    expect(
+      store.apply(
+        save("shops/slot_machine", { title: "Slots", text: "New text.", conditions: [] }),
+        LATER,
+      ),
+    ).toEqual({ ok: true, op: "save", path: "events/slot_machine" });
+    expect(store.get("events/slot_machine")).toMatchObject({ title: "Slots", text: "New text.", conditions: [] });
+    expect(store.count()).toBe(4);
+  });
+
+  it("creates a save below a link under the target", () => {
+    const store = linkedStore();
+    expect(store.apply(save("shops/slot_machine/tips", { title: "Tips", text: "Bet small." }), AUTHOR)).toEqual({
+      ok: true,
+      op: "save",
+      path: "events/slot_machine/tips",
+    });
+    expect(store.get("events/slot_machine/tips")?.title).toBe("Tips");
+    expect(store.get("shops/slot_machine/tips")?.path).toBe("events/slot_machine/tips");
+    expect(store.list().map((memory) => memory.path)).not.toContain("shops/slot_machine/tips");
+  });
+
+  it("checks the resolved path against the limits, after the path as written", () => {
+    const store = openStore();
+    store.apply(save("a/b/c/d/e/f", { title: "Deep", text: "Deep." }), AUTHOR);
+    store.apply(link("x", "a/b/c/d/e/f"), AUTHOR);
+    expect(store.apply(save("x/g", { title: "Seventh", text: "Too deep." }), AUTHOR)).toEqual({
+      ok: false,
+      op: "save",
+      path: "x/g",
+      error: 'path is 7 segments deep; the limit is 6 (it resolves to "a/b/c/d/e/f/g")',
+    });
+    expect(store.get("a/b/c/d/e/f/g")).toBeNull();
+    expect(store.apply(save("x/g"), AUTHOR)).toMatchObject({ ok: false, op: "save", path: "x/g" });
+  });
+
+  it("fails for a link's path with no target, naming the path as written", () => {
+    const store = linkedStore();
+    expect(store.apply({ op: "edit", path: "shops/missing", old: "a", new: "b" }, AUTHOR)).toEqual({
+      ok: false,
+      op: "edit",
+      path: "shops/missing",
+      error: 'no memory at "shops/missing"',
+    });
+  });
+});
+
+describe("links: listing", () => {
+  it("lists a link among its parent's children, with the target's title and conditions and the target", () => {
+    const store = linkedStore();
+    expect(store.apply({ op: "list", path: "shops", pattern: null }, AUTHOR)).toEqual({
+      ok: true,
+      op: "list",
+      path: "shops",
+      entries: [
+        {
+          path: "shops/slot_machine",
+          title: "Slot machine",
+          conditions: [{ kind: "floor_offered", id: "tavern" }],
+          link: "events/slot_machine",
+        },
+      ],
+    });
+  });
+
+  it("lists the children of a link's target when the link's path is listed", () => {
+    const store = linkedStore();
+    expect(store.apply({ op: "list", path: "shops/slot_machine", pattern: null }, AUTHOR)).toEqual({
+      ok: true,
+      op: "list",
+      path: "events/slot_machine",
+      entries: [{ path: "events/slot_machine/odds", title: "Odds", conditions: [] }],
+    });
+  });
+
+  it("matches a pattern against the link's own last segment", () => {
+    const store = linkedStore();
+    const matched = store.apply({ op: "list", path: "shops", pattern: "slot*" }, AUTHOR);
+    expect(matched).toMatchObject({ ok: true, entries: [{ path: "shops/slot_machine" }] });
+    expect(store.apply({ op: "list", path: "shops", pattern: "events*" }, AUTHOR)).toMatchObject({ ok: true, entries: [] });
+  });
+
+  it("lists top-level links at the top level, and keeps list and count to memories", () => {
+    const store = linkedStore();
+    store.apply(link("top", "events/slot_machine"), AUTHOR);
+    const top = store.apply({ op: "list", path: "", pattern: null }, AUTHOR);
+    expect(top).toMatchObject({ ok: true, entries: [{ path: "events" }, { path: "shops" }, { path: "top", link: "events/slot_machine" }] });
+    expect(store.count()).toBe(4);
+    expect(store.list().map((memory) => memory.path)).toEqual(["events", "events/slot_machine", "events/slot_machine/odds", "shops"]);
+  });
+
+  it("lists links in path order, each with its target", () => {
+    const store = linkedStore();
+    expect(store.links()).toEqual([
+      {
+        path: "shops/slot_machine",
+        target: "events/slot_machine",
+        title: "Slot machine",
+        conditions: [{ kind: "floor_offered", id: "tavern" }],
+        createdAt: FIRST_TIME,
+      },
+    ]);
+  });
+});
+
+describe("links: descendants", () => {
+  it("gives the memories under a link's target, reached through the link", () => {
+    const store = linkedStore();
+    expect(store.descendants("shops").map((memory) => memory.path)).toEqual([
+      "events/slot_machine",
+      "events/slot_machine/odds",
+    ]);
+  });
+
+  it("gives a target that is already in the subtree once", () => {
+    const store = openStore();
+    store.apply(save("shops/a", { title: "A", text: "A." }), AUTHOR);
+    store.apply(save("events/b", { title: "B", text: "B." }), AUTHOR);
+    store.apply(link("shops/b", "shops/a"), AUTHOR);
+    store.apply(link("shops/c", "events/b"), AUTHOR);
+    store.apply(link("shops/d", "events/b"), AUTHOR);
+    expect(store.descendants("shops").map((memory) => memory.path)).toEqual(["events/b", "shops/a"]);
+  });
+
+  it("ends a loop of links, and never includes the root it started from", () => {
+    const store = openStore();
+    store.apply(save("a", { title: "A", text: "A." }), AUTHOR);
+    store.apply(link("a/b", "a"), AUTHOR);
+    expect(store.descendants("a")).toEqual([]);
+    expect(store.descendants("a/b")).toEqual([]);
+  });
+
+  it("follows a loop between two notes once each", () => {
+    const store = openStore();
+    store.apply(save("x", { title: "X", text: "X." }), AUTHOR);
+    store.apply(save("y", { title: "Y", text: "Y." }), AUTHOR);
+    store.apply(link("x/l", "y"), AUTHOR);
+    store.apply(link("y/m", "x"), AUTHOR);
+    expect(store.descendants("x").map((memory) => memory.path)).toEqual(["y"]);
+  });
+});
+
+describe("links: delete", () => {
+  it("removes only the link, and the target stays", () => {
+    const store = linkedStore();
+    expect(store.apply({ op: "delete", path: "shops/slot_machine" }, AUTHOR)).toEqual({
+      ok: true,
+      op: "delete",
+      path: "shops/slot_machine",
+    });
+    expect(store.links()).toEqual([]);
+    expect(store.get("events/slot_machine")?.title).toBe("Slot machine");
+    expect(store.apply({ op: "list", path: "shops", pattern: null }, AUTHOR)).toMatchObject({ entries: [] });
+  });
+
+  it("removes a link reached through another link's path", () => {
+    const store = linkedStore();
+    store.apply(link("alt", "shops"), AUTHOR);
+    expect(store.apply({ op: "delete", path: "alt/slot_machine" }, AUTHOR)).toEqual({
+      ok: true,
+      op: "delete",
+      path: "shops/slot_machine",
+    });
+    expect(store.links().map((entry) => entry.path)).toEqual(["alt"]);
+    expect(store.get("alt")).toMatchObject({ path: "shops" });
+  });
+
+  it("removes the links to a deleted target and names them, sorted", () => {
+    const store = linkedStore();
+    store.apply(link("shops/another", "events/slot_machine"), AUTHOR);
+    store.apply(link("alt", "events/slot_machine"), AUTHOR);
+    expect(store.apply({ op: "delete", path: "events/slot_machine" }, AUTHOR)).toEqual({
+      ok: false,
+      op: "delete",
+      path: "events/slot_machine",
+      error: '"events/slot_machine" has child memories (events/slot_machine/odds); delete them first',
+    });
+    store.apply({ op: "delete", path: "events/slot_machine/odds" }, AUTHOR);
+    expect(store.apply({ op: "delete", path: "events/slot_machine" }, AUTHOR)).toEqual({
+      ok: true,
+      op: "delete",
+      path: "events/slot_machine",
+      unlinked: ["alt", "shops/another", "shops/slot_machine"],
+    });
+    expect(store.links()).toEqual([]);
+  });
+
+  it("leaves out unlinked when no link pointed at the deleted memory", () => {
+    const store = openStore();
+    store.apply(save("lonely", { title: "Lonely", text: "Alone." }), AUTHOR);
+    expect(store.apply({ op: "delete", path: "lonely" }, AUTHOR)).toEqual({ ok: true, op: "delete", path: "lonely" });
+  });
+
+  it("refuses a parent whose only child is a link, and names the link", () => {
+    const store = openStore();
+    store.apply(save("events/slot_machine", { title: "Slot machine", text: "Spin." }), AUTHOR);
+    store.apply(link("shops/slot", "events/slot_machine"), AUTHOR);
+    expect(store.apply({ op: "delete", path: "shops" }, AUTHOR)).toEqual({
+      ok: false,
+      op: "delete",
+      path: "shops",
+      error: '"shops" has child memories (shops/slot); delete them first',
+    });
+    expect(store.links()).toHaveLength(1);
+  });
+});
+
+describe("links: refusals", () => {
+  it("refuses a path that is already a memory", () => {
+    const store = linkedStore();
+    expect(store.apply(link("events/slot_machine/odds", "events/slot_machine"), AUTHOR)).toEqual({
+      ok: false,
+      op: "link",
+      path: "events/slot_machine/odds",
+      error: '"events/slot_machine/odds" is already a memory',
+    });
+  });
+
+  it("refuses a path that is already a link, and names its target", () => {
+    const store = linkedStore();
+    expect(store.apply(link("shops/slot_machine", "events/slot_machine/odds"), AUTHOR)).toEqual({
+      ok: false,
+      op: "link",
+      path: "shops/slot_machine",
+      error: '"shops/slot_machine" is already a link to "events/slot_machine"',
+    });
+  });
+
+  it("refuses a missing target, naming it as written", () => {
+    const store = linkedStore();
+    expect(store.apply(link("other", "nowhere/at_all"), AUTHOR)).toEqual({
+      ok: false,
+      op: "link",
+      path: "other",
+      error: 'no memory at "nowhere/at_all"',
+    });
+  });
+
+  it("refuses a path that links to itself, even through another link", () => {
+    const store = linkedStore();
+    store.apply(link("alias", "events/slot_machine"), AUTHOR);
+    expect(store.apply(link("events/slot_machine", "alias"), AUTHOR)).toEqual({
+      ok: false,
+      op: "link",
+      path: "events/slot_machine",
+      error: '"events/slot_machine" cannot link to itself',
+    });
+  });
+
+  it("refuses a bad path, and a bad path to the resolved parent", () => {
+    const store = linkedStore();
+    const refused = store.apply(link("Bad", "events/slot_machine"), AUTHOR);
+    expect(refused).toMatchObject({ ok: false, op: "link", path: "Bad" });
+    expect(refused).toHaveProperty("error", expect.stringContaining("bad path"));
+    expect(store.links()).toHaveLength(1);
+  });
+
+  it("links through a link to a link, stored resolved", () => {
+    const store = linkedStore();
+    expect(store.apply(link("again", "shops/slot_machine"), AUTHOR)).toEqual({
+      ok: true,
+      op: "link",
+      path: "again",
+      target: "events/slot_machine",
+    });
+    expect(store.links().map((entry) => [entry.path, entry.target])).toEqual([
+      ["again", "events/slot_machine"],
+      ["shops/slot_machine", "events/slot_machine"],
+    ]);
+  });
+
+  it("creates the missing parents of a new link, top-down, and reports them", () => {
+    const store = linkedStore();
+    expect(store.apply(link("deep/er/x", "events/slot_machine"), AUTHOR)).toEqual({
+      ok: true,
+      op: "link",
+      path: "deep/er/x",
+      target: "events/slot_machine",
+      created: ["deep", "deep/er"],
+    });
+    expect(store.get("deep/er")).toMatchObject({ path: "deep/er", text: "", conditions: [] });
+  });
+
+  it("allows a link to an ancestor of its own path", () => {
+    const store = openStore();
+    store.apply(save("a/b", { title: "B", text: "B." }), AUTHOR);
+    expect(store.apply(link("a/b/up", "a"), AUTHOR)).toEqual({ ok: true, op: "link", path: "a/b/up", target: "a" });
+    // The link under a/b leads to a, which is not the root, so a is found.
+    expect(store.descendants("a/b").map((memory) => memory.path)).toEqual(["a"]);
+  });
+});
+
+describe("links: clear and the version 1 database", () => {
+  it("clears the links with the memories and counts only the memories", () => {
+    const store = linkedStore();
+    expect(store.clear()).toBe(4);
+    expect(store.links()).toEqual([]);
+    expect(store.count()).toBe(0);
+  });
+
+  it("opens a version 1 file with its notes intact and takes links after the upgrade", () => {
+    const dir = mkdtempSync(join(tmpdir(), "dndg-memory-v1-"));
+    const file = join(dir, "memory.sqlite");
+    try {
+      const old = openDatabase(file, MEMORY_MIGRATIONS.slice(0, 1));
+      old
+        .prepare(
+          "INSERT INTO memories (path, title, text, conditions, created_at, updated_at, author_run_id, author_model) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .run("events", "Events", "Old text.", "[]", FIRST_TIME, FIRST_TIME, "run-0", "old/model");
+      old.close();
+      const store = MemoryStore.open(file, { maxTextChars: 200, now: () => SECOND_TIME });
+      try {
+        expect(store.get("events")).toMatchObject({ title: "Events", text: "Old text.", authorModel: "old/model" });
+        expect(store.apply(link("shops", "events"), AUTHOR)).toEqual({ ok: true, op: "link", path: "shops", target: "events" });
+        expect(store.links().map((entry) => entry.path)).toEqual(["shops"]);
+      } finally {
+        store.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+

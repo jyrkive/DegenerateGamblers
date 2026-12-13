@@ -12,6 +12,7 @@ interface RawFields {
   old?: unknown;
   new?: unknown;
   pattern?: unknown;
+  target?: unknown;
   kind?: unknown;
   id?: unknown;
 }
@@ -37,7 +38,7 @@ function parseOp(entry: unknown): MemoryOpParse {
   const path = typeof entry.path === "string" ? entry.path : "";
   const fail = (error: string): MemoryOpParse => ({ ok: false, op: name, path, error });
   if (!isOpName(name)) {
-    return fail(`unknown op "${name}"; use save, edit, conditions, delete, load or list`);
+    return fail(`unknown op "${name}"; use save, edit, conditions, delete, load, list or link`);
   }
   // A list may name the top level with "", every other op needs a path.
   if (path === "" && name !== "list") {
@@ -52,6 +53,8 @@ function parseOp(entry: unknown): MemoryOpParse {
       return parseConditionsOp(entry, path, fail);
     case "list":
       return parseList(entry, path, fail);
+    case "link":
+      return parseLink(entry, path, fail);
     case "delete":
     case "load":
       return { ok: true, op: { op: name, path } };
@@ -69,6 +72,15 @@ function parseList(entry: RawFields, path: string, fail: (error: string) => Memo
     return fail('list needs "pattern" to be a non-empty string, or null for all children');
   }
   return { ok: true, op: { op: "list", path, pattern } };
+}
+
+// The target is the path the link stands for. It is checked for presence here and resolved by the store.
+function parseLink(entry: RawFields, path: string, fail: (error: string) => MemoryOpParse): MemoryOpParse {
+  const target = typeof entry.target === "string" ? entry.target : "";
+  if (target === "") {
+    return fail("link needs a target path");
+  }
+  return { ok: true, op: { op: "link", path, target } };
 }
 
 function parseSave(entry: RawFields, path: string, fail: (error: string) => MemoryOpParse): MemoryOpParse {

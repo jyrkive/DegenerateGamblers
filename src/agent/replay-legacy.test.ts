@@ -117,7 +117,7 @@ describe("parseToolAnswer", () => {
       actionId: "a",
       memory: [
         { ok: true, op: { op: "load", path: "x/y" } },
-        { ok: false, op: "nope", path: "z", error: 'unknown op "nope"; use save, edit, conditions, delete, load or list' },
+        { ok: false, op: "nope", path: "z", error: 'unknown op "nope"; use save, edit, conditions, delete, load, list or link' },
       ],
       views: [],
     });
@@ -256,6 +256,15 @@ describe("memoryResultSection", () => {
     ).toBe(
       "## Memory\n- saved cards/glitched_card (created cards)\n- saved cards/bard\n- saved floor/tavern/rules (created floor, floor/tavern)",
     );
+  });
+
+  it("shows a link with its target, and a link outcome with no target as the path alone", () => {
+    expect(
+      memoryResultSection([
+        { ok: true, op: "link", path: "shops/slot_machine", target: "events/slot_machine" },
+        { ok: true, op: "link", path: "shops/bard" },
+      ]),
+    ).toBe("## Memory\n- linked shops/slot_machine -> events/slot_machine\n- linked shops/bard");
   });
 
   it("shows a list's header with its pattern and note count, then one indented line per child", () => {

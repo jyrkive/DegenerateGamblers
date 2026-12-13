@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { deleteMemories } from "./memory-commands.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { deleteMemories, linkMemory } from "./memory-commands.js";
 import { MemoryStore } from "../memory/store.js";
 import type { MemoryAuthor } from "../memory/store.js";
 
@@ -12,6 +12,51 @@ function openStore(): MemoryStore {
 function save(store: MemoryStore, path: string): void {
   store.apply({ op: "save", path, title: `Title of ${path}`, text: `Text of ${path}`, conditions: [] }, AUTHOR);
 }
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+// The lines a command printed to stdout or stderr, as one string each.
+function captured(spy: { readonly mock: { readonly calls: readonly (readonly unknown[])[] } }): string[] {
+  return spy.mock.calls.map((call) => call.map(String).join(" "));
+}
+
+describe("linkMemory", () => {
+  it("links the path to the target, prints both paths and exits 0", () => {
+    const store = openStore();
+    save(store, "events/slot_machine");
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+
+    expect(linkMemory(store, "shops/slot_machine", "events/slot_machine")).toBe(0);
+    expect(captured(log)).toEqual(["linked shops/slot_machine -> events/slot_machine", "created parents: shops"]);
+    expect(store.get("shops/slot_machine")?.path).toBe("events/slot_machine");
+    store.close();
+  });
+
+  it("prints no created line when the path's parents already exist", () => {
+    const store = openStore();
+    save(store, "events/slot_machine");
+    save(store, "shops");
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+
+    expect(linkMemory(store, "shops/slot_machine", "events/slot_machine")).toBe(0);
+    expect(captured(log)).toEqual(["linked shops/slot_machine -> events/slot_machine"]);
+    store.close();
+  });
+
+  it("reports a missing target on stderr and exits 1, without making the link", () => {
+    const store = openStore();
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+
+    expect(linkMemory(store, "shops/slot_machine", "events/gone")).toBe(1);
+    expect(captured(error)).toEqual(['not linked shops/slot_machine: no memory at "events/gone"']);
+    expect(captured(log)).toEqual([]);
+    expect(store.links()).toEqual([]);
+    store.close();
+  });
+});
 
 describe("deleteMemories", () => {
   it("deletes the memories at the given paths and leaves the others", () => {
@@ -42,6 +87,21 @@ describe("deleteMemories", () => {
 
     expect(deleteMemories(store, ["a", "no/such/memory"])).toBe(1);
     expect(store.get("a")).toBeNull();
+    store.close();
+  });
+
+  it("names the links a delete removes with its target", () => {
+    const store = openStore();
+    save(store, "events/slot_machine");
+    store.apply({ op: "link", path: "shops/slot_machine", target: "events/slot_machine" }, AUTHOR);
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+
+    expect(deleteMemories(store, ["events/slot_machine"])).toBe(0);
+    expect(captured(log)).toEqual([
+      "deleted events/slot_machine; links removed with it: shops/slot_machine",
+      "2 memories left in the store",
+    ]);
+    expect(store.links()).toEqual([]);
     store.close();
   });
 

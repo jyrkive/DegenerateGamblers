@@ -8,7 +8,7 @@ import type { ChoicePick } from "../logs/store.js";
 import { activeConditions, conditionsHold, isAlwaysMemory } from "../memory/conditions.js";
 import { parseMemoryOps } from "../memory/ops.js";
 import type { MemoryStore } from "../memory/store.js";
-import type { Memory, MemoryOpLog, MemoryOpOutcome, MemoryRef } from "../memory/types.js";
+import type { Memory, MemoryEntry, MemoryOpLog, MemoryOpOutcome, MemoryRef } from "../memory/types.js";
 import type { EnvEntry, EnvStore } from "../repl/env-store.js";
 import type { MoveRecord } from "../repl/history.js";
 import type { OutputEntry } from "../repl/output.js";
@@ -422,7 +422,7 @@ class AgentRun {
     this.systemMessage = { role: "system", content: deps.systemPrompt };
     this.history = [this.systemMessage];
     this.continuation = deps.continuation ?? null;
-    this.indexAtStart = deps.memory === null ? null : memoryIndexSection(deps.memory.store.list());
+    this.indexAtStart = deps.memory === null ? null : memoryIndexSection(deps.memory.store.list(), deps.memory.store.links());
     this.stats = new RoundStatsTracker({ persist: (record) => deps.artifacts.appendRecord(record) });
     this.direction = this.directionState(deps);
   }
@@ -1369,6 +1369,7 @@ class AgentRun {
       case "edit":
       case "conditions":
       case "delete":
+      case "link":
         return null;
       case "load": {
         const listed = memory.store.apply({ op: "list", path: outcome.path, pattern: null }, { runId: memory.runId, model: this.deps.config.model });
@@ -1378,11 +1379,16 @@ class AgentRun {
           title: outcome.title ?? "",
           text: outcome.text ?? "",
           conditions: memory.store.get(outcome.path)?.conditions ?? [],
-          children: children.map((child) => ({ path: child.path, title: child.title })),
+          children: children.map((child) => ({ path: child.path, title: child.title, ...linkField(child) })),
         };
       }
       case "list":
-        return (outcome.entries ?? []).map((entry) => ({ path: entry.path, title: entry.title, conditions: entry.conditions }));
+        return (outcome.entries ?? []).map((entry) => ({
+          path: entry.path,
+          title: entry.title,
+          conditions: entry.conditions,
+          ...linkField(entry),
+        }));
     }
   }
 
@@ -1582,7 +1588,7 @@ class AgentRun {
     if (memory === null) {
       return null;
     }
-    const current = memoryIndexSection(memory.store.list());
+    const current = memoryIndexSection(memory.store.list(), memory.store.links());
     return current === this.indexAtStart ? null : current;
   }
 
@@ -2053,6 +2059,8 @@ function rawMemoryOp(op: ReplMemoryOp, args: readonly unknown[]): unknown {
       return { op, path };
     case "list":
       return { op, path, pattern: args[1] };
+    case "link":
+      return { op, path, target: args[1] };
   }
 }
 
@@ -2136,6 +2144,11 @@ function memoryLogOf(outcome: MemoryOpOutcome): MemoryOpLog {
       : { op: outcome.op, path: outcome.path, ok: true, created: outcome.created };
   }
   return { op: outcome.op, path: outcome.path, ok: false, error: outcome.error };
+}
+
+// A list entry's link, as the script sees it: the target's path when the entry is a link, and no key otherwise.
+function linkField(entry: MemoryEntry): { link?: string } {
+  return entry.link === undefined ? {} : { link: entry.link };
 }
 
 function refOf(entry: Memory): MemoryRef {

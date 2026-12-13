@@ -388,6 +388,9 @@
     },
     load: (path: string): unknown => memoryOp("load", [path]),
     list: (path: string, pattern?: string): unknown => memoryOp("list", [path, pattern ?? null]),
+    link: (path: string, target: string): void => {
+      memoryOp("link", [path, target]);
+    },
   });
 
   // A value as a console line: strings raw, errors as name and message, functions by name, other values as text to a depth.

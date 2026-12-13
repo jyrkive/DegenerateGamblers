@@ -126,8 +126,9 @@ declare const memory: {
   edit(path: string, old_text: string, new_text: string): void;
   conditions(path: string, change: { add?: Condition[]; remove?: Condition[] }): void;
   delete(path: string): void;
-  load(path: string): { path: string; title: string; text: string; conditions: Condition[]; children: { path: string; title: string }[] };
-  list(path: string, pattern?: string): { path: string; title: string; conditions: Condition[] }[];
+  link(path: string, target: string): void;
+  load(path: string): { path: string; title: string; text: string; conditions: Condition[]; children: { path: string; title: string; link?: string }[] };
+  list(path: string, pattern?: string): { path: string; title: string; conditions: Condition[]; link?: string }[]; // link: the path it points to
 };
 // Your stored top-level declarations.
 declare const env: {

@@ -112,6 +112,12 @@
   font-style: italic;
 }
 
+/* A link is shown in italics, at its own path, with the note it stands for. */
+.mem-row.link .mem-row-title,
+.mem-row.link .mem-row-path {
+  font-style: italic;
+}
+
 .mem-empty {
   padding: 16px;
   color: var(--muted);
@@ -231,6 +237,16 @@
 .mem-children .mem-crumb {
   font-size: 13px;
   padding: 2px 0;
+}
+
+.mem-children li.link .mem-crumb {
+  font-style: italic;
+}
+
+.mem-link-from {
+  font: 13px var(--mono);
+  color: var(--muted);
+  overflow-wrap: anywhere;
 }
 
 @media (max-width: 800px) {

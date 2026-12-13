@@ -30,7 +30,13 @@ export async function runMemoryView(options: MemoryViewOptions): Promise<number>
   }
   let server: MemoryServer;
   try {
-    server = await startMemoryServer({ port, list: () => store.list(), database, webRoot: WEB_ROOT });
+    server = await startMemoryServer({
+      port,
+      list: () => store.list(),
+      links: () => store.links(),
+      database,
+      webRoot: WEB_ROOT,
+    });
   } catch (error: unknown) {
     console.error(`${errorText(error)}; pass --port with a free port`);
     store.close();

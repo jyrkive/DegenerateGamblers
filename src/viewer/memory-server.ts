@@ -1,7 +1,7 @@
 import { createServer, type OutgoingHttpHeaders, type Server, type ServerResponse } from "node:http";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { Memory } from "../memory/types.js";
+import type { Memory, MemoryLink } from "../memory/types.js";
 import { assetRelativePath, contentTypeOf } from "./static.js";
 
 // The memory viewer's HTTP server: its page, the page's assets and the memories as JSON. It binds to 127.0.0.1 only and
@@ -14,12 +14,15 @@ export interface MemoryListing {
   // The database file the memories were read from.
   database: string;
   memories: Memory[];
+  links: MemoryLink[];
 }
 
 export interface MemoryServerOptions {
   port: number;
   // Reads every memory, sorted by path. A throw is answered with a 500.
   list: () => Memory[];
+  // Reads every link, sorted by path.
+  links: () => MemoryLink[];
   database: string;
   // The built page folder (dist/viewer-web): memories.html at its top, the scripts and styles under assets/.
   webRoot: string;
@@ -74,7 +77,7 @@ export function startMemoryServer(options: MemoryServerOptions): Promise<MemoryS
 function serveMemories(res: ServerResponse, options: MemoryServerOptions): void {
   let listing: MemoryListing;
   try {
-    listing = { database: options.database, memories: options.list() };
+    listing = { database: options.database, memories: options.list(), links: options.links() };
   } catch (error: unknown) {
     sendText(res, 500, `cannot read the memories: ${error instanceof Error ? error.message : String(error)}`);
     return;
