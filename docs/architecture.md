@@ -1343,7 +1343,7 @@ The rest is a harness ruling. This section replaces §5.12 and §5.15, and the p
   | `scriptWallMs` | `120000` | wall per script, less the host acts |
   | `maxScriptsPerReply` | `4` | calls run per reply |
   | `maxIdleScripts` | `25` | idle scripts in a row before `repl_idle` |
-  | `maxActsPerScript` | `null` | null is unlimited; past it, actions throw `ActionUnavailable` |
+  | `maxActsPerScript` | `100` | accepted acts per script, so a looping script returns control to the agent; past it, actions throw `ActionUnavailable`. `null` is unlimited |
   | `maxPickerChain` | `10` | `on_choice` picks per action |
   | `maxCodeChars` | `20000` | longer code is an invalid reply |
   | `maxOutputChars` | `12000` | tool result cap |

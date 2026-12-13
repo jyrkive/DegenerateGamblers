@@ -68,7 +68,7 @@
     "scriptWallMs": 120000,
     "maxScriptsPerReply": 4,
     "maxIdleScripts": 25,
-    "maxActsPerScript": null,
+    "maxActsPerScript": 100,
     "maxPickerChain": 10,
     "maxCodeChars": 20000,
     "maxOutputChars": 12000,
