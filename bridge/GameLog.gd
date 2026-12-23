@@ -39,7 +39,7 @@ const LOADED_DIE_MARKING: String = "origin_loaded_die"
 const CHARIOT_CARD_ID := "129"
 const CHARIOT_EFFECT_SCRIPT := "res://card_effect_resources/CardEffect129.gd"
 const ALL_STAND_EFFECTS_DONE := "all_stand_effects_completed"
-# How close a damage origin must be to a card's centre, a charm's position or the stake cost's position to be that source.
+# How close a damage origin must be to a card's centre, a charm's centre or the stake cost's position to be that source.
 const ORIGIN_TOLERANCE := 6.0
 # A card move's text waits until the card has stopped at its destination with its face shown: at least MOVE_MIN_FRAMES
 # frames after the move, and at most MOVE_MAX_FRAMES, after which it reads the view it has.
@@ -1775,13 +1775,14 @@ func _dealing_card(side: Node) -> Object:
 	return null
 
 
-# The lucky charm whose position is at the origin, if any.
+# The lucky charm whose centre is at the origin, if any. The game passes a charm's damage origin as its position plus
+# SystemParameters.LUCKY_CHARM_CENTRE_OFFSET (e.g. LuckyCharmChainLetter.gd:20), the same way a card uses CARD_CENTRE_OFFSET.
 func _charm_at(origin: Vector2, side: Node) -> Object:
 	for charm in _charm_list(side):
 		if not is_instance_valid(charm):
 			continue
 		var charm_node := charm as Node2D
-		if charm_node != null and _near(charm_node.global_position, origin):
+		if charm_node != null and _near(charm_node.global_position + SystemParameters.LUCKY_CHARM_CENTRE_OFFSET, origin):
 			return charm_node
 	return null
 
