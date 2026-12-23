@@ -1,8 +1,7 @@
 .claude
 .env
+.omp
 node_modules/
 dist/
 output/
-.env
-.env.*
 data/
