@@ -1,3 +1,4 @@
+import { mkdir } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { AgentOptions } from "../cli/args.js";
@@ -20,9 +21,10 @@ import type { DirectionPrompts } from "./direction.js";
 import { loadEnvFileIfPresent } from "./env.js";
 import { backendLabel, createModel } from "./model.js";
 import type { RunOutcome } from "./outcome.js";
-import { runAgentRun, type RunSummary } from "./loop.js";
+import { runAgentRun, type AgentSpeech, type RunSummary } from "./loop.js";
+import { OmniVoiceWorker } from "../voice/omnivoice.js";
 import { checkSplitOptions, resolveContinuation, type Continuation } from "./split.js";
-import { alwaysMemoriesSection, buildSystemPrompt, memoryIndexSection, restoredEnvSection } from "./prompt.js";
+import { alwaysMemoriesSection, buildSystemPrompt, fillPromptPlaceholders, memoryIndexSection, restoredEnvSection } from "./prompt.js";
 import { EnvStore } from "../repl/env-store.js";
 import { probeSandbox } from "../repl/sandbox.js";
 import { checkStrataServer, STRATA_BASE_URL, type StrataServerInfo } from "../strata/client.js";
@@ -94,6 +96,25 @@ export async function runAgent(options: AgentOptions): Promise<number> {
     console.log(`viewer: ${server.url}`);
   }
 
+  let voice: OmniVoiceWorker | null = null;
+  if (setup.config.speech.enabled) {
+    voice = new OmniVoiceWorker({
+      python: setup.config.speech.python,
+      model: setup.config.speech.model,
+      device: setup.config.speech.device,
+      workerScript: join(REPO_ROOT, "scripts", "omnivoice_worker.py"),
+      startupTimeoutMs: setup.config.speech.startupTimeoutMs,
+      generationTimeoutMs: setup.config.speech.generationTimeoutMs,
+    });
+    try {
+      console.log(await voice.start());
+    } catch (error: unknown) {
+      await voice.close();
+      console.error(`${errorText(error)} (no game was launched)`);
+      return EXIT_USAGE;
+    }
+  }
+
   const memory = openMemory(setup.config);
   const env = EnvStore.open(resolve(REPO_ROOT, setup.config.repl.database), {
     maxEntryBytes: setup.config.repl.envMaxEntryBytes,
@@ -118,7 +139,7 @@ export async function runAgent(options: AgentOptions): Promise<number> {
   try {
     let exitCode = 0;
     for (let runIndex = 1; runIndex <= setup.runs; runIndex += 1) {
-      const outcome = await runOnce(setup, logs, memory, env, choices, continuation, runIndex, controller.signal, hub, (game) => {
+      const outcome = await runOnce(setup, logs, memory, env, choices, continuation, runIndex, controller.signal, hub, voice, (game) => {
         current.game = game;
       });
       exitCode = Math.max(exitCode, exitCodeOf(outcome));
@@ -132,6 +153,7 @@ export async function runAgent(options: AgentOptions): Promise<number> {
     return 1;
   } finally {
     process.off("SIGINT", onInterrupt);
+    await voice?.close();
     await server?.close();
     memory?.close();
     env.close();
@@ -209,8 +231,8 @@ async function prepareSetup(options: AgentOptions): Promise<AgentSetup> {
       console.log(await checkStrataStartup(config.summarizeAtTokens, globalThis.fetch, grace));
     }
   }
-  // {maxTextChars} in a prompt file is the memory text limit, so the agent is told the real number.
-  const fillPlaceholders = (text: string): string => text.replaceAll("{maxTextChars}", String(config.memory.maxTextChars));
+  // {maxTextChars} in a prompt file is the memory text limit, so the agent is told the real number; {emotions} is Max's list.
+  const fillPlaceholders = (text: string): string => fillPromptPlaceholders(text, config.memory.maxTextChars);
   return {
     config,
     systemPrompt: buildSystemPrompt(prompts.texts.map(fillPlaceholders)),
@@ -299,6 +321,7 @@ async function runOnce(
   runIndex: number,
   signal: AbortSignal,
   hub: ViewerHub,
+  voice: OmniVoiceWorker | null,
   onGame: (active: GameLaunch | undefined) => void,
 ): Promise<RunOutcome> {
   const startedAt = new Date();
@@ -333,6 +356,20 @@ async function runOnce(
     },
   });
   hub.beginRun(artifacts.dir);
+  let spoken = 0;
+  const speech: AgentSpeech = {
+    speak: async (text: string): Promise<string | null> => {
+      if (voice === null) {
+        return null;
+      }
+      spoken += 1;
+      const name = `${String(spoken)}.wav`;
+      const dir = join(artifacts.dir, "speech");
+      await mkdir(dir, { recursive: true });
+      await voice.speak(text, join(dir, name), config.speech.instruct);
+      return `/speech/${name}`;
+    },
+  };
   sink.emit({
     type: "run_started",
     runDir: basename(artifacts.dir),
@@ -408,6 +445,7 @@ async function runOnce(
           logs.writeChoicePicks([artifacts.id], picks);
         },
         continuation,
+        speech,
       });
     } catch (error: unknown) {
       if (!isBridgeFailure(error)) {

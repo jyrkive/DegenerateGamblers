@@ -110,6 +110,10 @@ declare function observe(): Promise<{
   realtime: { elapsed_ms: number; values: Record<string, unknown>; history?: unknown[] } | null;
 }>;
 declare function sleep(ms: number): Promise<void>; // capped
+// Says a line as Max: generates its voice with OmniVoice and shows the line on the stream; resolves when both are ready.
+// `emotion` is an id from the Max emotions list. Text may hold OmniVoice tags like [laughter] (stripped on screen).
+// An unknown emotion, empty text, or text that is only tags throws RangeError.
+declare function speak(text: string, emotion: string): Promise<void>;
 declare const console: {
   log(...values: unknown[]): void; info(...values: unknown[]): void; warn(...values: unknown[]): void;
   error(...values: unknown[]): void; debug(...values: unknown[]): void;

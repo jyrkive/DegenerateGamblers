@@ -53,6 +53,18 @@ describe("parseEventLine", () => {
     expect(parseEventLine(finished)).toMatchObject({ type: "code_finished", outcome: "ok", output: "> hit", t: 8 });
   });
 
+  it("accepts a speech event, so a stored spoken line replays", () => {
+    const speech = JSON.stringify({ type: "speech", seq: 3, emotion: "weary", text: "tough break", audio: "/speech/1.wav", t: 9 });
+    expect(parseEventLine(speech)).toEqual({
+      type: "speech",
+      seq: 3,
+      emotion: "weary",
+      text: "tough break",
+      audio: "/speech/1.wav",
+      t: 9,
+    });
+  });
+
   it("rejects text that is not JSON, unknown types, missing times and non-objects", () => {
     expect(parseEventLine("{ partly written")).toBeNull();
     expect(parseEventLine(JSON.stringify({ type: "mystery", t: 1 }))).toBeNull();

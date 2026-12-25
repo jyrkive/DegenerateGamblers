@@ -161,7 +161,7 @@ export interface SetupEvent {
 export type ScriptEntryView =
   | { kind: "act"; seq: number; actionId: string; label: string; entries: ActLogEntry[] }
   | { kind: "pick"; seq: number; index: number; label: string; entries: ActLogEntry[] }
-  | { kind: "text"; style: "console" | "memory" | "env" | "notice" | "error"; text: string };
+  | { kind: "text"; style: "console" | "speak" | "memory" | "env" | "notice" | "error"; text: string };
 
 // A run_code call is about to run. `seq` is the settled decision seq when it starts, and `code` is the call's code ("" when
 // the call did not run and its code was not a string).
@@ -191,6 +191,16 @@ export interface CodeFinishedEvent {
   wallMs: number;
   killReason: "cpu" | "wall" | "memory" | null;
   env: ScriptEnvView;
+}
+
+// Max speaks: `text` has OmniVoice tags stripped, `emotion` is an id under assets/max-emotions, and `audio` is the
+// generated WAV's URL path (/speech/<n>.wav) or null when voice generation failed or is off.
+export interface SpeechEvent {
+  type: "speech";
+  seq: number;
+  text: string;
+  emotion: string;
+  audio: string | null;
 }
 
 export interface RunFinishedEvent {
@@ -223,6 +233,7 @@ export type ViewerEventBody =
   | SetupEvent
   | CodeStartedEvent
   | CodeFinishedEvent
+  | SpeechEvent
   | RunFinishedEvent;
 
 // An event as it is stored and served: `t` is unix milliseconds.

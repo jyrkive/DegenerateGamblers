@@ -7,6 +7,7 @@ export type OutputEntry =
   | { kind: "act"; seq: number; actionId: string; label: string; log: readonly LogEntry[] }
   | { kind: "pick"; seq: number; index: number; label: string; log: readonly LogEntry[] }
   | { kind: "console"; text: string }
+  | { kind: "speak"; text: string }
   | { kind: "memory"; text: string }
   | { kind: "env"; text: string }
   | { kind: "error"; name: string; message: string; stack: readonly string[] }
@@ -53,6 +54,7 @@ function renderEntry(entry: OutputEntry): string[] {
     case "pick":
       return [`> choose:${String(entry.index)} (on_choice): ${entry.label}`, ...entry.log.map(line => `  - ${renderLogEntry(line)}`)];
     case "console":
+    case "speak":
     case "memory":
     case "env":
     case "notice":

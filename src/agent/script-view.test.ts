@@ -36,6 +36,7 @@ describe("scriptEntryView", () => {
       text: "env: saved f (function)",
     });
     expect(scriptEntryView({ kind: "notice", text: "run over: won" })).toEqual({ kind: "text", style: "notice", text: "run over: won" });
+    expect(scriptEntryView({ kind: "speak", text: "speak (weary): hi" })).toEqual({ kind: "text", style: "speak", text: "speak (weary): hi" });
   });
 
   it("gives an error its name, message and guest stack lines as one error row", () => {

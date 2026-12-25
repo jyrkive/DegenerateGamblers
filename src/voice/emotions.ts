@@ -1,0 +1,68 @@
+// The emotions Max can show when he speaks, a plain enum of the image names under dist/viewer-web/assets/max-emotions.
+export const MAX_EMOTIONS = [
+  "accountant",
+  "amused",
+  "anxious",
+  "apathetic",
+  "arrogant",
+  "astonished",
+  "astounded",
+  "awed",
+  "bargaining",
+  "celebrating",
+  "ceo",
+  "corporate",
+  "curious",
+  "deity_of_anxiety",
+  "despondent",
+  "determined",
+  "devastated",
+  "dread",
+  "eureka",
+  "face_palm",
+  "floored",
+  "gleeful",
+  "greedy",
+  "hail_mary",
+  "high_roller",
+  "hoarding",
+  "horrified",
+  "humiliated",
+  "jackpot_eyed",
+  "joyful",
+  "mad",
+  "numb",
+  "oh_no",
+  "one_more_card",
+  "one_more_spin",
+  "paranoid",
+  "pensive",
+  "playful",
+  "poker_face",
+  "pompous",
+  "proud",
+  "puzzled",
+  "regretful",
+  "relieved",
+  "resurgent",
+  "schadenfreude",
+  "security_robot",
+  "shocked",
+  "smirk",
+  "smug",
+  "sweating_bullets",
+  "taxed_by_the_president",
+  "tilted",
+  "tormented",
+  "traumatized",
+  "weary",
+] as const;
+
+export type MaxEmotion = (typeof MAX_EMOTIONS)[number];
+
+export const MAX_EMOTION_IDS: ReadonlySet<string> = new Set(MAX_EMOTIONS);
+
+// The emotions as the prompt lists them: one bare bullet per id, in enum order.
+export function emotionsSection(): string {
+  return MAX_EMOTIONS.map((id) => `- \`${id}\``).join("\n");
+}

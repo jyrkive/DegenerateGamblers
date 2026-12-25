@@ -4,10 +4,16 @@ import type { Memory, MemoryEntry, MemoryLink } from "../memory/types.js";
 import { conditionKey } from "../memory/conditions.js";
 import type { EndedOutcome } from "./outcome.js";
 import { RUN_CODE } from "./tool.js";
+import { emotionsSection } from "../voice/emotions.js";
 
 // Concatenates the prompt files, in config order, into the system message.
 export function buildSystemPrompt(texts: readonly string[]): string {
   return texts.join("\n\n");
+}
+
+// Fills the placeholders of a prompt file: {maxTextChars} with the memory text limit, {emotions} with Max's emotion ids.
+export function fillPromptPlaceholders(text: string, maxTextChars: number): string {
+  return text.replaceAll("{maxTextChars}", String(maxTextChars)).replaceAll("{emotions}", emotionsSection());
 }
 
 // The direction section: the director's direction for the player (architecture.md section 5.16).

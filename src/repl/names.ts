@@ -42,6 +42,7 @@ export const OTHER_GLOBALS: readonly string[] = [
   "act",
   "observe",
   "sleep",
+  "speak",
   "console",
   "memory",
   "env",

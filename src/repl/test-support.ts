@@ -33,6 +33,8 @@ export class FakeHost implements ReplHost {
   readonly acts: string[] = [];
   readonly memoryCalls: { op: MemoryOp; args: readonly unknown[] }[] = [];
   readonly sleeps: number[] = [];
+  readonly speaks: { text: string; emotion: string }[] = [];
+  speakError: Error | null = null;
   readonly moves: MoveRecord[] = [];
   readonly rounds: RoundRecord[] = [];
   blockedReason: string | null = null;
@@ -86,6 +88,14 @@ export class FakeHost implements ReplHost {
 
   sleep(ms: number): Promise<void> {
     this.sleeps.push(ms);
+    return Promise.resolve();
+  }
+
+  speak(text: string, emotion: string): Promise<void> {
+    this.speaks.push({ text, emotion });
+    if (this.speakError !== null) {
+      return Promise.reject(this.speakError);
+    }
     return Promise.resolve();
   }
 

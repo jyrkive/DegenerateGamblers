@@ -35,6 +35,12 @@ describe("renderOutput", () => {
     expect(renderOutput(entries, LIMITS)).toBe("hello\nmemory: saved foes/bard\nenv: saved f (function)\nrun over: won");
   });
 
+  it("renders a speak entry as its text line", () => {
+    expect(renderOutput([{ kind: "speak", text: "speak (weary): [sigh] tough break" }], LIMITS)).toBe(
+      "speak (weary): [sigh] tough break",
+    );
+  });
+
   it("renders an error with its guest stack lines", () => {
     const entry: OutputEntry = { kind: "error", name: "ActionUnavailable", message: "not offered now", stack: ["at foo (1:2)"] };
     expect(renderOutput([entry], LIMITS)).toBe("ActionUnavailable: not offered now\n  at foo (1:2)");

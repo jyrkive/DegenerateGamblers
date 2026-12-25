@@ -8,7 +8,10 @@
   "apiKeyEnv": "DEEPSEEK_API_KEY",
   "envFile": ".env",
   "summarizeAtTokens": 120000,
-  "split": { "enabled": false, "graceTokens": 32768 },
+  "split": {
+    "enabled": false,
+    "graceTokens": 32768
+  },
   "summaryMaxOutputTokens": 16384,
   "summaryPromptFile": "prompts/summarize.md",
   "summaryMemoryPromptFile": "prompts/summarize-memory.md",
@@ -26,6 +29,7 @@
   "httpRetries": 5,
   "promptFiles": [
     "prompts/system.md",
+    "prompts/max.md",
     "prompts/repl-api.md",
     "prompts/game-primer.md",
     "prompts/memory.md"
@@ -76,6 +80,15 @@
     "sleepMaxMs": 10000,
     "envMaxEntryBytes": 65536,
     "envMaxTotalBytes": 1048576
+  },
+  "speech": {
+    "enabled": true,
+    "python": "python",
+    "model": "k2-fsa/OmniVoice",
+    "device": null,
+    "instruct": "male, young adult, low pitch, british accent",
+    "startupTimeoutMs": 600000,
+    "generationTimeoutMs": 120000
   },
   "direction": {
     "enabled": true,

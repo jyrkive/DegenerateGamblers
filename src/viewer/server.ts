@@ -14,6 +14,7 @@ const HOST = "127.0.0.1";
 const HEARTBEAT_MS = 15_000;
 const RETRY_MS = 2000;
 const FRAME_NAME = /^\d+\.png$/;
+const SPEECH_NAME = /^\d+\.wav$/;
 
 export interface ViewerServerOptions {
   port: number;
@@ -103,6 +104,10 @@ function handleRequest(req: IncomingMessage, res: ServerResponse, options: Viewe
     serveFrame(res, path.slice("/frames/".length), options.hub);
     return;
   }
+  if (path.startsWith("/speech/")) {
+    serveSpeech(res, path.slice("/speech/".length), options.hub);
+    return;
+  }
   sendText(res, 404, "not found");
 }
 
@@ -167,6 +172,16 @@ function serveFrame(res: ServerResponse, name: string, hub: ViewerHub): void {
     return;
   }
   void sendFile(res, join(directory, "frames", name), "image/png", "frame not found", "no-cache");
+}
+
+// One of Max's spoken lines: speech/<n>.wav in the current run folder.
+function serveSpeech(res: ServerResponse, name: string, hub: ViewerHub): void {
+  const directory = hub.runDirectory;
+  if (directory === null || !SPEECH_NAME.test(name)) {
+    sendText(res, 404, "not found");
+    return;
+  }
+  void sendFile(res, join(directory, "speech", name), "audio/wav", "speech not found", "no-cache");
 }
 
 async function sendFile(

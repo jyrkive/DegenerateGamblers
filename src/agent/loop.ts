@@ -74,6 +74,8 @@ import { chooseDeck, chooseDifficulty, chooseWeightedDeck, type SetupChoice } fr
 import { advantageBuyable, PLAY_HAND_PREFIX, RoundStatsTracker } from "./stats.js";
 import { RUN_CODE, runCodeTool } from "./tool.js";
 import type { Continuation, SplitRecord } from "./split.js";
+import { MAX_EMOTION_IDS } from "../voice/emotions.js";
+import { stripSpeechTags } from "../voice/tags.js";
 
 // Waits after a timed-out act or wait before the run gives up on the bridge.
 export const STALL_RETRIES = 3;
@@ -204,6 +206,12 @@ export interface AgentMemory {
   runId: string | null;
 }
 
+// Max's voice side of a run: generates the line's WAV and returns its viewer URL path (/speech/<n>.wav), or null when
+// voice generation is off. A throw is reported by the loop as a notice and the line is shown without audio.
+export interface AgentSpeech {
+  speak(text: string): Promise<string | null>;
+}
+
 export interface AgentLoopDeps {
   bridge: AgentBridge;
   model: ChatModel;
@@ -241,6 +249,8 @@ export interface AgentLoopDeps {
   repl: { store: EnvStore; limits: ReplLimits };
   // The split run this run continues (agent --continue). Null or absent for a new game.
   continuation?: Continuation | null;
+  // Max's speech: generates the voice of each speak line. Null or absent means no audio (the line is still shown).
+  speech?: AgentSpeech | null;
 }
 
 export function runAgentRun(deps: AgentLoopDeps): Promise<RunSummary> {
@@ -524,8 +534,33 @@ class AgentRun {
       act: (actionId) => this.performAct(actionId),
       observe: () => this.deps.bridge.observe(),
       sleep: (ms) => sleepFor(ms),
+      speak: (text, emotion) => this.speakHost(text, emotion),
       memory: (op, args) => this.memoryHost(op, args),
     };
+  }
+
+  // Max speaks a line: validates the emotion and text, generates the voice (a failure is a notice, not an error), then
+  // emits the speech event. The event goes out only after the voice is ready, so the alert and the audio stay in sync.
+  private async speakHost(text: string, emotion: string): Promise<void> {
+    if (!MAX_EMOTION_IDS.has(emotion)) {
+      throw new RangeError(`unknown emotion "${emotion}"; use one from the Max emotions list`);
+    }
+    if (text.trim() === "") {
+      throw new RangeError("speak needs a line of text");
+    }
+    const shown = stripSpeechTags(text);
+    if (shown === "") {
+      throw new RangeError("the line has no words outside its speech tags");
+    }
+    let audio: string | null = null;
+    if (this.deps.speech !== undefined && this.deps.speech !== null) {
+      try {
+        audio = await this.deps.speech.speak(text);
+      } catch (error: unknown) {
+        this.notice(`speech: voice generation failed (${describe(error)}); showing the line without audio`, this.settledObservation().seq);
+      }
+    }
+    this.emit({ type: "speech", seq: this.settledObservation().seq, emotion, text: shown, audio });
   }
 
   private replSession(): ReplSession {

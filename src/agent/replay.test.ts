@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { ChatMessage, ChatModel, ChatRequest, ChatResult } from "../chat/types.js";
 import { MemoryStore } from "../memory/store.js";
 import type { Memory, MemoryCondition, MemoryLink } from "../memory/types.js";
-import { DEFAULT_REPL_CONFIG, DISABLED_DIRECTION_CONFIG } from "./config.js";
+import { DEFAULT_REPL_CONFIG, DISABLED_DIRECTION_CONFIG, DISABLED_SPEECH_CONFIG } from "./config.js";
 import { ENABLED_DIRECTION_CONFIG, ScriptedModel, toolReply, makeObservation, testConfig } from "./test-support.js";
 import type { TurnRecord } from "./loop.js";
 import { chooseActionTool, viewCardsTool } from "./replay-legacy.js";
@@ -658,6 +658,20 @@ describe("parseRunConfigRecord", () => {
     delete older.repl;
     const parsed = parseRunConfigRecord({ config: older, promptFiles: hashes });
     expect(parsed.config.repl).toEqual(DEFAULT_REPL_CONFIG);
+  });
+
+  it("fills the speech block off into a config from before Max's speech, and keeps one that has it", () => {
+    const older: Record<string, unknown> = { ...testConfig() };
+    delete older.speech;
+    const parsed = parseRunConfigRecord({ config: older, promptFiles: hashes });
+    expect(parsed.config.speech).toEqual(DISABLED_SPEECH_CONFIG);
+    expect(parsed.config.speech.enabled).toBe(false);
+    const olderBoth: Record<string, unknown> = { ...testConfig() };
+    delete olderBoth.repl;
+    delete olderBoth.speech;
+    expect(parseRunConfigRecord({ config: olderBoth, promptFiles: hashes }).config.speech).toEqual(DISABLED_SPEECH_CONFIG);
+    const kept = { ...DISABLED_SPEECH_CONFIG, enabled: true, instruct: "female" };
+    expect(parseRunConfigRecord({ config: testConfig({ speech: kept }), promptFiles: hashes }).config.speech).toEqual(kept);
   });
 
   it("drops the obsolete stopAfterFloor key and replays with no floor limit", () => {

@@ -117,6 +117,26 @@ describe("viewer server", () => {
     expect(await response.json()).toEqual({ mode: "replay" });
   });
 
+  it("serves Max's spoken lines by name only from the current run folder", async () => {
+    const hub = new ViewerHub("live");
+    const running = await start(hub);
+    const before = await fetch(`${running.url}speech/1.wav`);
+    expect(before.status).toBe(404);
+    await before.arrayBuffer();
+    await mkdir(join(runDir, "speech"), { recursive: true });
+    await writeFile(join(runDir, "speech", "1.wav"), Buffer.from("RIFF"));
+    hub.beginRun(runDir);
+    const line = await fetch(`${running.url}speech/1.wav`);
+    expect(line.status).toBe(200);
+    expect(line.headers.get("content-type")).toBe("audio/wav");
+    expect(await line.text()).toBe("RIFF");
+    for (const name of ["x.wav", "../1.wav", "1.wav.bak", "1.mp3"]) {
+      const response = await fetch(`${running.url}speech/${name}`);
+      expect(response.status).toBe(404);
+      await response.arrayBuffer();
+    }
+  });
+
   it("serves saved decision frames by name only, from the current run folder", async () => {
     const hub = new ViewerHub("live");
     const running = await start(hub);

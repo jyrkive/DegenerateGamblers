@@ -54,7 +54,13 @@
           <div class="signal" id="signal" hidden>No signal</div>
         </div>
         <div class="below">
-          <div class="status-strip" id="status-strip"></div>
+          <div class="status-strip" id="status-strip">
+            <div class="status-content" id="status-content"></div>
+            <div class="speech-alert" id="speech-alert" role="status" aria-live="polite">
+              <img class="speech-emotion" id="speech-emotion" alt="" width="64" height="64" />
+              <div class="speech-text" id="speech-text"></div>
+            </div>
+          </div>
           <aside class="deck-pane" aria-label="Deck and relics">
             <div class="deck-relics" id="deck-relics"></div>
           </aside>

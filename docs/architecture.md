@@ -44,12 +44,14 @@ src/
   agent/direction-merge.ts  merges the audit items into the director's direction (§5.16)
   agent/memory-search.ts the memory search subagent (§5.16)
   repl/                  the REPL player: sandbox, guest prelude, action table, env store (§5.17)
+  voice/                 Max's persona speech: emotion enum, tag stripping, OmniVoice worker client (§5.19)
 config/agent.json        agent loop configuration, the default (§5.1)
 config/agent.openrouter.json  the OpenRouter variant of the same configuration
 config/agent.memtest.json     the DeepSeek variant, for scratch runs (§5.6)
 config/agent.strata.json      the Strata variant, a local model (§5.18)
 prompts/                 system prompt, REPL API reference, game primer and summary prompt for the agent
 scripts/launch.ps1       agent run with the viewer opened in a browser
+scripts/omnivoice_worker.py  OmniVoice generation worker for Max's spoken lines (§5.19)
 docs/                    this document
 output/                  logs and run artifacts (git-ignored, ESLint-ignored)
 ```
@@ -519,7 +521,7 @@ User request (2026-10-16): an HTML page that shows the agent's reasoning and the
   - `GET /` serves the page. `GET /assets/*` serves the built page files from `dist/viewer-web/`. Paths are normalized, and anything outside that directory is a 404.
   - `GET /stream` is a `multipart/x-mixed-replace` stream of the latest PNG frames (`Content-Type: image/png` per part), so the page shows it with a plain `<img>`. Each client gets the latest frame at once, then every new one. A slow client drops frames instead of buffering them.
   - `GET /events` is Server-Sent Events. On connect it replays every event of the current run, then streams new ones. A run boundary is an event, so a tab kept open across `--runs n` follows along.
-  - `GET /frames/<seq>.png` serves a saved decision frame of the current run.
+  - `GET /frames/<seq>.png` serves a saved decision frame of the current run. `GET /speech/<n>.wav` serves one of Max's spoken lines (§5.19).
 - **Viewer events.** One typed union in `src/viewer/events.ts`, shared by the server and the page (the page imports types only). Each event carries `t` (unix ms) and a `type`:
   - `run_started`: the run dir name, model, reasoning effort and `summarizeAtTokens`.
   - `observation`: `seq`, the full observation, and `frame` (the saved frame's file name, or null).
@@ -530,6 +532,7 @@ User request (2026-10-16): an HTML page that shows the agent's reasoning and the
   - `act_result`: `seq`, `accepted` or `refused` (with the refusal kind and text), and the rendered log lines (exactly the `## Result` lines the agent sees).
   - `summary`: the summary index and its text.
   - `notice`: loop log lines that matter to a watcher (schema switched off or on, retries, bridge stall waits).
+  - `speech` (§5.19): Max's spoken line, `seq`, tag-stripped `text`, `emotion` and `audio` URL (or null).
   - `run_finished`: the outcome, the message and the totals from `summary.json`, except cost (removed from the viewer, 2026-10-17).
 
   The loop emits these through an optional `ViewerSink` dependency (`emit(event)`). The default sink does nothing, so the loop tests don't change. Each event is also appended to `events.jsonl` in the run dir, so the replay mode reads the same stream.
@@ -1135,9 +1138,9 @@ The rest is a harness ruling. This section replaces §5.12 and §5.15, and the p
 
 - **Sandbox** (`sandbox.ts`).
   - **Isolate.** There is one isolate per run with `memoryLimit: memoryLimitMb`. The first script builds it: a bootstrap, then the prelude, then `onRecreate(restore)`, where the environment is restored. `onRecreate` runs after every build, the first included. `restore(body)` runs a body under the script's limits, and a restore that does not finish ok ends that script with the restore's result. Scripts run one at a time, in call order. The isolate is disposed at run end.
-  - **Host calls.** The guest has a frozen `__host` with `callSync(name, args)` and `callAsync(name, args)`, both through `Reference`; the async one uses `apply` with `result: { promise: true, copy: true }`. Arguments and results cross as JSON. A host function never throws or rejects across the boundary: it returns `{ok: true, value}` or `{ok: false, error}`, and the bootstrap rethrows it in the guest as an error with the host error's name and message. Memory and env calls are synchronous; acts, `sleep` and `observe` are async.
+  - **Host calls.** The guest has a frozen `__host` with `callSync(name, args)` and `callAsync(name, args)`, both through `Reference`; the async one uses `apply` with `result: { promise: true, copy: true }`. Arguments and results cross as JSON. A host function never throws or rejects across the boundary: it returns `{ok: true, value}` or `{ok: false, error}`, and the bootstrap rethrows it in the guest as an error with the host error's name and message. Memory and env calls are synchronous; acts, `sleep`, `observe` and `speak` are async.
   - **CPU limit.** A watchdog polls `isolate.cpuTime` every 10 ms and disposes the isolate past `scriptCpuMs`. `cpuTime` does not advance while the guest awaits a host call. The eval `timeout` option is not used, because it does not fire while the script awaits.
-  - **Wall limit.** `scriptWallMs` is a backstop that counts wall time minus the time spent in acts. `sleep` and `observe` count, so a polling loop cannot run forever.
+  - **Wall limit.** `scriptWallMs` is a backstop that counts wall time minus the time spent in acts and `speak` (both untimed, §5.19). `sleep` and `observe` count, so a polling loop cannot run forever.
   - **Memory limit.** isolated-vm disposes the isolate itself, and the eval rejects with `Isolate was disposed during execution due to memory limit`. A script that ends with a disposed isolate and no watchdog kill was killed for memory.
   - **Unawaited calls.** When a script's promise settles with async host calls still pending, the sandbox waits for all of them and then lets the isolate run their continuations once. `unawaitedHostCalls` counts them.
   - **After a kill** (CPU, wall or memory), the isolate is disposed, recreated and restored from the store. The script's result says that its changes since the last save were lost, and so were run-scoped values.
@@ -1199,6 +1202,7 @@ The rest is a harness ruling. This section replaces §5.12 and §5.15, and the p
     - `act(id, on_choice?)` performs any offered id;
     - `observe()` returns a fresh, possibly unsettled read for real-time events: `{settled, seq, phase, realtime, event_state, dialogue}`. It does not change the state globals;
     - `sleep(ms)`, capped at `sleepMaxMs`;
+    - `speak(text, emotion)`: Max's spoken line, voiced with OmniVoice and shown on the stream (§5.19);
     - `console.log/info/warn/error/debug`;
     - `memory` and `env` (below), and the error classes.
   - **Return value.** Every action function and method resolves to the log lines its act produced, including those of the picks made by its `on_choice`. The same lines are in the script's output.
@@ -1332,7 +1336,7 @@ The rest is a harness ruling. This section replaces §5.12 and §5.15, and the p
 - **Viewer.**
   - Two new events, both in `EVENT_TYPES`. Every `run_code` call emits the pair, a call that did not run too (its code is `""` when it was not a string). `seq` is the settled seq when the call starts.
     - `code_started {seq, callId, code}`;
-    - `code_finished {seq, callId, outcome, output, entries, cpuMs, wallMs, killReason, env}`. `output` is the tool result the model got. `entries` are the script's output entries for the page: an act or an `on_choice` pick carries the seq it acted on and its log as act-result entries; the rest are text rows (console, memory, env, notice, error).
+    - `code_finished {seq, callId, outcome, output, entries, cpuMs, wallMs, killReason, env}`. `output` is the tool result the model got. `entries` are the script's output entries for the page: an act or an `on_choice` pick carries the seq it acted on and its log as act-result entries; the rest are text rows (console, speak, memory, env, notice, error).
   - The act and pick entries of a script's output carry the seq they acted on.
   - A script card (`feed.ts`, `web/cards.ts`) shows the code, then the entries. It is keyed by its place in the run (`c<n>`), since a call id can repeat. `code_started` sets the status to acting. An act or pick is one row that selects its decision card. Its game log is not repeated there, since the decision card shows the act's result.
   - The card shows at most 25 output lines (`SCRIPT_OUTPUT_LINES`, `clipScriptEntries` in `feed.ts`): an act or pick row counts as 1, a text row as its line count, and a cut ends with `… N more lines`. A script with no entries shows no output row; only a `not_run` call shows its `output`, which says why it did not run. The head shows cpu, and wall below a second, in whole milliseconds (user request, 2026-11-22).
@@ -1364,6 +1368,7 @@ The rest is a harness ruling. This section replaces §5.12 and §5.15, and the p
   - `prompts/system.md` is rewritten for the REPL. It covers turns and scripts, the action log, `console.log`, ending a script by logging what the next decision needs, the limits of persistence and the errors.
   - `prompts/repl-api.md` is new.
   - `game-primer.md` loses the `view_cards` and action-id wording.
+  - `prompts/max.md` (Max's persona and `speak`) is added in milestone 17 (§5.19).
   - `final-turn.md`, `memory.md` and the summary texts are rewritten for code.
   - Nothing hints at sleeve play or harmless picks.
 
@@ -1399,6 +1404,29 @@ User decision (2026-12-04): the agent can play on a local model served by Strata
 - **Testing.** `src/strata/client.test.ts` covers the dialect only (the core is covered by the DeepSeek and OpenRouter client tests): the effort mapping, reasoning without tools, `stream_options`, the headers with and without a key, the usage and cost, a stream with keep-alive lines, and `checkStrataServer`. `src/agent/run-strata.test.ts` covers the startup check's log line and `SetupError`s, `src/agent/config.test.ts` loads the committed `agent.strata.json` and refuses a null `apiKeyEnv` for the other backends, and `src/cli/logs-commands.test.ts` covers a config with a null key.
 - **Live check (2026-12-05).** With Strata down, the run stopped with the startup `SetupError` before the viewer or the game. One request through `StrataClient` at `xhigh` returned `reasoning_content`, a `run_code` call and the usage, and one at `none` returned no reasoning. A run on a scratch profile and test databases (`20261204T224119Z-1`, `stopAfterFloors: 1`, `maxDecisions: 40`) reached the decision limit in the Tavern: 40 model decisions over 51 requests with no re-ask or rejection, 1,580,162 of 1,606,157 prompt tokens cached, a cost of $0 and no `SCRIPT ERROR` in the game log. A request took 1.7 to 48 s (median 11.8 s). Two scripts failed on the model's own mistakes (a syntax error, and an action that was not offered). The largest prompt was 55,353 tokens, so no summary or direction request ran. (An earlier run ended after 3 decisions, which showed the `stopAfterFloors` bug, §5.5.) The refactored Ollama client was also checked against its API with one request; the refactored DeepSeek and OpenRouter clients have only their unit tests.
 
+### 5.19 Max persona and speech (milestone 17)
+
+User request (2026-12-25, inspired by Gemini Plays Pokémon's "Gem"): the player agent is given the persona Max, a degenerate gambler, and can speak lines that are voiced with OmniVoice and shown as an alert on the stream. The rest is a harness ruling.
+
+- **Persona.** `prompts/max.md` is the second prompt file, after `system.md` (`promptFiles`: `system.md`, `max.md`, `repl-api.md`, `game-primer.md`, `memory.md` in every committed config). It gives Max's voice and character (first person; the persona colours reactions, never the game decisions), documents `speak(text, emotion)`, the allowed OmniVoice tags and the `{emotions}` placeholder. `fillPromptPlaceholders` (`agent/prompt.ts`) fills `{maxTextChars}` and `{emotions}` for both the run prompt (`run.ts`) and replay (`replay.ts`).
+- **Emotions.** `src/voice/emotions.ts` is a plain enum (`MAX_EMOTIONS`, `MaxEmotion`, `MAX_EMOTION_IDS`, `emotionsSection()`). It lists the 56 ids of the PNGs in `dist/viewer-web/assets/max-emotions` (the max-nunchaku project's images, loaded by the page from `/assets/max-emotions/<id>.png`; not copied into `src/`). The prompt lists the ids as plain bullets, with no descriptions. An id outside the enum is refused.
+- **`speak` global.** `speak(text, emotion)` is a REPL global in `OTHER_GLOBALS`, like `sleep`, so `run_code` stays the only tool. It is async and untimed (`UNTIMED_CALLS` includes `speak`, like `invoke`): waiting on voice generation is host time, not script wall time.
+  - `ReplHost.speak(text, emotion)` is implemented in the loop (`AgentRun.speakHost`). It validates: an unknown emotion throws `RangeError` (`unknown emotion "<id>"; use one from the Max emotions list`), empty text throws `RangeError` (`speak needs a line of text`), and text whose `stripSpeechTags` form is empty throws `RangeError` (`the line has no words outside its speech tags`). A host throw is the script's error and adds no entry.
+  - On success it generates the voice (below), then emits one `speech` event and returns. The event is emitted only after `AgentSpeech.speak` resolves, so the WAV exists before the page shows the alert and the voice and alert stay in sync. A generation failure is a loop notice (`speech: voice generation failed (<reason>); showing the line without audio`) and the event goes out with `audio: null`; the line still appears. With speech disabled (`speech.enabled: false`) `audio` is null and no worker is started.
+  - `stripSpeechTags` (`voice/tags.ts`) removes every `[...]` group (OmniVoice non-verbal tags such as `[laughter]` or `[sigh]`), collapses whitespace and trims. Tags stay in the text sent to OmniVoice; only the on-screen text is stripped.
+  - The script's output gets a `speak` entry (`speak (<emotion>): <raw text>`), rendered as text and shown as a `speak`-styled script row.
+- **Voice generation** (`src/voice/omnivoice.ts`, `scripts/omnivoice_worker.py`). One Python worker per agent process (started in `runAgent` before the first game launch, shared by all runs of `--runs n`). It loads `OmniVoice.from_pretrained(model, device_map=device or best device, dtype=torch.float16)` and speaks NDJSON on stdout:
+  - startup: `{"type":"ready","samplingRate":<n>}` → the run logs `omnivoice: <model> ready (<n> Hz)`; `{"type":"error","error":"<msg>"}`, spawn error, exit, timeout or stderr before ready → `OmniVoice worker failed to start: <reason> (check speech.python and that OmniVoice is installed in it: pip install omnivoice)`, exit 2 before the game;
+  - per line: stdin `{"id","text","instruct","out"}`, stdout `{"id","ok":true}` or `{"id","ok":false,"error"}`. Requests run one at a time in a serial queue; the worker writes the WAV to `<runDir>/speech/<n>.wav`. A failure, timeout or exit marks the worker dead: the pending call and every queued or later call reject with that message. `close()` ends stdin and kills the process; it runs in `runAgent`'s `finally`.
+  - The per-run `AgentSpeech` numbers the lines from 1, writes each WAV under `<runDir>/speech/<n>.wav` and returns its URL path (null when voice is off). `speak` passes the raw tagged line and the config's `instruct`; the worker is not asked to strip tags.
+- **Config.** `speech` is a required config block; `DISABLED_SPEECH_CONFIG` is what old stored configs replay with (`withSpeech` in `agent/replay.ts`). `speechConfigSchema` is strict. All four committed configs set `enabled: true`, `python: "python"`, `model: "k2-fsa/OmniVoice"`, `device: null`, `instruct: "male, young adult, low pitch, british accent"`, `startupTimeoutMs: 600000`, `generationTimeoutMs: 120000`.
+- **Viewer event and endpoints.** `speech {type, seq, text, emotion, audio}` is in `ViewerEventBody` and `EVENT_TYPES`; `text` is tag-stripped, `audio` is `/speech/<n>.wav` or null. The feed ignores it (`applyEvent` returns the same state, no card). `GET /speech/<n>.wav` (`/^\d+\.wav$/`) serves `<runDir>/speech/<n>.wav` as `audio/wav`, live and replay; anything else is a 404.
+- **Speech alert.** `src/viewer/web/speech.ts` (`SpeechAlert`) controls `#speech-alert` in the status strip (`#status-content` holds the strip content so alert redraws never wipe the alert):
+  - `show(line)` sets the line text and the emotion image (`/assets/max-emotions/<emotion>.png`, alt `Max: <emotion>`), stops any previous audio and plays `new Audio(line.audio)` (an autoplay refusal is ignored), resets both timers, removes `leaving` and adds `shown`. A line while the alert is shown replaces text/emotion in place and extends the hold; one during slide-out switches immediately to slide-in.
+  - The alert box (`#speech-alert`, `.speech-alert`) is absolutely positioned at the bottom of `.status-strip` (which is `position: relative; overflow: hidden`): the emotion image on the left at 64×64 CSS px, vertically centered, and the line on the right. It slides up from below the pane with ease-out sine (`cubic-bezier(0.39, 0.575, 0.565, 1)`, 400 ms), holds 8 s (`SPEECH_HOLD_MS`), then slides back out with ease-in sine (`cubic-bezier(0.47, 0, 0.745, 0.715)`, 400 ms; `SPEECH_SLIDE_MS`). `visibility` is delayed through the transitions so a hidden alert is not focusable.
+  - In live the alert follows `speech` events as they arrive; in replay the stored events fire in order and the last line stays for its hold.
+- **Testing.** `src/voice/tags.test.ts` (tag removal, whitespace, tag-only), `src/voice/emotions.test.ts` (56 unique sorted ids, plain bullets, `prompts/max.md` placeholder fill), `src/voice/omnivoice.test.ts` (worker protocol with a fake child: ready line, spawn args, serial queue, `ok:false`, timeout, crash, startup error/exit/timeout/spawn failure), `src/repl/session.test.ts` (speak host call, output line, host throw), `src/repl/output.test.ts` and `src/agent/script-view.test.ts` (speak entry), `src/agent/loop.test.ts` (event after voice ready, stripped text, unknown emotion/empty/tag-only refusals, failure notice, speech off), `src/agent/replay.test.ts` (`withSpeech`), `src/viewer/feed.test.ts`, `src/viewer/replay.test.ts` and `src/viewer/server.test.ts` (`speech` event and `/speech/<n>.wav`). Browser check (headless WebKit) verified the alert geometry (64×64 image left of text, vertically centered), slide-in/out easing, in-place replacement and extension, and reversal during slide-out. Real OmniVoice generation is not verified in this repo's tests: the worker is covered by a fake process, and a run with `speech.enabled: true` requires an OmniVoice installation in `speech.python`.
+
 ## 6. Milestones
 
 1. **Scaffold and observation.** Repo tooling, protocol types and schemas, BridgeClient, launcher, and Bridge.gd with `hello`, `observe` (phase detection plus run state) and `configure`. Done when the CLI launches the game and shows `phase:"title"`.
@@ -1417,6 +1445,7 @@ User decision (2026-12-04): the agent can play on a local model served by Strata
 14. **Model view and pile views** (§5.15): the compact observation, piles shown only at encounter starts and after summaries, and the `view_cards` tool.
 15. **REPL player** (§5.17): the `run_code` tool on isolated-vm, the state globals, the action functions and mixins, the persistent environment and the bridge index fixes. Done in steps M1 (bridge) to M7 (live verification).
 16. **Strata backend** (§5.18): the chat-completions client core shared by OpenRouter, DeepSeek and Strata, the Strata dialect for a model server on this machine, its config and its startup check.
+17. **Max persona and speech** (§5.19): the Max persona prompt, the `speak` REPL global, the OmniVoice worker, the `speech` viewer event and the status-strip speech alert.
 
 ## 7. Milestone 2b deviations and decisions
 

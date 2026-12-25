@@ -351,6 +351,30 @@ describe("ReplSession scripts", () => {
     expect(host.sleeps).toEqual([10]);
   });
 
+  it("passes a speak line to the host and writes a speak line", async () => {
+    const host = new FakeHost(encounter(1, ["hit"]));
+    const result = await run(host, 'await speak("[sigh] tough break", "weary");');
+    expect(result.outcome).toBe("ok");
+    expect(host.speaks).toEqual([{ text: "[sigh] tough break", emotion: "weary" }]);
+    expect(result.output).toBe("speak (weary): [sigh] tough break");
+    expect(result.entries).toEqual([{ kind: "speak", text: "speak (weary): [sigh] tough break" }]);
+  });
+
+  it("passes empty strings to speak for non-string arguments", async () => {
+    const host = new FakeHost(encounter(1, ["hit"]));
+    await run(host, "await speak(5, null);");
+    expect(host.speaks).toEqual([{ text: "", emotion: "" }]);
+  });
+
+  it("turns a speak host failure into a script error with no speak entry", async () => {
+    const host = new FakeHost(encounter(1, ["hit"]));
+    host.speakError = new RangeError("unknown emotion");
+    const result = await run(host, 'await speak("hi", "nope");');
+    expect(result.outcome).toBe("error");
+    expect(result.output).toContain("RangeError: unknown emotion");
+    expect(result.entries.some((entry) => entry.kind === "speak")).toBe(false);
+  });
+
   it("passes memory ops to the host and writes a memory line", async () => {
     const host = new FakeHost(encounter(1, ["hit"]));
     const result = await run(host, 'memory.save("foes/bard", "Bard", "text");');

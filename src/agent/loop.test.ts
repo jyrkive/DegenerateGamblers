@@ -49,6 +49,8 @@ interface RunOptions {
   memory?: MemoryStore;
   directionPrompts?: DirectionPrompts;
   continuation?: Continuation;
+  speech?: { speak(text: string): Promise<string | null> } | null;
+  sink?: RecordingSink;
 }
 
 // Runs the loop against the scripted model and bridge, with the REPL session and its environment store for real.
@@ -57,7 +59,7 @@ async function runLoop(options: RunOptions): Promise<Run> {
   const model = new ScriptedModel(options.replies);
   const bridge = new FakeBridge({ waits: options.waits, acts: options.acts ?? [] });
   const recorder = new MemoryRecorder();
-  const sink = new RecordingSink();
+  const sink = options.sink ?? new RecordingSink();
   const lines: string[] = [];
   const env = memoryEnvStore();
   try {
@@ -81,6 +83,7 @@ async function runLoop(options: RunOptions): Promise<Run> {
       directionPrompts: options.directionPrompts ?? null,
       repl: { store: env, limits: replLimits(config.repl) },
       continuation: options.continuation ?? null,
+      speech: options.speech ?? null,
     });
     return { summary, model, bridge, recorder, sink, lines };
   } finally {
@@ -625,6 +628,101 @@ describe("runAgentRun: run_code turns", () => {
     const reset = requestAt(run, 3).messages[1]?.content;
     expect(reset).toContain("## Last script output\n\nplay output");
     expect(reset).not.toContain("summary output");
+  });
+
+  it("emits a speech event with stripped text only after the voice is ready, and shows a failure as a notice with no audio", async () => {
+    const order: string[] = [];
+    let voiceRequested: (() => void) | undefined;
+    const requested = new Promise<void>((resolve) => {
+      voiceRequested = resolve;
+    });
+    let resolveVoice: (path: string) => void = () => undefined;
+    const voice = new Promise<string>((resolve) => {
+      resolveVoice = resolve;
+    });
+    const sink = new RecordingSink();
+    const pending = runLoop({
+      waits: [makeObservation(1, ["hit"])],
+      acts: [actOk(terminal(2, "run_won"))],
+      replies: [
+        runCodeReply('await speak("[sigh] tough break", "weary");\nawait hit();'),
+        reply(null),
+      ],
+      speech: {
+        speak: (text: string): Promise<string | null> => {
+          order.push(`voice:${text}`);
+          voiceRequested?.();
+          return voice;
+        },
+      },
+      sink,
+    });
+    await requested;
+    expect(order).toEqual(["voice:[sigh] tough break"]);
+    expect(sink.events.some((event) => event.type === "speech")).toBe(false);
+    resolveVoice("/speech/1.wav");
+    const run = await pending;
+    expect(run.sink.events.filter((event) => event.type === "speech")).toEqual([
+      { type: "speech", seq: 1, emotion: "weary", text: "tough break", audio: "/speech/1.wav" },
+    ]);
+
+    const failed = await runLoop({
+      waits: [makeObservation(1, ["hit"])],
+      acts: [actOk(terminal(2, "run_won"))],
+      replies: [runCodeReply('await speak("hi", "weary");\nawait hit();'), reply(null)],
+      speech: { speak: () => Promise.reject(new Error("boom")) },
+    });
+    expect(failed.sink.events.filter((event) => event.type === "speech")).toEqual([
+      { type: "speech", seq: 1, emotion: "weary", text: "hi", audio: null },
+    ]);
+    expect(failed.lines.some((line) => line.includes("speech: voice generation failed (boom); showing the line without audio"))).toBe(true);
+  });
+
+  it("emits a speech event without audio when speech is off", async () => {
+    const run = await runLoop({
+      waits: [makeObservation(1, ["hit"])],
+      acts: [actOk(terminal(2, "run_won"))],
+      replies: [runCodeReply('await speak("nice [laughter]", "amused");\nawait hit();'), reply(null)],
+      speech: null,
+    });
+    expect(run.sink.events.filter((event) => event.type === "speech")).toEqual([
+      { type: "speech", seq: 1, emotion: "amused", text: "nice", audio: null },
+    ]);
+  });
+
+  it("refuses an unknown emotion, empty text and tag-only text as script errors, with no speech event", async () => {
+    const run = await runLoop({
+      waits: [makeObservation(1, ["hit"]), makeObservation(2, ["hit"])],
+      acts: [actOk(makeObservation(2, ["hit"])), actOk(terminal(3, "run_won"))],
+      replies: [
+        runCodeReply('try { await speak("hi", "nope"); } catch (e) { console.log(e.name + ": " + e.message); }\nawait hit();'),
+        runCodeReply("await hit();"),
+      ],
+    });
+    expect(toolAnswers(requestAt(run, 1))).toEqual([
+      "RangeError: unknown emotion \"nope\"; use one from the Max emotions list\n> hit: label hit",
+    ]);
+    expect(run.sink.events.some((event) => event.type === "speech")).toBe(false);
+
+    const empty = await runLoop({
+      waits: [makeObservation(1, ["hit"]), makeObservation(2, ["hit"])],
+      acts: [actOk(makeObservation(2, ["hit"])), actOk(terminal(3, "run_won"))],
+      replies: [
+        runCodeReply('try { await speak("   ", "weary"); } catch (e) { console.log(e.message); }\nawait hit();'),
+        runCodeReply("await hit();"),
+      ],
+    });
+    expect(toolAnswers(requestAt(empty, 1))).toEqual(["speak needs a line of text\n> hit: label hit"]);
+
+    const tagsOnly = await runLoop({
+      waits: [makeObservation(1, ["hit"]), makeObservation(2, ["hit"])],
+      acts: [actOk(makeObservation(2, ["hit"])), actOk(terminal(3, "run_won"))],
+      replies: [
+        runCodeReply('try { await speak("[sigh] [laughter]", "weary"); } catch (e) { console.log(e.message); }\nawait hit();'),
+        runCodeReply("await hit();"),
+      ],
+    });
+    expect(toolAnswers(requestAt(tagsOnly, 1))).toEqual(["the line has no words outside its speech tags\n> hit: label hit"]);
   });
 
   it("answers a call to another tool with the only-tool reason, and goes on from its tool message", async () => {

@@ -12,10 +12,17 @@ import {
 import { legalActionSchema, type LegalAction, type Phase } from "../protocol/index.js";
 import { readPromptFiles, type PromptFileHash } from "./artifacts.js";
 import { estimatePromptTokens } from "../chat/tokens.js";
-import { agentConfigSchema, DEFAULT_REPL_CONFIG, DISABLED_DIRECTION_CONFIG, DISABLED_SPLIT_CONFIG, type AgentConfig } from "./config.js";
+import {
+  agentConfigSchema,
+  DEFAULT_REPL_CONFIG,
+  DISABLED_DIRECTION_CONFIG,
+  DISABLED_SPEECH_CONFIG,
+  DISABLED_SPLIT_CONFIG,
+  type AgentConfig,
+} from "./config.js";
 import type { TurnRecord } from "./loop.js";
 import { TURN_KINDS, type TurnKind } from "./outcome.js";
-import { alwaysMemoriesSection, buildSystemPrompt, memoryIndexSection, resultSection } from "./prompt.js";
+import { alwaysMemoriesSection, buildSystemPrompt, fillPromptPlaceholders, memoryIndexSection, resultSection } from "./prompt.js";
 import {
   chooseActionTool,
   memoryResultSection,
@@ -99,15 +106,15 @@ export interface ReplaySystemPrompt {
   memory: ReplaySystemPromptMemory;
 }
 
-// The prompt files' system prompt: config order, with {maxTextChars} filled in. The current files' sha256 values are
-// compared with the ones the run recorded, so a changed prompt is visible.
+// The prompt files' system prompt: config order, with {maxTextChars} and {emotions} filled in. The current files' sha256
+// values are compared with the ones the run recorded, so a changed prompt is visible.
 export async function readReplaySystemPrompt(
   config: AgentConfig,
   recorded: readonly PromptFileHash[],
   baseDir: string,
 ): Promise<ReplayPromptFiles> {
   const prompts = await readPromptFiles(config.promptFiles, baseDir);
-  const fillPlaceholders = (text: string): string => text.replaceAll("{maxTextChars}", String(config.memory.maxTextChars));
+  const fillPlaceholders = (text: string): string => fillPromptPlaceholders(text, config.memory.maxTextChars);
   const recordedHashes = new Map(recorded.map((file) => [file.path, file.sha256]));
   const files = prompts.hashes.map((file): ReplayPromptFile => {
     const recordedSha256 = recordedHashes.get(file.path) ?? null;
@@ -233,11 +240,13 @@ const REMOVED_CONFIG_KEYS: readonly string[] = ["answerFormat", "structuredOutpu
 // section gets its sleeveLogChars, and one from before split runs gets the disabled split block.
 export function parseRunConfigRecord(value: unknown): StoredRunConfig {
   const parsed = runConfigRecordSchema.safeParse(
-    withDefaultRepl(
-      withSplit(
-        withRepetitionRetries(
-          withPricing(
-            withFloorLimit(withDirectionModels(withDirectionLogChars(withAuditSettings(withDisabledDirection(withoutRemovedConfigKeys(value)))))),
+    withSpeech(
+      withDefaultRepl(
+        withSplit(
+          withRepetitionRetries(
+            withPricing(
+              withFloorLimit(withDirectionModels(withDirectionLogChars(withAuditSettings(withDisabledDirection(withoutRemovedConfigKeys(value)))))),
+            ),
           ),
         ),
       ),
@@ -386,6 +395,19 @@ function withFloorLimit(value: unknown): unknown {
     return value;
   }
   return { ...value, config: { ...config, stopAfterFloors: null } };
+}
+
+// The record with the speech block off added to its config when the config has none (a stored config from before Max's
+// speech). A config that has the block is returned as it is.
+function withSpeech(value: unknown): unknown {
+  if (typeof value !== "object" || value === null || !("config" in value)) {
+    return value;
+  }
+  const { config } = value;
+  if (typeof config !== "object" || config === null || "speech" in config) {
+    return value;
+  }
+  return { ...value, config: { ...config, speech: DISABLED_SPEECH_CONFIG } };
 }
 
 // The record with the default repl block added to its config when the config has none (a stored config from before the

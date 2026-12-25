@@ -14,6 +14,7 @@ import { lastSignalAt, signalLost } from "../signal.js";
 import { cardElement } from "./cards.js";
 import { htmlElement, imageElement } from "./dom.js";
 import { renderDeckAndRelics, renderHeader, renderStrip, type HeaderRefs } from "./panels.js";
+import { SpeechAlert } from "./speech.js";
 
 // The viewer page. It follows the run's events over /events, shows the game frames from /stream (live) or the saved
 // decision frame (replay), and renders the feed once per animation frame. It reads the session mode from /session.
@@ -52,8 +53,13 @@ const headerEl = htmlElement("top");
 const layoutEl = htmlElement("layout");
 const gameEl = imageElement("game");
 const signalEl = htmlElement("signal");
-const stripEl = htmlElement("status-strip");
+const statusContentEl = htmlElement("status-content");
 const deckEl = htmlElement("deck-relics");
+const speechAlert = new SpeechAlert(
+  htmlElement("speech-alert"),
+  imageElement("speech-emotion"),
+  htmlElement("speech-text"),
+);
 
 const headerRefs: HeaderRefs = {
   title: htmlElement("title"),
@@ -158,6 +164,9 @@ function apply(viewerEvent: ViewerEvent): void {
   for (const key of feed.touched) {
     dirtyKeys.add(key);
   }
+  if (viewerEvent.type === "speech") {
+    speechAlert.show(viewerEvent);
+  }
   scheduleRender();
 }
 
@@ -243,7 +252,7 @@ function renderPanels(): void {
   const decision = currentDecision(feed);
   const observation = decision?.observation ?? feed.latest;
   renderHeader(feed, now, headerRefs);
-  renderStrip(observation, stripEl);
+  renderStrip(observation, statusContentEl);
   renderDeckAndRelics(observation, deckEl);
   renderGame(decision);
   renderThinking(now);

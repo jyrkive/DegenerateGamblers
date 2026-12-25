@@ -65,6 +65,34 @@ export const replConfigSchema = z
 
 export type ReplConfig = z.infer<typeof replConfigSchema>;
 
+// The speech worker (OmniVoice). enabled false turns voice generation off: speak still shows the line, with no audio.
+// python is the interpreter that has OmniVoice installed, model the HF id or local path, device null lets OmniVoice
+// pick, and instruct is the voice-design string. Instruct is only ever sent to the model; the alert shows the text.
+export const speechConfigSchema = z
+  .object({
+    enabled: z.boolean(),
+    python: z.string().min(1),
+    model: z.string().min(1),
+    device: z.string().min(1).nullable(),
+    instruct: z.string().min(1),
+    startupTimeoutMs: z.number().int().positive(),
+    generationTimeoutMs: z.number().int().positive(),
+  })
+  .strict();
+
+export type SpeechConfig = z.infer<typeof speechConfigSchema>;
+
+// The speech block replay fills in for a stored config that predates Max's speech, and a run with speech off.
+export const DISABLED_SPEECH_CONFIG: SpeechConfig = {
+  enabled: false,
+  python: "python",
+  model: "k2-fsa/OmniVoice",
+  device: null,
+  instruct: "male, young adult, low pitch, british accent",
+  startupTimeoutMs: 600000,
+  generationTimeoutMs: 120000,
+};
+
 // The repl block replay fills in for a stored config that predates the REPL player, and the values config/agent.json ships.
 export const DEFAULT_REPL_CONFIG: ReplConfig = {
   database: "data/repl.sqlite",
@@ -268,6 +296,7 @@ export const agentConfigSchema = z
     viewer: viewerConfigSchema,
     memory: memoryConfigSchema,
     repl: replConfigSchema,
+    speech: speechConfigSchema,
     direction: directionConfigSchema,
     split: splitConfigSchema,
   })

@@ -369,6 +369,10 @@
     await callAsync("sleep", typeof ms === "number" ? ms : 0);
   }
 
+  async function speak(text: unknown, emotion: unknown): Promise<void> {
+    await callAsync("speak", typeof text === "string" ? text : "", typeof emotion === "string" ? emotion : "");
+  }
+
   function memoryOp(op: string, args: unknown[]): unknown {
     return callSync("memory", op, ...args);
   }
@@ -852,6 +856,7 @@
   defineGlobal("act", act);
   defineGlobal("observe", observe);
   defineGlobal("sleep", sleep);
+  defineGlobal("speak", speak);
   defineGlobal("console", consoleObject);
   defineGlobal("memory", memory);
   defineGlobal("env", env);

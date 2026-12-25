@@ -58,6 +58,12 @@ function reply(seq: number, t: number, overrides: Partial<Extract<ViewerEvent, {
 }
 
 describe("applyEvent", () => {
+  it("ignores a speech event: the alert is not a feed card", () => {
+    const before = run(emptyFeed(), [started(), observation(1, 1100)]);
+    const after = applyEvent(before, { type: "speech", seq: 1, emotion: "weary", text: "tough break", audio: "/speech/1.wav", t: 1200 });
+    expect(after).toEqual({ ...before, touched: [] });
+  });
+
   it("builds a decision card through request, reply, answer and result", () => {
     const state = run(emptyFeed(), [
       started(),

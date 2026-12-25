@@ -48,6 +48,9 @@ export interface ReplHost {
   // A fresh read of the observation, which may not be settled.
   observe(): Promise<Observation>;
   sleep(ms: number): Promise<void>;
+  // Max speaks a line: generates its voice and shows it; resolves when both are ready. Throws when the emotion is unknown
+  // or the line is empty.
+  speak(text: string, emotion: string): Promise<void>;
   // A memory op, applied at once. Throws an Error with the reason when it fails. args starts with the path.
   memory(op: MemoryOp, args: readonly unknown[]): unknown;
 }
@@ -124,8 +127,9 @@ interface InvokePayload {
   readonly callback: boolean;
 }
 
-// The async host calls whose time does not count against the wall limit: an act waits on the game, not on the script.
-const UNTIMED_CALLS: ReadonlySet<string> = new Set(["invoke"]);
+// The async host calls whose time does not count against the wall limit: an act waits on the game, and a speak waits on
+// voice generation, not on the script.
+const UNTIMED_CALLS: ReadonlySet<string> = new Set(["invoke", "speak"]);
 
 // The bodies the session runs besides a script: the restore at the start of an isolate, and the sync after a script.
 const RESTORE_BODY = `"use strict";\n(async () => {\n${ENV_HOOK_GLOBAL}.restore();\n})();`;
@@ -236,6 +240,16 @@ export class ReplSession {
     }
   }
 
+  // Max speaks a line: the host validates it, generates its voice and shows it; then one speak entry is added to the
+  // output. A host throw propagates as the script's error and adds no entry.
+  private async speakOp(rawText: unknown, rawEmotion: unknown): Promise<null> {
+    const text = typeof rawText === "string" ? rawText : "";
+    const emotion = typeof rawEmotion === "string" ? rawEmotion : "";
+    await this.host.speak(text, emotion);
+    this.entries.push({ kind: "speak", text: `speak (${emotion}): ${text}` });
+    return null;
+  }
+
   private hostApi(): HostApi {
     return {
       sync: {
@@ -251,6 +265,7 @@ export class ReplSession {
         invoke: async args => this.invoke(args[0]),
         observe: async () => observeView(await this.host.observe()),
         sleep: async args => this.sleep(args[0]),
+        speak: async args => this.speakOp(args[0], args[1]),
       },
     };
   }

@@ -18,6 +18,7 @@ export function scriptEntryView(entry: OutputEntry): ScriptEntryView {
     case "pick":
       return { kind: "pick", seq: entry.seq, index: entry.index, label: entry.label, entries: actLogEntries(entry.log) };
     case "console":
+    case "speak":
     case "memory":
     case "env":
     case "notice":
