@@ -239,8 +239,13 @@ var _stood_since_sample: Dictionary = {}
 # is how the bridge knows a card changed value because of the Victim Card.
 var _cause: Dictionary = {}
 # The latest choice made on either side: {"origin": instance id of the card or charm that chose, "target": instance id of the
-# picked card, "frame": _frame}. A card that a choice picked is the choosing card's target, not a chained change (_is_chosen_target).
+# picked card, "frame": _frame, "is_player": whose side the origin is on, "is_card": whether the origin is a card,
+# "effect_type": the origin's effect type, "activation": the origin's activation}. A change to the picked card is the choosing
+# card's, not the running effect's and not a chained change (_chosen_cause, _is_chosen_target).
 var _chosen: Dictionary = {}
+# The choosing card's cause when the picked foe card changed value this frame: the frame's foe_card_value is credited to it instead
+# of the running effect (_attribute_pending).
+var _chosen_foe_value_cause: Dictionary = {}
 # The sweep card whose activation has been credited (CHOSEN_MOVE_BENEFITS "sweep"). It is reset when that card's effect is no
 # longer found, or another card's is, and when the bridge clicks a card, so each activation is credited once.
 var _swept_cause := 0
@@ -418,6 +423,7 @@ func _forget_encounter() -> void:
 	# The cause of a value change belongs to the encounter it happened in, and the cards it named are gone.
 	_cause = {}
 	_chosen = {}
+	_chosen_foe_value_cause = {}
 	_swept_cause = 0
 	_foe_value_activation = 0
 	_values = {}
@@ -528,6 +534,7 @@ func _diff_values(controller: Node, current: Dictionary, entries: Array[Dictiona
 	# same frame the card lands, and the cause has to be known by then. A card that has just landed is the cause of
 	# its own play effect; otherwise the cause is the effect the game has running.
 	_note_new_play_piles(current)
+	_chosen_foe_value_cause = {}
 	var causes_started := _section_now()
 	_track_causes(controller)
 	var causes_us := _section_now() - causes_started
@@ -545,6 +552,9 @@ func _diff_values(controller: Node, current: Dictionary, entries: Array[Dictiona
 		# one foe_card_value per activation, as for any other change (user ruling 2026-11-18).
 		if _foe_transformed(_values[id], now):
 			foe_value_changed = true
+			var transformed_chosen: Dictionary = _chosen_cause(now)
+			if not transformed_chosen.is_empty():
+				_chosen_foe_value_cause = transformed_chosen
 		if before == after:
 			continue
 		# Raising or lowering a foe card's value changes the odds of the foe busting later, so it is a benefit of the card that did it
@@ -553,8 +563,12 @@ func _diff_values(controller: Node, current: Dictionary, entries: Array[Dictiona
 		# A change by a chained effect (_chained_change) is no benefit of the ended cause either. A foe card changing its own value
 		# (_changes_itself) is never a benefit, whatever the state it changed in (user decision 2026-11-18).
 		# A change by the foe's Bamboo charm (_bamboo_change) is the foe's own charm, never a player card's benefit (user decision 2026-11-18).
+		# A foe card a choice picked is the choosing card's change, whatever effect is running in that frame (_chosen_cause).
 		if not bool(now["is_player"]) and str(now["pile"]) != PILE_DISCARD and not _is_flexible_adjustment(now, after) and not _chained_change(now) and not _changes_itself(now) and not _bamboo_change(now, before, after):
 			foe_value_changed = true
+			var chosen_cause: Dictionary = _chosen_cause(now)
+			if not chosen_cause.is_empty():
+				_chosen_foe_value_cause = chosen_cause
 		# A flexible player card in the play pile dropping to its low value is the game avoiding a bust (ScoreCard.change_any_other_values),
 		# and the lower score is the card's own benefit (an ace 11 -> 1, a Negative Ace -1 -> -11). Not a card the Loaded Die made flexible: that drop is the charm's.
 		if bool(now["is_player"]) and str(now["pile"]) == PILE_PLAY and _flex_lowered(now, before, after) and not _after_round:
@@ -727,6 +741,9 @@ func _flex_lowered(card: Dictionary, before: int, after: int) -> bool:
 # The effect that most recently ran, if it is still a likely explanation for a value change. The cause is dropped
 # once it is too old, so a change with no cause near it is reported without one.
 func _cause_of(card: Dictionary) -> Dictionary:
+	var chosen := _chosen_cause(card)
+	if not chosen.is_empty():
+		return chosen
 	if _cause.is_empty():
 		return {}
 	if _frame - int(_cause["frame"]) > CAUSE_FRESH_FRAMES:
@@ -784,7 +801,7 @@ func _read_acting_side(controller: Node) -> void:
 # bridge never sees its connection. The cause has ended (it was marked when its connection was gone), the card is not the
 # cause itself, and the card's own effect is of the same kind as the cause's: then the change is reported without a cause. The
 # Misprinted Card's stand round-up after The World XXI's stand was credited to The World this way (2026-11-16).
-# A card picked by the cause's choice is never a chained change (_is_chosen_target).
+# A card picked by a choice is never a chained change (_is_chosen_target).
 func _chained_change(card: Dictionary) -> bool:
 	if _cause.is_empty() or not bool(_cause.get("ended", false)) or card.is_empty():
 		return false
@@ -801,15 +818,36 @@ func _chained_change(card: Dictionary) -> bool:
 	return (resource as Object).has_signal(str(_cause["effect_type"]) + "_completed")
 
 
-# Whether the card is the target that the cause's choice picked. The choice handler applies the change and completes the effect in
-# one call stack, so the cause is already ended when the change is seen. Without this, the target's own play effect would make the
-# change look like the next effect of a chain (Break Limits 157 doubling a foe 10 of Hearts, 2026-11-18).
+# Whether the card is the target that the latest choice picked, within CAUSE_FRESH_FRAMES of the choice. The choice handler applies
+# the change and completes the effect in one call stack, so the cause is already ended when the change is seen. Without this, the
+# target's own play effect would make the change look like the next effect of a chain (Break Limits 157 doubling a foe 10 of Hearts,
+# 2026-11-18), and another effect running in that frame would take the credit (2026-12-25).
 func _is_chosen_target(card: Dictionary) -> bool:
-	if _chosen.is_empty() or _cause.is_empty():
+	if _chosen.is_empty() or card.is_empty():
 		return false
-	if int(_chosen["target"]) != int(card["id"]) or int(_chosen["origin"]) != int(_cause["id"]):
+	if int(_chosen["target"]) != int(card["id"]):
 		return false
 	return _frame - int(_chosen["frame"]) <= CAUSE_FRESH_FRAMES
+
+
+# The cause of a value change to the card a choice picked: the card or charm that made the choice. The choice handler applies the
+# change in the frame of the choice, but another card's effect can already be running in that frame: a foe's Blood Donor Card
+# lowers the played Queen of Wonderland (a Heart) when the player picks the foe's 6 of Hearts to halve (2026-12-25).
+func _chosen_cause(card: Dictionary) -> Dictionary:
+	if not _is_chosen_target(card):
+		return {}
+	var origin_id: int = int(_chosen["origin"])
+	var origin: Object = instance_from_id(origin_id)
+	return {
+		"id": origin_id,
+		"is_player": bool(_chosen["is_player"]),
+		"is_card": bool(_chosen["is_card"]),
+		"name": _cause_name_of(origin) if is_instance_valid(origin) else "",
+		"effect_type": str(_chosen["effect_type"]),
+		"frame": int(_chosen["frame"]),
+		"just_played": false,
+		"activation": int(_chosen["activation"]),
+	}
 
 
 # Whether the cause is the card that has just landed, and so is the cause of its own play effect. It is so in the frame the
@@ -1188,40 +1226,45 @@ func _attribute_pending() -> void:
 		if str(pending["kind"]) == "unbust" and not _flex_adjusted and _credit_unbust_to_burn():
 			continue
 		rest.append(pending)
-	if _is_benefit_cause(cause):
-		for pending in rest:
-			var kind := str(pending["kind"])
-			if kind == "unbust" and _flex_adjusted:
-				continue
-			# The +1 advantage of a won round is a game rule, not a round-end card's effect (no round-end card grants it).
-			if kind == "advantage" and _after_round:
-				continue
-			var exclude := int(pending["exclude"])
-			if exclude != 0 and exclude == int(cause["id"]):
-				continue
-			if kind == "moved":
-				_credit_chosen_move(pending, int(cause["id"]))
-			elif kind == "create":
-				_credit_create(int(cause["id"]), int(pending["created"]))
-			elif kind == "take":
-				_credit_take(int(cause["id"]), pending)
-			elif kind == "transform":
-				_credit_transform(int(cause["id"]), pending)
-			elif kind == "shred":
-				_credit_shred(int(cause["id"]))
-			elif kind == "lock":
-				_credit_listed("lock", int(cause["id"]), LOCK_BENEFIT_IDS)
-			elif kind == "unlock":
-				_credit_listed("unlock", int(cause["id"]), UNLOCK_BENEFIT_IDS)
-			else:
-				# One foe_card_value per activation: more cards raised by the same activation, or over more frames, earn nothing more.
-				if kind == "foe_card_value":
-					var activation: int = int(cause.get("activation", 0))
-					if activation != 0 and activation == _foe_value_activation:
-						continue
-					_foe_value_activation = activation
-				_credit_cause(kind, int(cause["id"]))
+	for pending in rest:
+		var kind := str(pending["kind"])
+		var pending_cause := cause
+		if kind == "foe_card_value" and not _chosen_foe_value_cause.is_empty():
+			pending_cause = _chosen_foe_value_cause
+		if not _is_benefit_cause(pending_cause):
+			continue
+		if kind == "unbust" and _flex_adjusted:
+			continue
+		# The +1 advantage of a won round is a game rule, not a round-end card's effect (no round-end card grants it).
+		if kind == "advantage" and _after_round:
+			continue
+		var exclude := int(pending["exclude"])
+		if exclude != 0 and exclude == int(pending_cause["id"]):
+			continue
+		if kind == "moved":
+			_credit_chosen_move(pending, int(pending_cause["id"]))
+		elif kind == "create":
+			_credit_create(int(pending_cause["id"]), int(pending["created"]))
+		elif kind == "take":
+			_credit_take(int(pending_cause["id"]), pending)
+		elif kind == "transform":
+			_credit_transform(int(pending_cause["id"]), pending)
+		elif kind == "shred":
+			_credit_shred(int(pending_cause["id"]))
+		elif kind == "lock":
+			_credit_listed("lock", int(pending_cause["id"]), LOCK_BENEFIT_IDS)
+		elif kind == "unlock":
+			_credit_listed("unlock", int(pending_cause["id"]), UNLOCK_BENEFIT_IDS)
+		else:
+			# One foe_card_value per activation: more cards raised by the same activation, or over more frames, earn nothing more.
+			if kind == "foe_card_value":
+				var activation: int = int(pending_cause.get("activation", 0))
+				if activation != 0 and activation == _foe_value_activation:
+					continue
+				_foe_value_activation = activation
+			_credit_cause(kind, int(pending_cause["id"]))
 	_pending.clear()
+	_chosen_foe_value_cause = {}
 
 
 # Credits an unbust to the player's card whose burn was seen no more than UNBUST_BURN_FRAMES ago, and clears that burn, so one
@@ -2500,7 +2543,38 @@ func _on_choice_made(origin, choice_array, choice_index) -> void:
 	var picked: Variant = choices[choice_index]
 	if not is_instance_valid(picked) or not (picked is Card):
 		return
-	_chosen = {"origin": int(origin.get_instance_id()), "target": int(picked.get_instance_id()), "frame": _frame}
+	var origin_id: int = int(origin.get_instance_id())
+	var origin_cause: Dictionary = {}
+	if not _cause.is_empty() and int(_cause["id"]) == origin_id:
+		origin_cause = _cause
+	var activation: int = int(origin_cause.get("activation", 0))
+	if activation == 0:
+		_activation += 1
+		activation = _activation
+	_chosen = {
+		"origin": origin_id,
+		"target": int(picked.get_instance_id()),
+		"frame": _frame,
+		"is_player": _origin_is_player(origin),
+		"is_card": _is_card_node(origin),
+		"effect_type": str(origin_cause.get("effect_type", "play_effect")),
+		"activation": activation,
+	}
+
+
+# Whether a node is the player's: it is a card or lucky charm of the player's side, found through the side's DeckController.
+func _origin_is_player(origin: Object) -> bool:
+	if not (origin is Node):
+		return false
+	var node: Node = origin as Node
+	while node != null:
+		var node_name := str(node.name)
+		if node_name == PLAYER_NODE:
+			return true
+		if node_name == OPPONENT_NODE:
+			return false
+		node = node.get_parent()
+	return false
 
 
 func _round_text(round_result: Dictionary) -> String:
