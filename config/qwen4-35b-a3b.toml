@@ -4,7 +4,7 @@ gpu = true
 # 256k, plus a 16k margin for summarization
 ctx = 278528
 
-kv = "q8"
+kv = "cls"
 
 # Recommended by Alibaba
 temp = 1.0
@@ -29,5 +29,5 @@ no-webui = true
 
 # Set by `rustingstrata calibrate`
 chunk = 4096
-mtp = 1
+mtp = 0
 short = 32
