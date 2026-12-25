@@ -102,7 +102,7 @@ export async function runAgent(options: AgentOptions): Promise<number> {
       python: setup.config.speech.python,
       model: setup.config.speech.model,
       device: setup.config.speech.device,
-      workerScript: join(REPO_ROOT, "scripts", "omnivoice_worker.py"),
+      workerScript: join(REPO_ROOT, "src", "voice", "omnivoice_worker.py"),
       startupTimeoutMs: setup.config.speech.startupTimeoutMs,
       generationTimeoutMs: setup.config.speech.generationTimeoutMs,
     });

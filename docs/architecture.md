@@ -44,14 +44,13 @@ src/
   agent/direction-merge.ts  merges the audit items into the director's direction (§5.16)
   agent/memory-search.ts the memory search subagent (§5.16)
   repl/                  the REPL player: sandbox, guest prelude, action table, env store (§5.17)
-  voice/                 Max's persona speech: emotion enum, tag stripping, OmniVoice worker client (§5.19)
+  voice/                 Max's persona speech: emotion enum, tag stripping, OmniVoice worker client and its Python worker script (§5.19)
 config/agent.json        agent loop configuration, the default (§5.1)
 config/agent.openrouter.json  the OpenRouter variant of the same configuration
 config/agent.memtest.json     the DeepSeek variant, for scratch runs (§5.6)
 config/agent.strata.json      the Strata variant, a local model (§5.18)
 prompts/                 system prompt, REPL API reference, game primer and summary prompt for the agent
 scripts/launch.ps1       agent run with the viewer opened in a browser
-scripts/omnivoice_worker.py  OmniVoice generation worker for Max's spoken lines (§5.19)
 docs/                    this document
 output/                  logs and run artifacts (git-ignored, ESLint-ignored)
 ```
@@ -1415,7 +1414,7 @@ User request (2026-12-25, inspired by Gemini Plays Pokémon's "Gem"): the player
   - On success it generates the voice (below), then emits one `speech` event and returns. The event is emitted only after `AgentSpeech.speak` resolves, so the WAV exists before the page shows the alert and the voice and alert stay in sync. A generation failure is a loop notice (`speech: voice generation failed (<reason>); showing the line without audio`) and the event goes out with `audio: null`; the line still appears. With speech disabled (`speech.enabled: false`) `audio` is null and no worker is started.
   - `stripSpeechTags` (`voice/tags.ts`) removes every `[...]` group (OmniVoice non-verbal tags such as `[laughter]` or `[sigh]`), collapses whitespace and trims. Tags stay in the text sent to OmniVoice; only the on-screen text is stripped.
   - The script's output gets a `speak` entry (`speak (<emotion>): <raw text>`), rendered as text and shown as a `speak`-styled script row.
-- **Voice generation** (`src/voice/omnivoice.ts`, `scripts/omnivoice_worker.py`). One Python worker per agent process (started in `runAgent` before the first game launch, shared by all runs of `--runs n`). It loads `OmniVoice.from_pretrained(model, device_map=device or best device, dtype=torch.float16)` and speaks NDJSON on stdout:
+- **Voice generation** (`src/voice/omnivoice.ts`, `src/voice/omnivoice_worker.py`). One Python worker per agent process (started in `runAgent` before the first game launch, shared by all runs of `--runs n`). It loads `OmniVoice.from_pretrained(model, device_map=device or best device, dtype=torch.float16)` and speaks NDJSON on stdout:
   - startup: `{"type":"ready","samplingRate":<n>}` → the run logs `omnivoice: <model> ready (<n> Hz)`; `{"type":"error","error":"<msg>"}`, spawn error, exit, timeout or stderr before ready → `OmniVoice worker failed to start: <reason> (check speech.python and that OmniVoice is installed in it: pip install omnivoice)`, exit 2 before the game;
   - per line: stdin `{"id","text","instruct","out"}`, stdout `{"id","ok":true}` or `{"id","ok":false,"error"}`. Requests run one at a time in a serial queue; the worker writes the WAV to `<runDir>/speech/<n>.wav`. A failure, timeout or exit marks the worker dead: the pending call and every queued or later call reject with that message. `close()` ends stdin and kills the process; it runs in `runAgent`'s `finally`.
   - The per-run `AgentSpeech` numbers the lines from 1, writes each WAV under `<runDir>/speech/<n>.wav` and returns its URL path (null when voice is off). `speak` passes the raw tagged line and the config's `instruct`; the worker is not asked to strip tags.

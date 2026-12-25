@@ -53,7 +53,7 @@ function workerWith(child: FakeChild, options: Partial<VoiceWorkerOptions> = {})
     python: "python",
     model: "k2-fsa/OmniVoice",
     device: null,
-    workerScript: "scripts/omnivoice_worker.py",
+    workerScript: "src/voice/omnivoice_worker.py",
     startupTimeoutMs: 1000,
     generationTimeoutMs: 1000,
     spawnProcess: () => child as unknown as ChildProcessWithoutNullStreams,
