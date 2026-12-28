@@ -1,7 +1,7 @@
 {
   "backend": "openrouter",
-  "model": "xiaomi/mimo-v2.6-flash",
-  "reasoningEffort": "medium",
+  "model": "mistralai/mistral-5-flash",
+  "reasoningEffort": "high",
   "maxOutputTokens": 65536,
   "temperature": null,
   "providerRouting": {
@@ -88,11 +88,11 @@
   },
   "direction": {
     "enabled": true,
-    "model": "xiaomi/mimo-v2.6-pro",
-    "reasoningEffort": null,
-    "auditModel": "xiaomi/mimo-v2.6-pro",
-    "auditReasoningEffort": null,
-    "searchModel": "xiaomi/mimo-v2.6-flash",
+    "model": "mistralai/mistral-5-flash",
+    "reasoningEffort": "max",
+    "auditModel": "mistralai/mistral-5-flash",
+    "auditReasoningEffort": "max",
+    "searchModel": "mistralai/mistral-5-flash",
     "searchReasoningEffort": "low",
     "promptFiles": [
       "prompts/direction.md",
