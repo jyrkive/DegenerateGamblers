@@ -1,11 +1,16 @@
 {
-  "backend": "ollama",
-  "model": "mimo-v2.6-flash",
+  "backend": "openrouter",
+  "model": "xiaomi/mimo-v2.6-flash",
   "reasoningEffort": "medium",
   "maxOutputTokens": 65536,
   "temperature": null,
-  "providerRouting": {},
-  "apiKeyEnv": "OLLAMA_API_KEY",
+  "providerRouting": {
+    "require_parameters": true,
+    "ignore": [
+      "DeepInfra"
+    ]
+  },
+  "apiKeyEnv": "OPENROUTER_API_KEY",
   "envFile": ".env",
   "summarizeAtTokens": 262144,
   "split": {
@@ -24,18 +29,7 @@
   "maxDecisions": 3000,
   "stopAfterFloors": null,
   "maxCostUsdPerRun": 5,
-  "pricing": {
-    "mimo-v2.6-flash": {
-      "inputUsdPerMTok": 0.14,
-      "cachedInputUsdPerMTok": 0.0028,
-      "outputUsdPerMTok": 0.28
-    },
-    "mimo-v2.6-pro": {
-      "inputUsdPerMTok": 0.435,
-      "cachedInputUsdPerMTok": 0.0036,
-      "outputUsdPerMTok": 0.87
-    }
-  },
+  "pricing": {},
   "requestTimeoutMs": 600000,
   "httpRetries": 5,
   "promptFiles": [
@@ -50,7 +44,7 @@
   "unlockAll": true,
   "startingDeck": {
     "mode": "weighted",
-    "difficulty": 1,
+    "difficulty": 2,
     "priority": []
   },
   "timeScale": 1,
@@ -94,11 +88,11 @@
   },
   "direction": {
     "enabled": true,
-    "model": "mimo-v2.6-pro",
+    "model": "xiaomi/mimo-v2.6-pro",
     "reasoningEffort": null,
-    "auditModel": "mimo-v2.6-pro",
+    "auditModel": "xiaomi/mimo-v2.6-pro",
     "auditReasoningEffort": null,
-    "searchModel": "mimo-v2.6-flash",
+    "searchModel": "xiaomi/mimo-v2.6-flash",
     "searchReasoningEffort": "low",
     "promptFiles": [
       "prompts/direction.md",
@@ -114,7 +108,7 @@
     "searchPromptFile": "prompts/memory-search.md",
     "thresholds": [
       0.5,
-      0.9
+      0.875
     ],
     "maxOutputTokens": 32768,
     "maxToolRounds": 8,
