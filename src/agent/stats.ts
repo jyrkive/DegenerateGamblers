@@ -637,6 +637,8 @@ export interface CalibrationCounts {
   expected: number;
   busts: number;
   stands: number;
+  // The busts the stands would have expected, had they hit instead: the sum of their bust chances.
+  standExpected: number;
   hitSafe: number;
 }
 
@@ -744,6 +746,7 @@ function calibrationOf(items: readonly CalibrationItem[]): CalibrationCounts {
     expected: sum(hits.map((item) => item.chance)),
     busts: count(hits, (item) => item.busted),
     stands: stands.length,
+    standExpected: sum(stands.map((item) => item.chance)),
     hitSafe: count(stands, (item) => item.hitSafe),
   };
 }
@@ -1161,20 +1164,22 @@ function calibrationLines(s: StatsSummary): string[] {
   if (rows.length === 0) {
     lines.push("Hit calibration: no hits or stands with odds.");
   } else {
-    lines.push("Hit calibration (bust chance, hits, expected busts, busts, stands, stands where a hit was safe):");
-    lines.push("| bust chance | hits | expected | busts | stands | hit safe (hindsight, unseen by player) |");
-    lines.push("|---|---|---|---|---|---|");
+    lines.push(
+      "Hit calibration (bust chance, hits, expected busts, busts, stands, expected busts had they hit, stands where a hit was safe):",
+    );
+    lines.push("| bust chance | hits | expected | busts | stands | stand expected | hit safe (hindsight, unseen by player) |");
+    lines.push("|---|---|---|---|---|---|---|");
     for (const { row, bucket } of rows) {
       const label = `${String(bucket * 10)}-${String(bucket * 10 + 9)}%`;
       lines.push(
-        `| ${label} | ${String(row.hits)} | ${fixed(row.expected)} | ${String(row.busts)} | ${String(row.stands)} | ${String(row.hitSafe)} |`,
+        `| ${label} | ${String(row.hits)} | ${fixed(row.expected)} | ${String(row.busts)} | ${String(row.stands)} | ${fixed(row.standExpected)} | ${String(row.hitSafe)} |`,
       );
     }
   }
   const shrouded = s.shrouded;
   if (shrouded.hits + shrouded.stands > 0) {
     lines.push(
-      `Moon-shrouded (score hidden): hits ${String(shrouded.hits)}, expected ${fixed(shrouded.expected)} busts, busts ${String(shrouded.busts)}; stands ${String(shrouded.stands)}, hit safe (hindsight, unseen by player) ${String(shrouded.hitSafe)}.`,
+      `Moon-shrouded (score hidden): hits ${String(shrouded.hits)}, expected ${fixed(shrouded.expected)} busts, busts ${String(shrouded.busts)}; stands ${String(shrouded.stands)}, stand expected ${fixed(shrouded.standExpected)} busts had they hit, hit safe (hindsight, unseen by player) ${String(shrouded.hitSafe)}.`,
     );
   }
   return lines;
@@ -1213,7 +1218,10 @@ function digestLine(round: RoundRecord): string {
     round.stands.length === 0
       ? "no stand"
       : round.stands
-          .map((stand) => `stood ${stand.score === null ? "?" : String(stand.score)}/${String(stand.maxScore)} with sleeve ${String(stand.sleeve)} (${stand.sleeveAccess})`)
+          .map(
+            (stand) =>
+              `stood ${stand.score === null ? "?" : String(stand.score)}/${String(stand.maxScore)}, hit bust chance ${stand.bustChance === null ? "?" : `${String(Math.round(stand.bustChance * 100))}%`}, with sleeve ${String(stand.sleeve)} (${stand.sleeveAccess})`,
+          )
           .join("; ");
   const advantage = round.advantage;
   const spent: string[] = [];
