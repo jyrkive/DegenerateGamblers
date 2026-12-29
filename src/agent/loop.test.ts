@@ -1,13 +1,21 @@
 import { describe, expect, it } from "vitest";
-import type { ChatRequest, ChatResult, ToolCall } from "../chat/types.js";
+import type { ChatMessage, ChatRequest, ChatResult, ToolCall } from "../chat/types.js";
 import type { ActResult, CardView, Observation, RelicView } from "../protocol/index.js";
 import { MemoryStore } from "../memory/store.js";
 import { memoryEnvStore } from "../repl/test-support.js";
 import type { ViewerEventBody } from "../viewer/events.js";
 import { DEFAULT_REPL_CONFIG, replLimits, type AgentConfig } from "./config.js";
 import type { DirectionPrompts } from "./direction.js";
-import { runAgentRun, STALL_WAIT_MS, type AgentSpeech, type RunSummary, type TurnRecord } from "./loop.js";
-import { CALL_RUN_CODE, finalReAsk, NEW_RUN, notRunText, SUMMARY_NUDGE } from "./prompt.js";
+import {
+  FIRST_SPEAK_NUDGE_DECISIONS,
+  runAgentRun,
+  SPEAK_NUDGE_INTERVAL,
+  STALL_WAIT_MS,
+  type AgentSpeech,
+  type RunSummary,
+  type TurnRecord,
+} from "./loop.js";
+import { CALL_RUN_CODE, finalReAsk, NEW_RUN, notRunText, speakNudge, SUMMARY_NUDGE } from "./prompt.js";
 import type { Continuation } from "./split.js";
 import {
   actOk,
@@ -768,6 +776,52 @@ describe("runAgentRun: run_code turns", () => {
       ],
     });
     expect(toolAnswers(requestAt(tagsOnly, 1))).toEqual(["the line has no words outside its speech tags\n> hit: label hit"]);
+  });
+
+  it("nudges Max to speak after 10 silent decisions, then after 25 more silent ones", async () => {
+    // The speaking script's own act follows its line, so it is the first of the 25 silent decisions after it.
+    const total = FIRST_SPEAK_NUDGE_DECISIONS + 1 + SPEAK_NUDGE_INTERVAL;
+    const replies: ScriptedReply[] = Array.from({ length: total }, () => runCodeReply("await hit();"));
+    replies[FIRST_SPEAK_NUDGE_DECISIONS] = runCodeReply('await speak("about time", "amused");\nawait hit();');
+    const acts = Array.from({ length: total - 1 }, (ignored, index) => actOk(makeObservation(index + 2, ["hit"])));
+    acts.push(actOk(terminal(total + 1, "run_won")));
+    const run = await runLoop({ waits: [makeObservation(1, ["hit"])], acts, replies });
+    expect(run.summary.outcome).toBe("won");
+    const last = (index: number): ChatMessage | undefined => requestAt(run, index).messages.at(-1);
+    expect(last(FIRST_SPEAK_NUDGE_DECISIONS - 1)?.content).not.toBe(speakNudge(FIRST_SPEAK_NUDGE_DECISIONS));
+    expect(last(FIRST_SPEAK_NUDGE_DECISIONS)).toEqual({ role: "user", content: speakNudge(FIRST_SPEAK_NUDGE_DECISIONS) });
+    expect(last(total - 2)?.content).not.toBe(speakNudge(SPEAK_NUDGE_INTERVAL));
+    expect(last(total - 1)).toEqual({ role: "user", content: speakNudge(SPEAK_NUDGE_INTERVAL) });
+    expect(run.sink.events.some((event) => event.type === "speech" && event.text === "about time")).toBe(true);
+  });
+
+  it("nudges a run that never speaks at 10, 25 and 50 silent decisions", async () => {
+    const total = 51;
+    const replies: ScriptedReply[] = Array.from({ length: total }, () => runCodeReply("await hit();"));
+    const acts = Array.from({ length: total - 1 }, (ignored, index) => actOk(makeObservation(index + 2, ["hit"])));
+    acts.push(actOk(terminal(total + 1, "run_won")));
+    const run = await runLoop({ waits: [makeObservation(1, ["hit"])], acts, replies });
+    expect(run.summary.outcome).toBe("won");
+    const last = (index: number): ChatMessage | undefined => requestAt(run, index).messages.at(-1);
+    for (const checkpoint of [FIRST_SPEAK_NUDGE_DECISIONS, SPEAK_NUDGE_INTERVAL, 2 * SPEAK_NUDGE_INTERVAL]) {
+      expect(last(checkpoint)).toEqual({ role: "user", content: speakNudge(checkpoint) });
+      expect(last(checkpoint - 1)?.content).not.toBe(speakNudge(checkpoint - 1));
+    }
+    expect(last(FIRST_SPEAK_NUDGE_DECISIONS + SPEAK_NUDGE_INTERVAL)?.content).not.toBe(
+      speakNudge(SPEAK_NUDGE_INTERVAL),
+    );
+  });
+
+  it("does not count a refused speak line toward the nudge", async () => {
+    const total = FIRST_SPEAK_NUDGE_DECISIONS + 1;
+    const replies: ScriptedReply[] = Array.from({ length: total }, () => runCodeReply("await hit();"));
+    replies[0] = runCodeReply('try { await speak("hi", "nope"); } catch { console.log("no"); }\nawait hit();');
+    const acts = Array.from({ length: total - 1 }, (ignored, index) => actOk(makeObservation(index + 2, ["hit"])));
+    acts.push(actOk(terminal(total + 1, "run_won")));
+    const run = await runLoop({ waits: [makeObservation(1, ["hit"])], acts, replies });
+    expect(run.summary.outcome).toBe("won");
+    expect(requestAt(run, total - 1).messages.at(-1)).toEqual({ role: "user", content: speakNudge(FIRST_SPEAK_NUDGE_DECISIONS) });
+    expect(run.sink.events.some((event) => event.type === "speech")).toBe(false);
   });
 
   it("answers a call to another tool with the only-tool reason, and goes on from its tool message", async () => {

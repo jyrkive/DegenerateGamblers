@@ -66,6 +66,7 @@ import {
   renderLogEntry,
   resetMessage,
   setupSection,
+  speakNudge,
   SUMMARY_NUDGE,
   summaryRequestText,
 } from "./prompt.js";
@@ -83,6 +84,11 @@ export const STALL_RETRIES = 3;
 export const STALL_WAIT_MS = 60_000;
 // Most starting-screen actions the harness takes in a row without a model decision in between.
 export const MAX_SETUP_ACTIONS_IN_A_ROW = 6;
+// Silent decisions (since Max last spoke) at which the harness nudges Max to speak: this many before the run's first
+// line, then at every multiple of SPEAK_NUDGE_INTERVAL. A nudge does not restart the count, so an ignored first nudge
+// is followed by the next at the next multiple, not a full interval later.
+export const FIRST_SPEAK_NUDGE_DECISIONS = 10;
+export const SPEAK_NUDGE_INTERVAL = 25;
 
 export type { RunOutcome, TurnKind } from "./outcome.js";
 
@@ -415,6 +421,11 @@ class AgentRun {
   private idleScripts = 0;
   private invalidReplies = 0;
   private decisions = 0;
+  // Accepted decisions since Max last spoke. Only a spoken line restarts it; a delivered nudge does not. The next
+  // nudge checkpoint is at FIRST_SPEAK_NUDGE_DECISIONS, and after a line (or a nudge) at the next multiple of
+  // SPEAK_NUDGE_INTERVAL past the count.
+  private decisionsSinceSpeak = 0;
+  private nextSpeakNudgeAt = FIRST_SPEAK_NUDGE_DECISIONS;
   private reAsks = 0;
   private rejections = 0;
   private consecutiveRejections = 0;
@@ -565,6 +576,10 @@ class AgentRun {
     if (shown === "") {
       throw new RangeError("the line has no words outside its speech tags");
     }
+    // The line will be shown (with or without audio), so it counts as spoken and restarts the nudge count. The first
+    // checkpoint after a line is a full interval out, not the opening FIRST_SPEAK_NUDGE_DECISIONS.
+    this.decisionsSinceSpeak = 0;
+    this.nextSpeakNudgeAt = SPEAK_NUDGE_INTERVAL;
     const seq = this.settledObservation().seq;
     if (this.deps.speech === undefined || this.deps.speech === null) {
       this.emit({ type: "speech", seq, emotion, text: shown, name: 0, audio: null });
@@ -758,6 +773,10 @@ class AgentRun {
           this.queued.push(recalled.text);
         }
         loaded = recalled.paths;
+      }
+      const nudge = this.takeSpeakNudge();
+      if (nudge !== null) {
+        this.queued.push(nudge);
       }
       const turn = await this.playTurn(observation, loaded);
       if (!turn.ok) {
@@ -1301,6 +1320,7 @@ class AgentRun {
         this.moves.push({ seq: before.seq, phase: before.phase, actionId, label, log: attempt.result.log });
         this.logMove({ seq: before.seq, phase: before.phase, label, log: attempt.log });
         this.decisions += 1;
+        this.decisionsSinceSpeak += 1;
         this.consecutiveRejections = 0;
         if (this.splitDue && before.phase === "room_choice" && actionId.startsWith("room:")) {
           // The game saves when a room is picked, so the room pick is where a split can resume from.
@@ -1363,7 +1383,19 @@ class AgentRun {
     }
   }
 
-  // Ends the run when a limit is reached by an act: the decision limit or the floor limit.
+  // The speak nudge for the next play request, once the silent run since the last spoken line reaches the next
+  // checkpoint, else null. The count is not restarted: the following checkpoint is the next multiple of
+  // SPEAK_NUDGE_INTERVAL past it, so a run that never speaks is nudged at 10, 25, 50, 75... silent decisions. A
+  // script that jumps past several checkpoints in one turn gets one nudge, at the count it reached.
+  private takeSpeakNudge(): string | null {
+    const silent = this.decisionsSinceSpeak;
+    if (silent >= this.nextSpeakNudgeAt) {
+      this.nextSpeakNudgeAt = (Math.floor(silent / SPEAK_NUDGE_INTERVAL) + 1) * SPEAK_NUDGE_INTERVAL;
+      return speakNudge(silent);
+    }
+    return null;
+  }
+
   private stopForLimits(observation: Observation): void {
     if (this.stop !== null) {
       return;

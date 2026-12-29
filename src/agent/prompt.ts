@@ -166,6 +166,12 @@ export const ONLY_RUN_CODE = `the only tool is ${RUN_CODE}`;
 // The user message that asks for the summary as plain text when a summary reply called a tool, whatever text it carried.
 export const SUMMARY_NUDGE = "Now write the summary as plain text, with no tool call.";
 
+// The user message that reminds Max to speak after a run of decisions with no line: `decisions` accepted actions since
+// the last line. It opens the next play request, so the script can speak before it acts.
+export function speakNudge(decisions: number): string {
+  return `You have not spoken for ${String(decisions)} decisions. Remember to call \`speak(text, emotion)\` once in a while.`;
+}
+
 // The tool message of a run_code call that was not run.
 export function notRunText(reason: string): string {
   return `not run: ${reason}`;
