@@ -45,7 +45,7 @@ export function buildSnapshot(observation: Observation, ctx: SnapshotContext): G
     options: decision?.options?.map(option => publicOption(option)) ?? null,
     shownCards: decision?.shownCards?.map(block => ({ label: block.label, cards: block.cards.map(card => publicCard(card)) })) ?? null,
     offers: decision?.offers?.map(offer => publicOffer(offer, ctx.timesTaken)) ?? null,
-    run: run === null ? null : publicRun(run),
+    run: run === null ? null : publicRun(run, encounter?.player.advantage ?? 0),
     deck: run?.deck.map(card => publicCard(card)) ?? null,
     relics: relics?.map(relic => publicRelic(relic)) ?? null,
     charms: charms?.map(charm => publicCharm(charm)) ?? null,
@@ -81,13 +81,14 @@ export function buildPicker(observation: Observation): JsonRecord | null {
   });
 }
 
-function publicRun(run: RunState): JsonRecord {
+function publicRun(run: RunState, advantageFallback: number): JsonRecord {
   return {
     floor: run.floor,
     encounterCount: run.encounterCount,
     hp: run.hp,
     maxHp: run.maxHp,
     chips: run.chips,
+    advantage: run.advantage ?? advantageFallback,
     room: run.room === null ? null : publicRoom(run.room),
   };
 }

@@ -79,6 +79,12 @@ describe("statusTable", () => {
     expect(table.showAdvantage).toBe(false);
   });
 
+  it("outside an encounter shows the run's carried advantage", () => {
+    const table = statusTable(makeObservation(1, ["a"], { run: run({ advantage: 2 }) }));
+    expect(table.rows[0]?.advantage).toBe("2");
+    expect(table.showAdvantage).toBe(true);
+  });
+
   it("gives the place as the floor alone when the run has no room", () => {
     const table = statusTable(makeObservation(1, ["a"], { run: run({ room: null }) }));
     expect(table.place).toBe("Floor 2");

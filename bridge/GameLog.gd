@@ -437,11 +437,12 @@ func _in_encounter(controller: Node) -> bool:
 # refreshed there; the changes are logged per side instead.
 func _track_run(scene: Node, controller: Node, encounter: bool, entries: Array[Dictionary]) -> void:
 	var vitals: Dictionary = _observer.run_vitals(scene, controller)
-	var values := {"hp": int(vitals["hp"]), "maxhp": int(vitals["maxHp"]), "chips": int(vitals["chips"])}
+	var values := {"hp": int(vitals["hp"]), "maxhp": int(vitals["maxHp"]), "chips": int(vitals["chips"]), "advantage": int(vitals["advantage"])}
 	if not _run_values.is_empty() and not encounter:
 		_compare_value(entries, "run|hp", "hp", YOUR + " HP", int(_run_values["hp"]), values["hp"], true, {"side": "you"})
 		_compare_value(entries, "run|maxhp", "hp", YOUR + " max HP", int(_run_values["maxhp"]), values["maxhp"], true, {"side": "you", "stat": "maxHp"})
 		_compare_value(entries, "run|chips", "chips", YOUR + " chips", int(_run_values["chips"]), values["chips"], true)
+		_compare_value(entries, "run|advantage", "advantage", YOUR + " advantage", int(_run_values["advantage"]), values["advantage"], true, {"side": "you"})
 	_run_values = values
 
 

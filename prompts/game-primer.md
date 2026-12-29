@@ -61,7 +61,7 @@ A blackjack is a score exactly equal to the max score ("Score is equal to max sc
 
 ## Advantage
 
-Advantage (`advantage`) is gained from Unique Chips and spent to play cards from your sleeve or to Exploit played cards. It costs 1 Advantage to play a card from your sleeve or to Exploit a played card. It is shown by its own counter. Advantage is scarce: a whole encounter often brings no more than three.
+Advantage (`advantage`) is gained from Unique Chips and spent to play cards from your sleeve or to Exploit played cards. It costs 1 Advantage to play a card from your sleeve or to Exploit a played card. It is shown by its own counter. Advantage is scarce: a whole encounter often brings no more than three. Outside encounters `player` is null and the carried Advantage is `run.advantage` (Chipmunk keeps unspent Advantage between encounters, Chip in a Bottle adds some when you spend chips; otherwise it resets).
 
 ## Keywords
 

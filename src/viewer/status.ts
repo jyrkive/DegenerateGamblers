@@ -59,7 +59,7 @@ export function statusTable(observation: Observation | null): StatusTable {
       statusRow(
         "you",
         "You",
-        { hp: run.hp, maxHp: run.maxHp, shield: 0, advantage: 0, chips: run.chips },
+        { hp: run.hp, maxHp: run.maxHp, shield: 0, advantage: run.advantage ?? 0, chips: run.chips },
         { score: NO_VALUE, maxScore: null },
       ),
     );

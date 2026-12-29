@@ -77,11 +77,11 @@ export interface LoggedMove {
 }
 
 // One decision the player made outside encounters, as the director reads it: the decision as it was offered, the run's
-// floor, HP and chips when it was asked (null outside a run), the action taken, and the game log lines of what it changed.
+// floor, HP, chips and Advantage when it was asked (null outside a run), the action taken, and the game log lines of what it changed.
 export interface PastDecision {
   seq: number;
   phase: Phase;
-  run: { floor: string; hp: number; maxHp: number; chips: number } | null;
+  run: { floor: string; hp: number; maxHp: number; chips: number; advantage: number } | null;
   decision: Decision;
   takenId: string;
   result: string[];
@@ -521,7 +521,7 @@ function splitReport(report: string): string[] {
 }
 
 // The keys of the run state the director sees. The rest of the run (the seed, the room) is left out.
-const RUN_STATE_KEYS = ["floor", "encounterCount", "hp", "maxHp", "chips", "deck", "relics", "luckyCharms"] as const;
+const RUN_STATE_KEYS = ["floor", "encounterCount", "hp", "maxHp", "chips", "advantage", "deck", "relics", "luckyCharms"] as const;
 
 // The run's state as the model view shows it (compact cards, the decks shown), without the encounter. Null in no run.
 function runStateSection(observation: Observation): string {
@@ -753,12 +753,12 @@ function decisionBlock(past: PastDecision): string {
   return lines.join("\n");
 }
 
-// The header of a decision block: "#<seq> <phase> (<floor>, HP <hp>/<maxHp>, <chips> chips): <prompt>", without the parenthesis
+// The header of a decision block: "#seq phase (floor, HP hp/maxHp, chips chips, advantage advantage): prompt", without the parenthesis
 // outside a run.
 function decisionHeader(past: PastDecision): string {
   const { run } = past;
   const where =
-    run === null ? "" : ` (${run.floor}, HP ${String(run.hp)}/${String(run.maxHp)}, ${String(run.chips)} chips)`;
+    run === null ? "" : ` (${run.floor}, HP ${String(run.hp)}/${String(run.maxHp)}, ${String(run.chips)} chips, ${String(run.advantage)} advantage)`;
   return `#${String(past.seq)} ${past.phase}${where}: ${past.decision.prompt}`;
 }
 

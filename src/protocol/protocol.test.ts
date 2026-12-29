@@ -329,6 +329,26 @@ describe("protocol schemas", () => {
     expect(runStateSchema.safeParse({ ...run, relics: [{ id: "002", name: "Chipotle Pepper", text: "" }] }).success).toBe(false);
   });
 
+  it("accepts a run advantage, and a run state without one still parses", () => {
+    const run = {
+      seed: "1",
+      floor: "Lounge",
+      encounterCount: 1,
+      hp: 10,
+      maxHp: 10,
+      chips: 0,
+      advantage: 3,
+      deck: [card],
+      relics: [],
+      luckyCharms: [],
+      room: null,
+    };
+    const parsed = runStateSchema.safeParse(run);
+    expect(parsed.success && parsed.data.advantage).toBe(3);
+    const withoutAdvantage = { seed: "1", floor: "Lounge", encounterCount: 1, hp: 10, maxHp: 10, chips: 0, deck: [card], relics: [], luckyCharms: [], room: null };
+    expect(runStateSchema.safeParse(withoutAdvantage).success).toBe(true);
+  });
+
   it("accepts floor rooms with a null slot, and keeps them; a run state without them still parses", () => {
     const run = {
       seed: "1",

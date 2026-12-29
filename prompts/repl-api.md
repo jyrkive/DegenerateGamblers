@@ -14,7 +14,7 @@ declare const options: Option[] | null;
 declare const shown_cards: { label: string; cards: VisibleCard[] }[] | null;
 // times_taken counts past runs and this one; null for card and foe offers.
 declare const offers: { kind: "card" | "chip" | "charm" | "floor" | "foe"; id: string; name: string; times_taken: number | null }[] | null;
-declare const run: { floor: string; encounter_count: number; hp: number; max_hp: number; chips: number; room: Room | null } | null;
+declare const run: { floor: string; encounter_count: number; hp: number; max_hp: number; chips: number; advantage: number; room: Room | null } | null;
 declare const deck: VisibleCard[] | null;
 declare const relics: Relic[] | null;
 declare const charms: Charm[] | null;

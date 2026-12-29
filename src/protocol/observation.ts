@@ -137,6 +137,9 @@ export const runStateSchema = z.object({
   hp: z.number(),
   maxHp: z.number(),
   chips: z.number(),
+  // The player's Advantage: in an encounter, the player side's; outside, the carried value between encounters. Absent
+  // in observations stored before this field existed; consumers fall back to encounter.player.advantage, else 0.
+  advantage: z.number().optional(),
   deck: z.array(cardViewSchema),
   relics: z.array(relicViewSchema),
   luckyCharms: z.array(luckyCharmViewSchema),

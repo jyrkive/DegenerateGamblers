@@ -190,7 +190,7 @@ function directionRequest(overrides: Partial<DirectionRequest> = {}): DirectionR
   return {
     seq: 7,
     phase: "encounter",
-    observation: makeObservation(7, ["a"], { run: runState("floor 2", 3, { hp: 12 }) }),
+    observation: makeObservation(7, ["a"], { run: runState("floor 2", 3, { hp: 12, advantage: 2 }) }),
     report: "## Round statistics\n(statistics)",
     summary: null,
     earlier: [],
@@ -1521,6 +1521,7 @@ describe("directionSections", () => {
       "## Latest run summary",
       "## Earlier directions",
     ]);
+    expect(at(sections, 0).text).toContain('"advantage":2');
     expect(at(sections, 1).text).toBe("## Round statistics\n(statistics)");
     expect(at(sections, 2).text).toBe("### Cards\nrow one");
     expect(at(sections, 3).text).toBe("## Decisions outside encounters since the last direction\n\n(none)");
@@ -1823,7 +1824,7 @@ function pastDecision(overrides: Partial<PastDecision> = {}): PastDecision {
   return {
     seq: 12,
     phase: "reward",
-    run: { floor: "tavern", hp: 81, maxHp: 100, chips: 300 },
+    run: { floor: "tavern", hp: 81, maxHp: 100, chips: 300, advantage: 2 },
     decision: {
       phase: "reward",
       prompt: "Choose a reward.",
@@ -1866,7 +1867,7 @@ describe("decisionsSection", () => {
         heading,
         intro,
         [
-          "#12 reward (tavern, HP 81/100, 300 chips): Choose a reward.",
+          "#12 reward (tavern, HP 81/100, 300 chips, 2 advantage): Choose a reward.",
           "Cards:",
           `  1. Blockbreaker Card ${BLOCKBREAKER}`,
           `  2. Spade of 5's ${SPADE}`,
@@ -2044,7 +2045,7 @@ describe("decisionsSection", () => {
     );
     expect(text).toContain(
       [
-        "#12 reward (tavern, HP 81/100, 300 chips): Pick.",
+        "#12 reward (tavern, HP 81/100, 300 chips, 2 advantage): Pick.",
         "Cards at risk:",
         `  Ace of Spades {"id":"ace","name":"Ace of Spades","suit":"hearts","value":5,"x":1}`,
         `  Two of Hearts {"id":"two","name":"Two of Hearts","suit":"hearts","value":5,"x":1}`,
@@ -2097,7 +2098,7 @@ describe("decisionsSection", () => {
         heading,
         intro,
         [
-          "#12 event (tavern, HP 81/100, 300 chips): Choose.",
+          "#12 event (tavern, HP 81/100, 300 chips, 2 advantage): Choose.",
           "Cards:",
           `  1. Sun ${sun}`,
           `  2. Sun ${sunAgain}`,

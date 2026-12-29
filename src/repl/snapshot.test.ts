@@ -174,8 +174,23 @@ describe("buildSnapshot", () => {
   it("builds the run without the seed or the floor's rooms", () => {
     const state = buildSnapshot(encounterObservation(), context());
     const run = state.run as JsonRecord;
-    expect(Object.keys(run).sort()).toEqual(["chips", "encounter_count", "floor", "hp", "max_hp", "room"]);
+    expect(Object.keys(run).sort()).toEqual(["advantage", "chips", "encounter_count", "floor", "hp", "max_hp", "room"]);
     expect(run.encounter_count).toBe(2);
+  });
+
+  it("shows the carried advantage on the run outside an encounter", () => {
+    const observation = makeObservation(1, ["a"], { run: runState("f1", 1, { advantage: 3 }) });
+    const run = buildSnapshot(observation, context()).run as JsonRecord;
+    expect(run.advantage).toBe(3);
+  });
+
+  it("falls back to the encounter player's advantage when the run has none", () => {
+    const observation = makeObservation(1, ["a"], {
+      run: runState("f1", 1),
+      encounter: encounterState({ player: sideState({ advantage: 2 }) }),
+    });
+    const run = buildSnapshot(observation, context()).run as JsonRecord;
+    expect(run.advantage).toBe(2);
   });
 
   it("names the foe's fields and the player's side", () => {

@@ -22,6 +22,9 @@ const GAME_CONTROLLER_NODE := "GameController"
 const CHOICE_CONTROLLER_FILE := "ChoiceController.gd"
 const CARD_CLICKED_SIGNAL := "card_clicked"
 const CLICKABLE_RELIC_IDS := ["001", "002"]
+# Relics that carry unspent Advantage between encounters, in the macro's chipmunk_stored_advantage: Chip in a Bottle
+# ("007") and Chipmunk ("010").
+const ADVANTAGE_CARRYING_RELIC_IDS := ["007", "010"]
 
 # The room types that are fights: a fight is not an event, so the floor's events leave them out.
 const FLOOR_FIGHT_TYPES: Array = ["opponent", "boss"]
@@ -126,6 +129,7 @@ func build_run_state(scene: Node, game_controller: Node) -> Variant:
 		"hp": vitals["hp"],
 		"maxHp": vitals["maxHp"],
 		"chips": vitals["chips"],
+		"advantage": vitals["advantage"],
 		"deck": deck,
 		"relics": relics,
 		"luckyCharms": charms,
@@ -136,19 +140,29 @@ func build_run_state(scene: Node, game_controller: Node) -> Variant:
 
 
 # During an encounter the run's values are the encounter's player side, which the game copies back to the run only at
-# the encounter's end. Outside encounters the run state is read from the macro.
+# the encounter's end. Outside encounters the run state is read from the macro. Advantage follows the same split: in an
+# encounter it is the player side's, outside it is the carried chipmunk_stored_advantage when a carrying relic is held.
 func run_vitals(scene: Node, game_controller: Node) -> Dictionary:
 	var side := _views.valid_object(game_controller, "player") as Node
 	if side == null:
+		var carried_advantage := 0
+		var relic_ids: Variant = _prop(scene, "player_relics", [])
+		if typeof(relic_ids) == TYPE_ARRAY:
+			for relic_id in relic_ids:
+				if str(relic_id) in ADVANTAGE_CARRYING_RELIC_IDS:
+					carried_advantage = int(_prop(scene, "chipmunk_stored_advantage", 0))
+					break
 		return {
 			"hp": int(_call(scene, "get_player_hitpoints", 0)),
 			"maxHp": int(_prop(scene, "player_max_hitpoints", 0)),
 			"chips": int(_call(scene, "get_player_chips", 0)),
+			"advantage": carried_advantage,
 		}
 	return {
 		"hp": int(side.get("hitpoints")),
 		"maxHp": int(side.get("max_hitpoints")),
 		"chips": int(side.get("chips")),
+		"advantage": int(side.get("advantage")),
 	}
 
 

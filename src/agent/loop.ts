@@ -1715,7 +1715,7 @@ class AgentRun {
     direction.decisions.push({
       seq: observation.seq,
       phase: observation.phase,
-      run: run === null ? null : { floor: run.floor, hp: run.hp, maxHp: run.maxHp, chips: run.chips },
+      run: run === null ? null : { floor: run.floor, hp: run.hp, maxHp: run.maxHp, chips: run.chips, advantage: run.advantage ?? 0 },
       decision,
       takenId: actionId,
       result: log.flatMap((entry) => (entry.kind === "game" && DECISION_RESULT_EVENTS.has(entry.event) ? [renderLogEntry(entry)] : [])),
