@@ -44,7 +44,7 @@
   "unlockAll": true,
   "startingDeck": {
     "mode": "weighted",
-    "difficulty": 2,
+    "difficulty": 3,
     "priority": []
   },
   "timeScale": 1,
