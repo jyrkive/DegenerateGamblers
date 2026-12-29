@@ -76,7 +76,9 @@ describe("StubModel", () => {
   });
 
   it("plays a run_code request whose last message only resembles the summary nudge", async () => {
-    const request = runCodeRequest([{ role: "user", content: "Now write the summary as plain text. Then stop." }]);
+    const request = runCodeRequest([
+      { role: "user", content: "Now write the summary as plain text, with no tool call. Then stop." },
+    ]);
     expect(callName(await new StubModel("first", 1).complete(request))).toBe("run_code");
   });
 

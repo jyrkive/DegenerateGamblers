@@ -983,8 +983,10 @@ class AgentRun {
   }
 
   // Asks for a plain-text summary of the history. Scripts may run in it: memory ops work, acts are blocked, and a script that
-  // acts nothing counts toward maxIdleScripts. A reply with calls and no text is asked for the text again, once its calls
-  // ran (it is not an invalid reply). The run stops when a script in the summary stops it.
+  // acts nothing counts toward maxIdleScripts. Only the text of a reply with no calls is the summary: a reply that calls a
+  // tool runs its calls, then is asked for the text again, whatever text it carried (it is usually a preamble saying what
+  // the calls are about to do, e.g. Mistral's "I'm saving … first. Then I'll hand off …", and the summary proper is meant
+  // for the next reply). That re-ask is not an invalid reply. The run stops when a script in the summary stops it.
   private async summarizeHistory(observation: Observation): Promise<Step<string>> {
     const { config } = this.deps;
     const memoryOn = this.deps.memory !== null;
@@ -1007,13 +1009,16 @@ class AgentRun {
         if (this.stop !== null) {
           return { ok: false, stop: this.stop };
         }
-        if (text !== "") {
+        if (text !== "" && reply.result.toolCalls.length === 0) {
           this.summaries += 1;
           this.emit({ type: "summary", index: this.summaries, text });
           return { ok: true, value: text };
         }
         this.reAsks += 1;
-        this.notice(`the summary came with no text: asking for it as plain text`, observation.seq);
+        this.notice(
+          `the summary reply was not plain text alone: asking for it as plain text with no tool call`,
+          observation.seq,
+        );
         appended = [userMessage(SUMMARY_NUDGE)];
       }
     } finally {

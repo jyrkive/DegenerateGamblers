@@ -163,8 +163,8 @@ export const CALL_RUN_CODE = `Call ${RUN_CODE}.`;
 // The reason given for a run_code call that is not run when the reply offers no other tool.
 export const ONLY_RUN_CODE = `the only tool is ${RUN_CODE}`;
 
-// The user message that asks for the summary as plain text when a summary request got tool calls and no text.
-export const SUMMARY_NUDGE = "Now write the summary as plain text.";
+// The user message that asks for the summary as plain text when a summary reply called a tool, whatever text it carried.
+export const SUMMARY_NUDGE = "Now write the summary as plain text, with no tool call.";
 
 // The tool message of a run_code call that was not run.
 export function notRunText(reason: string): string {

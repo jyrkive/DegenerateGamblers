@@ -612,6 +612,33 @@ describe("runAgentRun: run_code turns", () => {
     expect(turnAt(run, 1).parseError).toBeNull();
   });
 
+  // Mistral 5 Flash sends a preamble with its memory call ("I'm saving … first. Then I'll hand off …") and means the
+  // summary for the next reply. The preamble must not become the summary: the calls run, then the text is asked for again.
+  it("does not take text sent with a summary tool call as the summary", async () => {
+    const run = await runLoop({
+      waits: [makeObservation(1, ["hit"])],
+      acts: [actOk(terminal(2, "run_won"))],
+      replies: [
+        runCodeReply("await hit();"),
+        {
+          ...runCodeReply("console.log('summary script');"),
+          content: "I'm saving the lessons first. Then I'll hand off the exact run state.",
+        },
+        reply("the real summary text"),
+        runCodeReply("await rejoice();"),
+      ],
+      config: { summarizeAtTokens: 10 },
+      finalTurnPrompt: "The run is over: {outcome}.",
+    });
+    expect(run.summary.outcome).toBe("won");
+    expect(run.recorder.turns.map((turn) => turn.kind)).toEqual(["script", "summary", "summary", "final"]);
+    expect(requestAt(run, 2).messages.at(-1)).toEqual({ role: "user", content: SUMMARY_NUDGE });
+    expect(turnAt(run, 1).parseError).toBeNull();
+    const reset = requestAt(run, 3).messages[1]?.content;
+    expect(reset).toContain("the real summary text");
+    expect(reset).not.toContain("saving the lessons first");
+  });
+
   it("keeps the last play script's output in the summary reset, and leaves a summary script's output out of it", async () => {
     const run = await runLoop({
       waits: [makeObservation(1, ["hit"])],

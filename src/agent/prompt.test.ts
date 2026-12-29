@@ -133,7 +133,7 @@ describe("run_code messages", () => {
     expect(NEW_RUN).toBe("New run.");
     expect(CALL_RUN_CODE).toBe("Call run_code.");
     expect(ONLY_RUN_CODE).toBe("the only tool is run_code");
-    expect(SUMMARY_NUDGE).toBe("Now write the summary as plain text.");
+    expect(SUMMARY_NUDGE).toBe("Now write the summary as plain text, with no tool call.");
     expect(notRunText(ONLY_RUN_CODE)).toBe("not run: the only tool is run_code");
     expect(finalReAsk("grieve")).toBe("End the turn with `grieve()`.");
   });
