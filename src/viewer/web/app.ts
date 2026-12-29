@@ -167,6 +167,9 @@ function apply(viewerEvent: ViewerEvent): void {
   if (viewerEvent.type === "speech") {
     speechAlert.show(viewerEvent);
   }
+  if (viewerEvent.type === "speech_chunk") {
+    speechAlert.chunk(viewerEvent);
+  }
   scheduleRender();
 }
 

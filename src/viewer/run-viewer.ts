@@ -59,6 +59,10 @@ export class RunViewer implements ViewerSink {
       this.coalesce(body);
       return;
     }
+    if (body.type === "speech_chunk") {
+      this.options.hub.publishChunk({ ...body, t: this.now() });
+      return;
+    }
     // Streamed text that is still waiting comes before any event that follows it.
     this.publishPending();
     const t = this.now();
@@ -129,12 +133,17 @@ export class RunViewer implements ViewerSink {
 
   private record(event: ViewerEvent, frame: { seq: number; png: Buffer } | null): void {
     this.options.hub.publish(event);
+    // A streamed speech event is stored without its live-only stream flag, so replay plays the finished WAV.
+    const stored: ViewerEvent = { ...event };
+    if (stored.type === "speech") {
+      delete stored.stream;
+    }
     this.queue = this.queue
       .then(async () => {
         if (frame !== null) {
           await this.options.store.saveFrame(frame.seq, frame.png);
         }
-        await this.options.store.appendEvent(event);
+        await this.options.store.appendEvent(stored);
       })
       .catch((error: unknown) => {
         if (!this.warned) {

@@ -1,5 +1,5 @@
 import type { BridgeEvent } from "../protocol/messages.js";
-import { sameDelta, toolCallCharsField, type FrameIdleEvent, type LiveViewerEvent, type ViewerEvent } from "./events.js";
+import { sameDelta, toolCallCharsField, type FrameIdleEvent, type LiveViewerEvent, type SpeechChunkEvent, type ViewerEvent } from "./events.js";
 import type { LatestFrame } from "./run-viewer.js";
 
 export type ViewerMode = "live" | "replay";
@@ -7,6 +7,7 @@ export type ViewerMode = "live" | "replay";
 export type ViewerEventListener = (event: LiveViewerEvent) => void;
 export type FrameListener = (png: Buffer) => void;
 export type ReplyDeltaViewerEvent = Extract<ViewerEvent, { type: "reply_delta" }>;
+export type SpeechChunkViewerEvent = SpeechChunkEvent & { t: number };
 
 // The viewer's shared state: the current run's events, the run folder that holds its frames, and the latest game
 // frame. The run writes into it and the server reads from it. A listener that throws is dropped from that call only,
@@ -64,6 +65,17 @@ export class ViewerHub {
             t: event.t,
           }
         : { ...event };
+    for (const listener of this.eventListeners) {
+      try {
+        listener(event);
+      } catch {
+        // See publish.
+      }
+    }
+  }
+
+  // Sends one streamed voice packet to the listeners without recording it as an event.
+  publishChunk(event: SpeechChunkViewerEvent): void {
     for (const listener of this.eventListeners) {
       try {
         listener(event);

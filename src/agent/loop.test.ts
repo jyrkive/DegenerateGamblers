@@ -6,7 +6,7 @@ import { memoryEnvStore } from "../repl/test-support.js";
 import type { ViewerEventBody } from "../viewer/events.js";
 import { DEFAULT_REPL_CONFIG, replLimits, type AgentConfig } from "./config.js";
 import type { DirectionPrompts } from "./direction.js";
-import { runAgentRun, STALL_WAIT_MS, type RunSummary, type TurnRecord } from "./loop.js";
+import { runAgentRun, STALL_WAIT_MS, type AgentSpeech, type RunSummary, type TurnRecord } from "./loop.js";
 import { CALL_RUN_CODE, finalReAsk, NEW_RUN, notRunText, SUMMARY_NUDGE } from "./prompt.js";
 import type { Continuation } from "./split.js";
 import {
@@ -49,7 +49,7 @@ interface RunOptions {
   memory?: MemoryStore;
   directionPrompts?: DirectionPrompts;
   continuation?: Continuation;
-  speech?: { speak(text: string): Promise<string | null> } | null;
+  speech?: AgentSpeech | null;
   sink?: RecordingSink;
 }
 
@@ -657,14 +657,14 @@ describe("runAgentRun: run_code turns", () => {
     expect(reset).not.toContain("summary output");
   });
 
-  it("emits a speech event with stripped text only after the voice is ready, and shows a failure as a notice with no audio", async () => {
+  it("emits a speech event with stripped text at the first voice packet, streams the packets, and shows a failure as a notice with no audio", async () => {
     const order: string[] = [];
     let voiceRequested: (() => void) | undefined;
     const requested = new Promise<void>((resolve) => {
       voiceRequested = resolve;
     });
-    let resolveVoice: (path: string) => void = () => undefined;
-    const voice = new Promise<string>((resolve) => {
+    let resolveVoice: () => void = () => undefined;
+    const voice = new Promise<void>((resolve) => {
       resolveVoice = resolve;
     });
     const sink = new RecordingSink();
@@ -676,31 +676,49 @@ describe("runAgentRun: run_code turns", () => {
         reply(null),
       ],
       speech: {
-        speak: (text: string): Promise<string | null> => {
+        stream: (text: string) => {
           order.push(`voice:${text}`);
           voiceRequested?.();
-          return voice;
+          return {
+            name: 1,
+            audioPath: "/speech/1.wav",
+            chunks: (async function* () {
+              await voice;
+              yield { pcm: Buffer.from([1, 2]), sampleRate: 24000 };
+            })(),
+          };
         },
       },
       sink,
     });
     await requested;
-    expect(order).toEqual(["voice:[sigh] tough break"]);
+    expect(order).toEqual(["voice:tough break"]);
     expect(sink.events.some((event) => event.type === "speech")).toBe(false);
-    resolveVoice("/speech/1.wav");
+    resolveVoice();
     const run = await pending;
     expect(run.sink.events.filter((event) => event.type === "speech")).toEqual([
-      { type: "speech", seq: 1, emotion: "weary", text: "tough break", audio: "/speech/1.wav" },
+      { type: "speech", seq: 1, emotion: "weary", text: "tough break", name: 1, stream: true, audio: "/speech/1.wav" },
+    ]);
+    expect(run.sink.events.filter((event) => event.type === "speech_chunk")).toEqual([
+      { type: "speech_chunk", name: 1, pcm: "AQI=", sampleRate: 24000, final: true },
     ]);
 
     const failed = await runLoop({
       waits: [makeObservation(1, ["hit"])],
       acts: [actOk(terminal(2, "run_won"))],
       replies: [runCodeReply('await speak("hi", "weary");\nawait hit();'), reply(null)],
-      speech: { speak: () => Promise.reject(new Error("boom")) },
+      speech: {
+        stream: () => ({
+          name: 1,
+          audioPath: "/speech/1.wav",
+          chunks: (async function* (): AsyncGenerator<{ pcm: Buffer; sampleRate: number }> {
+            yield await Promise.reject(new Error("boom"));
+          })(),
+        }),
+      },
     });
     expect(failed.sink.events.filter((event) => event.type === "speech")).toEqual([
-      { type: "speech", seq: 1, emotion: "weary", text: "hi", audio: null },
+      { type: "speech", seq: 1, emotion: "weary", text: "hi", name: 1, audio: null },
     ]);
     expect(failed.lines.some((line) => line.includes("speech: voice generation failed (boom); showing the line without audio"))).toBe(true);
   });
@@ -713,7 +731,7 @@ describe("runAgentRun: run_code turns", () => {
       speech: null,
     });
     expect(run.sink.events.filter((event) => event.type === "speech")).toEqual([
-      { type: "speech", seq: 1, emotion: "amused", text: "nice", audio: null },
+      { type: "speech", seq: 1, emotion: "amused", text: "nice", name: 0, audio: null },
     ]);
   });
 

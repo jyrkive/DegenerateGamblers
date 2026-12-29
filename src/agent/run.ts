@@ -22,7 +22,8 @@ import { loadEnvFileIfPresent } from "./env.js";
 import { backendLabel, createModel } from "./model.js";
 import type { RunOutcome } from "./outcome.js";
 import { runAgentRun, type AgentSpeech, type RunSummary } from "./loop.js";
-import { OmniVoiceWorker } from "../voice/omnivoice.js";
+import { QwenWorker } from "../voice/qwen.js";
+import { EMOTION_STYLES } from "../voice/styles.js";
 import { checkSplitOptions, resolveContinuation, type Continuation } from "./split.js";
 import { alwaysMemoriesSection, buildSystemPrompt, fillPromptPlaceholders, memoryIndexSection, restoredEnvSection } from "./prompt.js";
 import { EnvStore } from "../repl/env-store.js";
@@ -96,13 +97,13 @@ export async function runAgent(options: AgentOptions): Promise<number> {
     console.log(`viewer: ${server.url}`);
   }
 
-  let voice: OmniVoiceWorker | null = null;
+  let voice: QwenWorker | null = null;
   if (setup.config.speech.enabled) {
-    voice = new OmniVoiceWorker({
+    voice = new QwenWorker({
       python: setup.config.speech.python,
       model: setup.config.speech.model,
       device: setup.config.speech.device,
-      workerScript: join(REPO_ROOT, "src", "voice", "omnivoice_worker.py"),
+      workerScript: join(REPO_ROOT, "src", "voice", "qwen_worker.py"),
       startupTimeoutMs: setup.config.speech.startupTimeoutMs,
       generationTimeoutMs: setup.config.speech.generationTimeoutMs,
     });
@@ -321,7 +322,7 @@ async function runOnce(
   runIndex: number,
   signal: AbortSignal,
   hub: ViewerHub,
-  voice: OmniVoiceWorker | null,
+  voice: QwenWorker | null,
   onGame: (active: GameLaunch | undefined) => void,
 ): Promise<RunOutcome> {
   const startedAt = new Date();
@@ -357,17 +358,29 @@ async function runOnce(
   });
   hub.beginRun(artifacts.dir);
   let spoken = 0;
+  const voiceWorker = voice;
   const speech: AgentSpeech = {
-    speak: async (text: string): Promise<string | null> => {
-      if (voice === null) {
-        return null;
-      }
+    stream: (text, emotion) => {
+      // Speech off is handled by the loop (it never calls this); voice is non-null exactly when enabled.
       spoken += 1;
       const name = `${String(spoken)}.wav`;
       const dir = join(artifacts.dir, "speech");
-      await mkdir(dir, { recursive: true });
-      await voice.speak(text, join(dir, name), config.speech.instruct);
-      return `/speech/${name}`;
+      void mkdir(dir, { recursive: true });
+      return {
+        name: spoken,
+        audioPath: `/speech/${name}`,
+        chunks: (async function* () {
+          if (voiceWorker !== null) {
+            yield* voiceWorker.speak(
+              text,
+              join(dir, name),
+              config.speech.speaker,
+              config.speech.language,
+              EMOTION_STYLES[emotion as keyof typeof EMOTION_STYLES],
+            );
+          }
+        })(),
+      };
     },
   };
   sink.emit({

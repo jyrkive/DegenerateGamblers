@@ -65,16 +65,18 @@ export const replConfigSchema = z
 
 export type ReplConfig = z.infer<typeof replConfigSchema>;
 
-// The speech worker (OmniVoice). enabled false turns voice generation off: speak still shows the line, with no audio.
-// python is the interpreter that has OmniVoice installed, model the HF id or local path, device null lets OmniVoice
-// pick, and instruct is the voice-design string. Instruct is only ever sent to the model; the alert shows the text.
+// The speech worker (Qwen3-TTS). enabled false turns voice generation off: speak still shows the line, with no audio.
+// python is the interpreter that has Qwen3-TTS installed, model the HF id or local path, device null lets the worker
+// use CUDA, speaker a CustomVoice preset voice, and language the synthesis language. Delivery style comes from the
+// line's emotion (voice/styles.ts), never from here.
 export const speechConfigSchema = z
   .object({
     enabled: z.boolean(),
     python: z.string().min(1),
     model: z.string().min(1),
     device: z.string().min(1).nullable(),
-    instruct: z.string().min(1),
+    speaker: z.string().min(1),
+    language: z.string().min(1),
     startupTimeoutMs: z.number().int().positive(),
     generationTimeoutMs: z.number().int().positive(),
   })
@@ -86,9 +88,10 @@ export type SpeechConfig = z.infer<typeof speechConfigSchema>;
 export const DISABLED_SPEECH_CONFIG: SpeechConfig = {
   enabled: false,
   python: "python",
-  model: "k2-fsa/OmniVoice",
+  model: "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice",
   device: null,
-  instruct: "male, young adult, low pitch, british accent",
+  speaker: "Ryan",
+  language: "English",
   startupTimeoutMs: 600000,
   generationTimeoutMs: 120000,
 };

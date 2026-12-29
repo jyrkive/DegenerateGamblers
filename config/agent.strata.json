@@ -75,9 +75,10 @@
   "speech": {
     "enabled": true,
     "python": "python",
-    "model": "k2-fsa/OmniVoice",
+    "model": "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice",
     "device": null,
-    "instruct": "male, young adult, low pitch, british accent",
+    "speaker": "Ryan",
+    "language": "English",
     "startupTimeoutMs": 600000,
     "generationTimeoutMs": 120000
   },

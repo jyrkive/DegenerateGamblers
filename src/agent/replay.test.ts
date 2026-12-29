@@ -670,8 +670,15 @@ describe("parseRunConfigRecord", () => {
     delete olderBoth.repl;
     delete olderBoth.speech;
     expect(parseRunConfigRecord({ config: olderBoth, promptFiles: hashes }).config.speech).toEqual(DISABLED_SPEECH_CONFIG);
-    const kept = { ...DISABLED_SPEECH_CONFIG, enabled: true, instruct: "female" };
+    const kept = { ...DISABLED_SPEECH_CONFIG, enabled: true, speaker: "Aiden" };
     expect(parseRunConfigRecord({ config: testConfig({ speech: kept }), promptFiles: hashes }).config.speech).toEqual(kept);
+    // An OmniVoice-era speech block (instruct, no speaker) is replaced by speech off, not kept.
+    const legacy = { ...DISABLED_SPEECH_CONFIG, enabled: true, instruct: "female" };
+    delete (legacy as Record<string, unknown>).speaker;
+    delete (legacy as Record<string, unknown>).language;
+    expect(parseRunConfigRecord({ config: testConfig({ speech: legacy }), promptFiles: hashes }).config.speech).toEqual(
+      DISABLED_SPEECH_CONFIG,
+    );
   });
 
   it("drops the obsolete stopAfterFloor key and replays with no floor limit", () => {

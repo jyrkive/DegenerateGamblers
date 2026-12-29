@@ -397,14 +397,24 @@ function withFloorLimit(value: unknown): unknown {
   return { ...value, config: { ...config, stopAfterFloors: null } };
 }
 
-// The record with the speech block off added to its config when the config has none (a stored config from before Max's
-// speech). A config that has the block is returned as it is.
+// The record with the speech block off in its config when the config has none (a stored config from before Max's
+// speech), or has the pre-Qwen3-TTS shape (OmniVoice's instruct, no speaker). A current-shaped block is kept as is.
 function withSpeech(value: unknown): unknown {
   if (typeof value !== "object" || value === null || !("config" in value)) {
     return value;
   }
   const { config } = value;
-  if (typeof config !== "object" || config === null || "speech" in config) {
+  if (typeof config !== "object" || config === null) {
+    return value;
+  }
+  const speech = "speech" in config ? config.speech : null;
+  const current =
+    typeof speech === "object" &&
+    speech !== null &&
+    "speaker" in speech &&
+    "language" in speech &&
+    !("instruct" in speech);
+  if (current) {
     return value;
   }
   return { ...value, config: { ...config, speech: DISABLED_SPEECH_CONFIG } };

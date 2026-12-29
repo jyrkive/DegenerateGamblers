@@ -75,6 +75,7 @@ import { advantageBuyable, PLAY_HAND_PREFIX, RoundStatsTracker } from "./stats.j
 import { RUN_CODE, runCodeTool } from "./tool.js";
 import type { Continuation, SplitRecord } from "./split.js";
 import { MAX_EMOTION_IDS } from "../voice/emotions.js";
+import type { SpeechChunk } from "../voice/qwen.js";
 import { stripSpeechTags } from "../voice/tags.js";
 
 // Waits after a timed-out act or wait before the run gives up on the bridge.
@@ -206,10 +207,19 @@ export interface AgentMemory {
   runId: string | null;
 }
 
-// Max's voice side of a run: generates the line's WAV and returns its viewer URL path (/speech/<n>.wav), or null when
-// voice generation is off. A throw is reported by the loop as a notice and the line is shown without audio.
+// Max's voice side of a run: streams the line's voice packets while writing its WAV for replay. A throw is
+// reported by the loop as a notice and the line is shown without (further) audio.
+export interface AgentSpeechStream {
+  // The line's number and its WAV's viewer path, known before the first packet so the speech event can
+  // carry them from the first packet on.
+  name: number;
+  audioPath: string;
+  // The line's voice packets (int16 LE PCM) as they are generated.
+  chunks: AsyncIterable<SpeechChunk>;
+}
+
 export interface AgentSpeech {
-  speak(text: string): Promise<string | null>;
+  stream(text: string, emotion: string): AgentSpeechStream;
 }
 
 export interface AgentLoopDeps {
@@ -539,8 +549,11 @@ class AgentRun {
     };
   }
 
-  // Max speaks a line: validates the emotion and text, generates the voice (a failure is a notice, not an error), then
-  // emits the speech event. The event goes out only after the voice is ready, so the alert and the audio stay in sync.
+  // Max speaks a line: validates the emotion and text, streams the voice, and emits the speech event at
+  // the first packet, then one speech_chunk event per packet (the last marked final). The page buffers
+  // the packets and starts the alert and playback only when generation is near-certain to stay ahead.
+  // A failure before the first packet still shows the line without audio;
+  // one mid-stream is a notice and the packets already sent play out.
   private async speakHost(text: string, emotion: string): Promise<void> {
     if (!MAX_EMOTION_IDS.has(emotion)) {
       throw new RangeError(`unknown emotion "${emotion}"; use one from the Max emotions list`);
@@ -552,15 +565,48 @@ class AgentRun {
     if (shown === "") {
       throw new RangeError("the line has no words outside its speech tags");
     }
-    let audio: string | null = null;
-    if (this.deps.speech !== undefined && this.deps.speech !== null) {
-      try {
-        audio = await this.deps.speech.speak(text);
-      } catch (error: unknown) {
-        this.notice(`speech: voice generation failed (${describe(error)}); showing the line without audio`, this.settledObservation().seq);
-      }
+    const seq = this.settledObservation().seq;
+    if (this.deps.speech === undefined || this.deps.speech === null) {
+      this.emit({ type: "speech", seq, emotion, text: shown, name: 0, audio: null });
+      return;
     }
-    this.emit({ type: "speech", seq: this.settledObservation().seq, emotion, text: shown, audio });
+    const stream = this.deps.speech.stream(shown, emotion);
+    let shownAlert = false;
+    // One packet held back so the last one can be marked final: the page starts playback on it at the
+    // latest, when generation is certainly finished and cannot stall playback.
+    let held: SpeechChunk | null = null;
+    const emitChunk = (chunk: SpeechChunk, final: boolean): void => {
+      this.emit({
+        type: "speech_chunk",
+        name: stream.name,
+        pcm: chunk.pcm.toString("base64"),
+        sampleRate: chunk.sampleRate,
+        final,
+      });
+    };
+    try {
+      for await (const chunk of stream.chunks) {
+        if (!shownAlert) {
+          this.emit({ type: "speech", seq, emotion, text: shown, name: stream.name, stream: true, audio: stream.audioPath });
+          shownAlert = true;
+        }
+        if (held !== null) {
+          emitChunk(held, false);
+        }
+        held = chunk;
+      }
+      if (held !== null) {
+        emitChunk(held, true);
+      }
+    } catch (error: unknown) {
+      if (held !== null) {
+        emitChunk(held, true);
+      }
+      this.notice(`speech: voice generation failed (${describe(error)}); showing the line without audio`, seq);
+    }
+    if (!shownAlert) {
+      this.emit({ type: "speech", seq, emotion, text: shown, name: stream.name, audio: null });
+    }
   }
 
   private replSession(): ReplSession {

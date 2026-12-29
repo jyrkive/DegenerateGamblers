@@ -256,6 +256,7 @@ export function applyEvent(state: FeedState, event: ViewerEvent): FeedState {
     case "code_finished":
       return scriptFinished(state, event);
     case "speech":
+    case "speech_chunk":
       return { ...state, touched: [] };
     case "run_finished":
       return runFinished(state, event);

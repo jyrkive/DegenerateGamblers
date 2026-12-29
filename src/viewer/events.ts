@@ -193,14 +193,30 @@ export interface CodeFinishedEvent {
   env: ScriptEnvView;
 }
 
-// Max speaks: `text` has OmniVoice tags stripped, `emotion` is an id under assets/max-emotions, and `audio` is the
+// Max speaks: `text` has bracketed tags stripped, `emotion` is an id under assets/max-emotions, and `audio` is the
 // generated WAV's URL path (/speech/<n>.wav) or null when voice generation failed or is off.
 export interface SpeechEvent {
   type: "speech";
   seq: number;
   text: string;
   emotion: string;
+  // The line's number: its WAV is its audio path, and its streamed chunks carry the same number.
+  name: number;
+  // True while the voice is streaming live: audio arrives as speech_chunk events and the WAV at audio is
+  // still being written. Absent in stored events (replay plays the finished WAV) and when speech is off.
+  stream?: boolean;
   audio: string | null;
+}
+
+// One packet of a speaking line's voice: base64 int16 little-endian PCM. Live only, like reply_delta: it
+// goes to the page as it is generated and is never written to events.jsonl.
+export interface SpeechChunkEvent {
+  type: "speech_chunk";
+  name: number;
+  pcm: string;
+  sampleRate: number;
+  // True on the last packet of the line: generation is complete and every packet has been sent.
+  final?: boolean;
 }
 
 export interface RunFinishedEvent {
@@ -234,6 +250,7 @@ export type ViewerEventBody =
   | CodeStartedEvent
   | CodeFinishedEvent
   | SpeechEvent
+  | SpeechChunkEvent
   | RunFinishedEvent;
 
 // An event as it is stored and served: `t` is unix milliseconds.
