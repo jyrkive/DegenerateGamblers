@@ -561,8 +561,11 @@ class AgentRun {
   }
 
   // Max speaks a line: validates the emotion and text, streams the voice, and emits the speech event at
-  // the first packet, then one speech_chunk event per packet (the last marked final). The page buffers
-  // the packets and starts the alert and playback only when generation is near-certain to stay ahead.
+  // the first packet, then one speech_chunk event per packet as it lands, plus a final empty
+  // speech_chunk when the stream ends. Packets go out at once (never held back one packet): generation
+  // runs slower than realtime, so a held packet would leave the page silent past its no-packet fallback
+  // and make it play the still-growing WAV instead. The page buffers the packets and starts the alert
+  // and playback only when generation is near-certain to stay ahead.
   // A failure before the first packet still shows the line without audio;
   // one mid-stream is a notice and the packets already sent play out.
   private async speakHost(text: string, emotion: string): Promise<void> {
@@ -587,17 +590,13 @@ class AgentRun {
     }
     const stream = this.deps.speech.stream(shown, emotion);
     let shownAlert = false;
-    // One packet held back so the last one can be marked final: the page starts playback on it at the
-    // latest, when generation is certainly finished and cannot stall playback.
-    let held: SpeechChunk | null = null;
-    const emitChunk = (chunk: SpeechChunk, final: boolean): void => {
-      this.emit({
-        type: "speech_chunk",
-        name: stream.name,
-        pcm: chunk.pcm.toString("base64"),
-        sampleRate: chunk.sampleRate,
-        final,
-      });
+    let lastSampleRate: number | null = null;
+    // The stream's end, marked on an empty packet: the page starts playback on it at the latest, when
+    // generation is certainly finished and cannot stall playback.
+    const emitFinal = (): void => {
+      if (lastSampleRate !== null) {
+        this.emit({ type: "speech_chunk", name: stream.name, pcm: "", sampleRate: lastSampleRate, final: true });
+      }
     };
     try {
       for await (const chunk of stream.chunks) {
@@ -605,18 +604,18 @@ class AgentRun {
           this.emit({ type: "speech", seq, emotion, text: shown, name: stream.name, stream: true, audio: stream.audioPath });
           shownAlert = true;
         }
-        if (held !== null) {
-          emitChunk(held, false);
-        }
-        held = chunk;
+        this.emit({
+          type: "speech_chunk",
+          name: stream.name,
+          pcm: chunk.pcm.toString("base64"),
+          sampleRate: chunk.sampleRate,
+          final: false,
+        });
+        lastSampleRate = chunk.sampleRate;
       }
-      if (held !== null) {
-        emitChunk(held, true);
-      }
+      emitFinal();
     } catch (error: unknown) {
-      if (held !== null) {
-        emitChunk(held, true);
-      }
+      emitFinal();
       this.notice(`speech: voice generation failed (${describe(error)}); showing the line without audio`, seq);
     }
     if (!shownAlert) {

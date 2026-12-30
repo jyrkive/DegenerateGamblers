@@ -215,7 +215,8 @@ export interface SpeechChunkEvent {
   name: number;
   pcm: string;
   sampleRate: number;
-  // True on the last packet of the line: generation is complete and every packet has been sent.
+  // True on a trailing empty packet sent when the stream ends: generation is complete and every
+  // audio packet has been sent. Data packets as they land carry false or omit it.
   final?: boolean;
 }
 

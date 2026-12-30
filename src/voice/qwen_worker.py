@@ -8,7 +8,9 @@ packet arrive in under a second). Audio packets go out at once on fd 3, an anony
 Stdout stays NDJSON control only (ready, done, error); the final frame of a line carries final=true.
 Installs without the streaming API (upstream qwen-tts before that PR) fall back to synthesizing the text
 sentence chunk by sentence chunk the same way. The WAV at "out" is written packet by packet as they are
-generated, for replay. A failure answers
+generated, for replay, with its header sizes re-patched after every packet (not only on close, as
+soundfile does: a mid-stream file then declares 0 data bytes and browsers refuse to decode it, which
+matters when the viewer plays the WAV of a line that is still generating). A failure answers
 {"id": <n>, "type": "error", "error": "..."}; a model load failure prints {"type": "error", "error": "..."}
 with no id and exits 1.
 """
@@ -83,11 +85,35 @@ def stream_packets(model, request: dict):
         yield wavs[0], rate, index == len(texts) - 1
 
 
+def wav_header(sample_rate: int, data_bytes: int) -> bytes:
+    """The 44-byte PCM16 mono WAV header, with the given sizes."""
+    return (
+        b"RIFF" + (36 + data_bytes).to_bytes(4, "little") + b"WAVE"
+        + b"fmt " + (16).to_bytes(4, "little") + (1).to_bytes(2, "little") + (1).to_bytes(2, "little")
+        + sample_rate.to_bytes(4, "little") + (sample_rate * 2).to_bytes(4, "little")
+        + (2).to_bytes(2, "little") + (16).to_bytes(2, "little")
+        + b"data" + data_bytes.to_bytes(4, "little")
+    )
+
+
+def patch_wav_sizes(out_file, data_bytes: int) -> None:
+    """Rewrite the RIFF and data sizes in place so a reader sees a decodable file mid-stream."""
+    out_file.seek(4)
+    out_file.write((36 + data_bytes).to_bytes(4, "little"))
+    out_file.seek(40)
+    out_file.write(data_bytes.to_bytes(4, "little"))
+    out_file.flush()
+    out_file.seek(0, os.SEEK_END)
+
+
 def pcm16(samples) -> bytes:
     import numpy as np
 
     clipped = np.clip(np.asarray(samples, dtype=np.float64), -1.0, 1.0)
-    return (clipped * 32767).astype("<i2").tobytes()
+    values = (clipped * 32767).astype(np.int16)
+    if sys.byteorder == "big":
+        values = values.byteswap()
+    return values.tobytes()
 
 
 def main() -> int:
@@ -97,7 +123,6 @@ def main() -> int:
     args = parser.parse_args()
 
     try:
-        import soundfile as sf
         import torch
         from qwen_tts import Qwen3TTSModel
 
@@ -124,20 +149,27 @@ def main() -> int:
             seq = 0
             wrote_audio = False
             last_rate = 24000
+            data_bytes = 0
             for samples, rate, final in stream_packets(model, request):
                 last_rate = rate
-                if len(samples):
+                pcm = pcm16(samples)
+                if pcm:
                     if out_file is None:
-                        out_file = sf.SoundFile(out_path, mode="w", samplerate=rate, channels=1, subtype="PCM_16")
-                    out_file.write(samples)
+                        out_file = open(out_path, "wb")
+                        out_file.write(wav_header(rate, 0))
+                        out_file.flush()
+                    out_file.write(pcm)
+                    data_bytes += len(pcm)
                     wrote_audio = True
-                write_audio_frame(request_id, seq, rate, pcm16(samples), final)
+                    patch_wav_sizes(out_file, data_bytes)
+                write_audio_frame(request_id, seq, rate, pcm, final)
                 seq += 1
             if out_file is not None:
                 out_file.close()
                 out_file = None
             if not wrote_audio:
-                sf.SoundFile(out_path, mode="w", samplerate=last_rate, channels=1, subtype="PCM_16").close()
+                with open(out_path, "wb") as empty:
+                    empty.write(wav_header(last_rate, 0))
             emit({"id": request_id, "type": "done"})
         except Exception as error:  # noqa: BLE001 - reported per request, the worker keeps running
             emit({"id": request_id, "type": "error", "error": f"{type(error).__name__}: {error}"})

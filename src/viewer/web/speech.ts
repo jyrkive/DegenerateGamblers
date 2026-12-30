@@ -8,8 +8,10 @@ import { StreamReadiness } from "./stream-readiness.js";
 //
 // Live lines stream in as speech_chunk packets, but generation is slower than realtime, so the page buffers
 // them: the alert shows and playback starts only when StreamReadiness estimates generation will finish well
-// before playback ends (at the latest on the final packet). A page that joins mid-stream falls back to the
-// WAV file if no packet arrives shortly after the line. Replay has no packets, so the finished WAV plays.
+// before playback ends (at the latest on the final packet). A page that joins mid-stream (or misses the
+// stream) falls back to the WAV file if no packet arrives shortly after the line, but keeps the pending
+// stream: packets that arrive afterwards still take over from the file. Replay has no packets, so the
+// finished WAV plays.
 
 export const SPEECH_SLIDE_MS = 400;
 export const SPEECH_HOLD_MS = 8000;
@@ -64,11 +66,11 @@ export class SpeechAlert {
       const audioUrl = line.audio;
       clearTimeout(this.chunkTimer);
       this.chunkTimer = window.setTimeout(() => {
-        // No packet arrived (late joiner after the stream ended): play the finished WAV instead.
+        // No packet arrived (late joiner, or generation slower than the wait): play the WAV instead, but
+        // keep the pending stream so packets arriving later still replace the file playback. The WAV's
+        // header sizes are patched per packet by the worker, so a still-growing file decodes as a prefix.
         if (this.pending !== null && this.pending.packets.length === 0 && audioUrl !== null) {
-          const pending = this.pending;
-          this.pending = null;
-          this.showLine(pending.line);
+          this.showLine(this.pending.line);
           this.playFile(audioUrl);
         }
       }, SPEECH_CHUNK_WAIT_MS);
@@ -130,6 +132,10 @@ export class SpeechAlert {
       bytes[i] = binary.charCodeAt(i);
     }
     const samples = new Int16Array(bytes.buffer, bytes.byteOffset, Math.floor(bytes.byteLength / 2));
+    if (samples.length === 0) {
+      // The final packet carries no audio; it only ends the stream (see chunk()).
+      return;
+    }
     const buffer = ctx.createBuffer(1, samples.length, sampleRate);
     const data = buffer.getChannelData(0);
     for (let i = 0; i < samples.length; i += 1) {

@@ -708,7 +708,8 @@ describe("runAgentRun: run_code turns", () => {
       { type: "speech", seq: 1, emotion: "weary", text: "tough break", name: 1, stream: true, audio: "/speech/1.wav" },
     ]);
     expect(run.sink.events.filter((event) => event.type === "speech_chunk")).toEqual([
-      { type: "speech_chunk", name: 1, pcm: "AQI=", sampleRate: 24000, final: true },
+      { type: "speech_chunk", name: 1, pcm: "AQI=", sampleRate: 24000, final: false },
+      { type: "speech_chunk", name: 1, pcm: "", sampleRate: 24000, final: true },
     ]);
 
     const failed = await runLoop({
