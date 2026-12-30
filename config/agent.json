@@ -1,6 +1,6 @@
 {
   "backend": "openrouter",
-  "model": "mistralai/mistral-5-flash",
+  "model": "moonshotai/kimi-k3.2-flash",
   "reasoningEffort": "high",
   "maxOutputTokens": 65536,
   "temperature": null,
@@ -89,11 +89,11 @@
   },
   "direction": {
     "enabled": true,
-    "model": "mistralai/mistral-5-flash",
+    "model": "moonshotai/kimi-k3.2-flash",
     "reasoningEffort": "max",
-    "auditModel": "mistralai/mistral-5-flash",
+    "auditModel": "moonshotai/kimi-k3.2-flash",
     "auditReasoningEffort": "max",
-    "searchModel": "mistralai/mistral-5-flash",
+    "searchModel": "moonshotai/kimi-k3.2-flash",
     "searchReasoningEffort": "low",
     "promptFiles": [
       "prompts/direction.md",
