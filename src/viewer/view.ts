@@ -42,12 +42,19 @@ async function serveRun(store: LogStore, runId: string, portOption: number | und
     console.error(`run ${runId} has no events to replay`);
     return 1;
   }
-  let port: number;
+  let port = portOption;
+  // The speech volume is a viewer preference, not run data: replay takes it from the current config, never
+  // the run's stored config. A config that fails to load only costs the preference when a port was passed.
+  let speechVolume: number | undefined;
   try {
-    port = portOption ?? (await loadAgentConfig(DEFAULT_CONFIG_PATH)).viewer.port;
+    const config = await loadAgentConfig(DEFAULT_CONFIG_PATH);
+    port ??= config.viewer.port;
+    speechVolume = config.speech.volume;
   } catch (error: unknown) {
-    console.error(errorText(error));
-    return 1;
+    if (port === undefined) {
+      console.error(errorText(error));
+      return 1;
+    }
   }
 
   // The frames are saved beside the run's folder, and the hub reads them from there.
@@ -58,7 +65,7 @@ async function serveRun(store: LogStore, runId: string, portOption: number | und
   }
   let server: ViewerServer;
   try {
-    server = await startViewerServer({ port, hub, webRoot: WEB_ROOT });
+    server = await startViewerServer({ port, hub, webRoot: WEB_ROOT, ...(speechVolume === undefined ? {} : { speechVolume }) });
   } catch (error: unknown) {
     console.error(`${errorText(error)}; pass --port with a free port`);
     return 1;

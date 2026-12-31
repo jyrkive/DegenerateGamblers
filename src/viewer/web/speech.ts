@@ -44,6 +44,8 @@ export class SpeechAlert {
   private readonly textEl: HTMLElement;
   private audio: HTMLAudioElement | null = null;
   private ctx: AudioContext | null = null;
+  private gain: GainNode | null = null;
+  private volume = 1;
   private sources: AudioBufferSourceNode[] = [];
   private streamName: number | null = null;
   private pending: PendingStream | null = null;
@@ -56,6 +58,19 @@ export class SpeechAlert {
     this.alertEl = alertEl;
     this.imageEl = imageEl;
     this.textEl = textEl;
+  }
+
+  // The viewer's speech volume preference (speech.volume, read from /session): applies to the line playing
+  // now and to every later one, live or replayed. Absent or invalid means full volume. Clamped to 0..1,
+  // which is what the page's audio sinks accept (HTMLAudioElement.volume throws outside it).
+  setVolume(volume: number | undefined): void {
+    this.volume = volume === undefined || Number.isNaN(volume) ? 1 : Math.min(1, Math.max(0, volume));
+    if (this.gain !== null) {
+      this.gain.gain.value = this.volume;
+    }
+    if (this.audio !== null) {
+      this.audio.volume = this.volume;
+    }
   }
 
   show(line: SpeechEvent): void {
@@ -141,9 +156,14 @@ export class SpeechAlert {
     for (let i = 0; i < samples.length; i += 1) {
       data[i] = (samples[i] ?? 0) / 32768;
     }
+    const gain = (this.gain ??= ctx.createGain());
+    gain.gain.value = this.volume;
+    if (gain.numberOfOutputs === 0) {
+      gain.connect(ctx.destination);
+    }
     const source = ctx.createBufferSource();
     source.buffer = buffer;
-    source.connect(ctx.destination);
+    source.connect(gain);
     const startAt = Math.max(ctx.currentTime + 0.05, this.nextPlayAt);
     source.start(startAt);
     this.nextPlayAt = startAt + buffer.duration;
@@ -152,6 +172,7 @@ export class SpeechAlert {
 
   private playFile(url: string): void {
     const audio = new Audio(url);
+    audio.volume = this.volume;
     this.audio = audio;
     void audio.play().catch(() => {
       // Autoplay may be refused before the page has a user gesture; the alert still shows.

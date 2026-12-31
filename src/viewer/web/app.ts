@@ -77,7 +77,9 @@ const headerRefs: HeaderRefs = {
 void start();
 
 async function start(): Promise<void> {
-  mode = await fetchMode();
+  const session = await fetchSession();
+  mode = session.mode;
+  speechAlert.setVolume(session.speechVolume);
   if (mode === "live") {
     void followStream();
   }
@@ -132,17 +134,30 @@ async function start(): Promise<void> {
   scheduleRender();
 }
 
-async function fetchMode(): Promise<Mode> {
+interface Session {
+  mode: Mode;
+  // The speech volume preference (speech.volume from the config the server started with). Absent means full.
+  speechVolume?: number;
+}
+
+async function fetchSession(): Promise<Session> {
   try {
     const response = await fetch("/session");
     const body: unknown = await response.json();
-    if (typeof body === "object" && body !== null && "mode" in body && body.mode === "replay") {
-      return "replay";
+    if (typeof body === "object" && body !== null && "mode" in body) {
+      const speechVolume =
+        "speechVolume" in body && typeof body.speechVolume === "number" ? body.speechVolume : undefined;
+      const session: Session = {
+        mode: body.mode === "replay" ? "replay" : "live",
+        ...(speechVolume === undefined ? {} : { speechVolume }),
+      };
+      return session;
     }
   } catch {
     // The page works as a live view when the session cannot be read.
   }
-  return "live";
+  const fallback: Session = { mode: "live" };
+  return fallback;
 }
 
 function parseEvent(data: string): LiveViewerEvent | null {

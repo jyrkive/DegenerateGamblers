@@ -117,6 +117,12 @@ describe("viewer server", () => {
     expect(await response.json()).toEqual({ mode: "replay" });
   });
 
+  it("reports the speech volume preference on the session when the server has one", async () => {
+    server = await startViewerServer({ port: 0, hub: new ViewerHub("replay"), webRoot, speechVolume: 0.4 });
+    const response = await fetch(`${server.url}session`);
+    expect(await response.json()).toEqual({ mode: "replay", speechVolume: 0.4 });
+  });
+
   it("serves Max's spoken lines by name only from the current run folder", async () => {
     const hub = new ViewerHub("live");
     const running = await start(hub);

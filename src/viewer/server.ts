@@ -21,6 +21,10 @@ export interface ViewerServerOptions {
   hub: ViewerHub;
   // The built page folder (dist/viewer-web): index.html at its top, the scripts and styles under assets/.
   webRoot: string;
+  // The viewer's speech playback volume preference (speech.volume from the config in effect when the server
+  // starts): reported on /session, absent when the server has no preference (the page plays at full volume).
+  // A preference, not run data: it is never stored on an event, and replay takes it from the current config.
+  speechVolume?: number;
 }
 
 export interface ViewerServer {
@@ -80,7 +84,7 @@ function handleRequest(req: IncomingMessage, res: ServerResponse, options: Viewe
     return;
   }
   if (path === "/session") {
-    sendJson(res, { mode: options.hub.mode });
+    sendJson(res, { mode: options.hub.mode, ...(options.speechVolume === undefined ? {} : { speechVolume: options.speechVolume }) });
     return;
   }
   if (path === "/events") {

@@ -67,8 +67,10 @@ export type ReplConfig = z.infer<typeof replConfigSchema>;
 
 // The speech worker (Qwen3-TTS). enabled false turns voice generation off: speak still shows the line, with no audio.
 // python is the interpreter that has Qwen3-TTS installed, model the HF id or local path, device null lets the worker
-// use CUDA, speaker a CustomVoice preset voice, and language the synthesis language. Delivery style comes from the
-// line's emotion (voice/styles.ts), never from here.
+// use CUDA, speaker a CustomVoice preset voice, and language the synthesis language. volume is the viewer's
+// playback gain for Max's voice (0..1, 1 = full): a preference served to the page on /session, never stored on a
+// run's events, and replay reads the current config's value rather than the replayed run's. It changes nothing the
+// worker generates. Delivery style comes from the line's emotion (voice/styles.ts), never from here.
 export const speechConfigSchema = z
   .object({
     enabled: z.boolean(),
@@ -77,6 +79,7 @@ export const speechConfigSchema = z
     device: z.string().min(1).nullable(),
     speaker: z.string().min(1),
     language: z.string().min(1),
+    volume: z.number().min(0).max(1).default(1),
     startupTimeoutMs: z.number().int().positive(),
     generationTimeoutMs: z.number().int().positive(),
   })
@@ -92,6 +95,7 @@ export const DISABLED_SPEECH_CONFIG: SpeechConfig = {
   device: null,
   speaker: "Ryan",
   language: "English",
+  volume: 1,
   startupTimeoutMs: 600000,
   generationTimeoutMs: 120000,
 };

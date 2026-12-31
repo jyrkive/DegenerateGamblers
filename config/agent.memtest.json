@@ -88,6 +88,7 @@
     "device": null,
     "speaker": "Ryan",
     "language": "English",
+    "volume": 1,
     "startupTimeoutMs": 600000,
     "generationTimeoutMs": 120000
   },

@@ -672,6 +672,10 @@ describe("parseRunConfigRecord", () => {
     expect(parseRunConfigRecord({ config: olderBoth, promptFiles: hashes }).config.speech).toEqual(DISABLED_SPEECH_CONFIG);
     const kept = { ...DISABLED_SPEECH_CONFIG, enabled: true, speaker: "Aiden" };
     expect(parseRunConfigRecord({ config: testConfig({ speech: kept }), promptFiles: hashes }).config.speech).toEqual(kept);
+    // A speech block stored before speech.volume existed parses at full volume.
+    const noVolume: Record<string, unknown> = { ...DISABLED_SPEECH_CONFIG, enabled: true };
+    delete noVolume.volume;
+    expect(parseRunConfigRecord({ config: { ...testConfig(), speech: noVolume }, promptFiles: hashes }).config.speech.volume).toBe(1);
     // An OmniVoice-era speech block (instruct, no speaker) is replaced by speech off, not kept.
     const legacy = { ...DISABLED_SPEECH_CONFIG, enabled: true, instruct: "female" };
     delete (legacy as Record<string, unknown>).speaker;

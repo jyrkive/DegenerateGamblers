@@ -89,7 +89,7 @@ export async function runAgent(options: AgentOptions): Promise<number> {
   let server: ViewerServer | null = null;
   if (setup.config.viewer.enabled) {
     try {
-      server = await startViewerServer({ port: setup.config.viewer.port, hub, webRoot: WEB_ROOT });
+      server = await startViewerServer({ port: setup.config.viewer.port, hub, webRoot: WEB_ROOT, speechVolume: setup.config.speech.volume });
     } catch (error: unknown) {
       console.error(`${errorText(error)}; set viewer.port in the agent config to a free port (no game was launched)`);
       return EXIT_USAGE;
