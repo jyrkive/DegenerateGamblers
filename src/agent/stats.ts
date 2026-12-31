@@ -82,8 +82,11 @@ const advantageSchema = z.object({
 // before the budget was kept.
 const budgetSchema = z.object({ held: z.number(), gained: z.number(), lost: z.number(), spent: z.number() });
 
-// One sleeve play of the round: the player's score before it and after it. The score is null while it is hidden
-// (moon-shrouded); `after` is also null when the play closed the round or left the encounter.
+// One sleeve play of the round: the player's score before it, and after the play has resolved. The score is null
+// while it is hidden (moon-shrouded); `after` is also null when the play (or the choice it prompted) closed the
+// round or left the encounter. A play that prompts a choice (Official Trump Card settling in encounter_choice)
+// has not resolved at the play act: its value, chip cost and score change land on the following choice act, so
+// `after` is taken from that act's observation, not the play's.
 const sleevePlaySchema = z.object({ before: z.number().nullable(), after: z.number().nullable() });
 export type SleevePlay = z.infer<typeof sleevePlaySchema>;
 
@@ -299,6 +302,9 @@ class RoundAccumulator {
   readonly decisions: number[] = [];
   // The score before and after each sleeve play, in order (see sleevePlaySchema).
   readonly sleevePlays: SleevePlay[] = [];
+  // Sleeve plays settled into a choice phase, still waiting for the choice act that resolves them: the play's
+  // record (shared with sleevePlays) and where it was played, so a later encounter cannot resolve it.
+  pendingSleevePlays: { play: SleevePlay; from: Where }[] = [];
   readonly budget = { gained: 0, lost: 0, spent: 0 };
   readonly you: Totals = { gross: 0, recovery: 0 };
   readonly foe: Totals = { gross: 0, recovery: 0 };
@@ -437,10 +443,30 @@ export class RoundStatsTracker {
 
     const closesRound = facts.some((fact) => fact.kind === "round");
     if (indexAfter(actionId, PLAY_HAND_PREFIX) !== null) {
-      this.open.sleevePlays.push({
+      const play: SleevePlay = {
         before: encounter.player.score,
-        after: scoreAfter(before, result.observation, closesRound),
-      });
+        after: result.observation.phase === "encounter" ? scoreAfter(before, result.observation, closesRound) : null,
+      };
+      this.open.sleevePlays.push(play);
+      const from = whereOf(before);
+      if (play.after === null && !closesRound && result.observation.phase !== "encounter" && from !== null) {
+        this.open.pendingSleevePlays.push({ play, from });
+      }
+    } else if (this.open.pendingSleevePlays.length > 0) {
+      // The choice act resolving a pending sleeve play: its score is the play's `after`, once the encounter is
+      // back and in the same encounter. A further choice keeps the play pending; closing the round, changing
+      // encounter or leaving it drops it, leaving `after` null.
+      const to = whereOf(result.observation);
+      const remaining: { play: SleevePlay; from: Where }[] = [];
+      for (const pending of this.open.pendingSleevePlays) {
+        const same = to !== null && sameEncounter(pending.from, to);
+        if (same && !closesRound && result.observation.phase === "encounter" && result.observation.encounter !== null) {
+          pending.play.after = result.observation.encounter.player.score;
+        } else if (same && !closesRound && result.observation.phase !== "encounter") {
+          remaining.push(pending);
+        }
+      }
+      this.open.pendingSleevePlays = remaining;
     }
 
     const chipotle = isChipotle(encounter, actionId);

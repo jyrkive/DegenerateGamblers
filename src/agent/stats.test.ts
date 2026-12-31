@@ -364,6 +364,28 @@ describe("sleeve plays and net wins in the statistics", () => {
     ]);
   });
 
+  it("takes the score after a play that prompts a choice from the choice act that resolves it, not from the play act", async () => {
+    // Official Trump Card: play_hand settles in encounter_choice with the score unchanged; the chosen value, its
+    // chip cost and the new score land on the following choose act.
+    const choice = encounterObs({ score: 21 });
+    choice.phase = "encounter_choice";
+    const tracker = new RoundStatsTracker();
+    await play(tracker, [
+      actInput(encounterObs({ score: 21 }), "play_hand:0", [], { after: choice }),
+      actInput(choice, "choose:5", [], { after: encounterObs({ score: 17 }) }),
+      actInput(encounterObs(), "stand", [roundEnd("you")]),
+    ]);
+    expect(tracker.rounds[0]?.sleevePlays).toEqual([{ before: 21, after: 17 }]);
+
+    // A choice act that closes the round leaves the score after out, as a play act that closes it does.
+    const closing = new RoundStatsTracker();
+    await play(closing, [
+      actInput(encounterObs({ score: 21 }), "play_hand:0", [], { after: choice }),
+      actInput(choice, "choose:5", [roundEnd("you")], { after: encounterObs({ score: 17 }) }),
+    ]);
+    expect(closing.rounds[0]?.sleevePlays).toEqual([{ before: 21, after: null }]);
+  });
+
   it("leaves the score after a play out when the act closed the round or the encounter changed, and counts a hidden score apart", async () => {
     const tracker = new RoundStatsTracker();
     await play(tracker, [
