@@ -90,9 +90,9 @@
   "direction": {
     "enabled": true,
     "model": "moonshotai/kimi-k3.2-flash",
-    "reasoningEffort": "max",
+    "reasoningEffort": "xhigh",
     "auditModel": "moonshotai/kimi-k3.2-flash",
-    "auditReasoningEffort": "max",
+    "auditReasoningEffort": "xhigh",
     "searchModel": "moonshotai/kimi-k3.2-flash",
     "searchReasoningEffort": "low",
     "promptFiles": [
