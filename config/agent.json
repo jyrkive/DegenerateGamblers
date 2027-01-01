@@ -1,6 +1,6 @@
 {
   "backend": "openrouter",
-  "model": "moonshotai/kimi-k3.2-flash",
+  "model": "deepseek/deepseek-v4.1-flash-1214",
   "reasoningEffort": "high",
   "maxOutputTokens": 65536,
   "temperature": null,
@@ -90,11 +90,11 @@
   },
   "direction": {
     "enabled": true,
-    "model": "moonshotai/kimi-k3.2-flash",
-    "reasoningEffort": "xhigh",
-    "auditModel": "moonshotai/kimi-k3.2-flash",
-    "auditReasoningEffort": "xhigh",
-    "searchModel": "moonshotai/kimi-k3.2-flash",
+    "model": "deepseek/deepseek-v4.1-flash-1214",
+    "reasoningEffort": "max",
+    "auditModel": "deepseek/deepseek-v4.1-flash-1214",
+    "auditReasoningEffort": "max",
+    "searchModel": "deepseek/deepseek-v4.1-flash-1214",
     "searchReasoningEffort": "low",
     "promptFiles": [
       "prompts/direction.md",
