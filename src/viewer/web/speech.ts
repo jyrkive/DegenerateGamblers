@@ -156,11 +156,15 @@ export class SpeechAlert {
     for (let i = 0; i < samples.length; i += 1) {
       data[i] = (samples[i] ?? 0) / 32768;
     }
-    const gain = (this.gain ??= ctx.createGain());
-    gain.gain.value = this.volume;
-    if (gain.numberOfOutputs === 0) {
+    // A GainNode always has one output; numberOfOutputs does not count connections, so the link to the
+    // destination cannot be inferred from it. Create the node and connect it once.
+    let gain = this.gain;
+    if (gain === null) {
+      gain = ctx.createGain();
       gain.connect(ctx.destination);
+      this.gain = gain;
     }
+    gain.gain.value = this.volume;
     const source = ctx.createBufferSource();
     source.buffer = buffer;
     source.connect(gain);
