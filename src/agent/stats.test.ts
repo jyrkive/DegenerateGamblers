@@ -521,6 +521,29 @@ describe("RoundStatsTracker persistence and resume", () => {
     expect(tracker.rounds[0]?.damage.you.gross).toBe(2);
     expect(summarizeRounds(tracker.rounds).unknown).toBe(1);
   });
+
+  it("closes the open round when the encounter ends without a round entry", async () => {
+    const tracker = new RoundStatsTracker();
+    const first = encounterObs({ seq: 10, advantage: 0, actions: ["activate_play:0", "stand"] });
+    const next = encounterObs({ seq: 11, encounterCount: 2, roomId: "next", foe: "Other", advantage: 0 });
+    await play(tracker, [
+      actInput(first, "activate_play:0", [change("hp", "foe", 5, -4)], { after: encounterEnded() }),
+      actInput(next, "stand", [change("hp", "foe", 20, 15), roundEnd("you")]),
+    ]);
+    expect(tracker.rounds).toHaveLength(2);
+    expect(tracker.rounds[0]).toMatchObject({
+      seq: 1,
+      foe: "Beam",
+      encounter: 1,
+      round: 1,
+      decisions: [10],
+      result: null,
+      budget: { held: 0, gained: 0, lost: 0, spent: 1 },
+    });
+    expect(tracker.rounds[0]?.damage.foe.gross).toBe(9);
+    expect(tracker.rounds[1]).toMatchObject({ seq: 2, foe: "Other", encounter: 2, round: 1, decisions: [11] });
+    expect(tracker.rounds[1]?.budget).toEqual({ held: 0, gained: 0, lost: 0, spent: 0 });
+  });
 });
 
 describe("statsReport", () => {
@@ -657,6 +680,18 @@ describe("advantageBudget", () => {
     });
   });
 
+  it("keeps an encounter whole when the stretch since the last direction starts inside it", () => {
+    const rounds = [
+      roundOf({ seq: 1, encounter: 1, budget: { held: 0, gained: 1, lost: 0, spent: 0 } }),
+      roundOf({ seq: 2, encounter: 1, round: 2, budget: { held: 1, gained: 1, lost: 0, spent: 1 } }),
+      roundOf({ seq: 3, encounter: 2, budget: { held: 0, gained: 2, lost: 0, spent: 1 } }),
+    ];
+    expect(advantageBudget(rounds, null, 1)).toEqual({
+      finished: { count: 2, held: 0, gained: 2, lost: 0, spent: 1, end: 1 },
+      inProgress: null,
+    });
+  });
+
   it("treats the same encounter count and foe on two floors as two encounters", () => {
     const rounds = [
       roundOf({ seq: 1, floor: "upward", budget: { held: 4, gained: 0, lost: 0, spent: 1 } }),
@@ -740,6 +775,17 @@ describe("statsReport advantage budget", () => {
     expect(report).toContain("Advantage per round:");
     expect(report).not.toContain("Advantage budget per encounter");
     expect(report).not.toContain("| ongoing encounter |");
+  });
+
+  it("uses whole encounter budgets for the stretch since the last direction", () => {
+    const rounds = [
+      roundOf({ seq: 1, encounter: 1, budget: { held: 0, gained: 1, lost: 0, spent: 0 } }),
+      roundOf({ seq: 2, encounter: 1, round: 2, budget: { held: 1, gained: 1, lost: 0, spent: 1 } }),
+      roundOf({ seq: 3, encounter: 2, budget: { held: 0, gained: 2, lost: 0, spent: 1 } }),
+    ];
+    const report = statsReport(rounds, { since: 1, digestRounds: 0, current: null });
+    const since = report.slice(report.indexOf("### Since the last direction"));
+    expect(since).toContain("| average of 2 finished | 0.0 | 2.0 | 0.0 | 1.0 | 1.0 |");
   });
 });
 

@@ -441,7 +441,10 @@ export class RoundStatsTracker {
       advantageMoved(before, encounter, actionId, result.observation),
     );
 
-    const closesRound = facts.some((fact) => fact.kind === "round");
+    const to = whereOf(result.observation);
+    const openWhere = this.open.where;
+    const leavesEncounter = openWhere !== null && (to === null || !sameEncounter(openWhere, to));
+    const closesRound = facts.some((fact) => fact.kind === "round") || leavesEncounter;
     if (indexAfter(actionId, PLAY_HAND_PREFIX) !== null) {
       const play: SleevePlay = {
         before: encounter.player.score,
@@ -456,7 +459,6 @@ export class RoundStatsTracker {
       // The choice act resolving a pending sleeve play: its score is the play's `after`, once the encounter is
       // back and in the same encounter. A further choice keeps the play pending; closing the round, changing
       // encounter or leaving it drops it, leaving `after` null.
-      const to = whereOf(result.observation);
       const remaining: { play: SleevePlay; from: Where }[] = [];
       for (const pending of this.open.pendingSleevePlays) {
         const same = to !== null && sameEncounter(pending.from, to);
@@ -481,6 +483,13 @@ export class RoundStatsTracker {
       } else if (fact.kind === "change") {
         target.addChange(fact.side, fact.from, fact.to, chipotle);
       }
+    }
+    // An encounter can end without a round entry: lethal damage from a card or exploit goes straight to the reward
+    // screen, with no damage_determined signal and so no `round` fact. Close the open round with no result there,
+    // rather than letting it absorb the next encounter's early acts.
+    if (closed.length === 0 && leavesEncounter) {
+      closed.push({ accumulator: this.open, result: null });
+      this.open = new RoundAccumulator();
     }
     for (const round of closed) {
       await this.complete(round);
@@ -814,6 +823,8 @@ export interface AdvantageBudget {
 
 // Consecutive rounds of one encounter, with the sums of their budgets.
 interface BudgetGroup extends EncounterKey {
+  // The round sequence number of the group's last round, for the "since the last direction" filter.
+  lastSeq: number;
   held: number;
   gained: number;
   lost: number;
@@ -831,11 +842,12 @@ function budgetGroups(rounds: readonly RoundRecord[]): BudgetGroup[] {
     const { held, gained, lost, spent } = round.budget;
     const last = groups.at(-1);
     if (last !== undefined && sameEncounter(last, round)) {
+      last.lastSeq = round.seq;
       last.gained += gained;
       last.lost += lost;
       last.spent += spent;
     } else {
-      groups.push({ floor: round.floor, encounter: round.encounter, foeId: round.foeId, held, gained, lost, spent });
+      groups.push({ floor: round.floor, encounter: round.encounter, foeId: round.foeId, lastSeq: round.seq, held, gained, lost, spent });
     }
   }
   return groups;
@@ -870,16 +882,19 @@ function averageBudget(groups: readonly BudgetGroup[]): EncounterBudget {
 }
 
 // The budgets of the encounters the rounds show. The last encounter is in progress when the current observation is in
-// it; every other encounter is finished.
-export function advantageBudget(rounds: readonly RoundRecord[], current: Observation | null): AdvantageBudget {
+// it; every other encounter is finished. With `since`, only encounters with a round after it count, but each such
+// encounter is whole: a slice that starts in the middle of one still uses its true start and all its rounds, so a
+// partial encounter is not reported as a new encounter with a mid-encounter "held at the start".
+export function advantageBudget(rounds: readonly RoundRecord[], current: Observation | null, since = 0): AdvantageBudget {
   const groups = budgetGroups(rounds);
   const where = current === null ? null : whereOf(current);
   const last = groups.at(-1);
   const inProgress = last !== undefined && where !== null && sameEncounter(last, where) ? last : null;
-  const finished = inProgress === null ? groups : groups.slice(0, -1);
+  const finished = (inProgress === null ? groups : groups.slice(0, -1)).filter((group) => group.lastSeq > since);
+  const ongoing = inProgress !== null && inProgress.lastSeq > since ? inProgress : null;
   return {
     finished: { count: finished.length, ...averageBudget(finished) },
-    inProgress: inProgress === null ? null : openBudgetOf(inProgress),
+    inProgress: ongoing === null ? null : openBudgetOf(ongoing),
   };
 }
 
@@ -1029,7 +1044,7 @@ export function statsReport(rounds: readonly RoundRecord[], options: ReportOptio
     "",
     ...summaryLines("Whole run", rounds, options.current),
     "",
-    ...summaryLines("Since the last direction", sinceRounds, options.current),
+    ...summaryLines("Since the last direction", sinceRounds, options.current, rounds, options.since),
     "",
     ...digestLines(rounds, options.digestRounds),
     "",
@@ -1088,7 +1103,13 @@ function biggestText(round: BiggestRound | null): string {
   return label === "" ? `${String(round.gross)} (vs ${round.foe})` : `${String(round.gross)} (vs ${round.foe}, ${label})`;
 }
 
-function summaryLines(title: string, rounds: readonly RoundRecord[], current: Observation | null): string[] {
+function summaryLines(
+  title: string,
+  rounds: readonly RoundRecord[],
+  current: Observation | null,
+  allRounds: readonly RoundRecord[] = rounds,
+  since = 0,
+): string[] {
   if (rounds.length === 0) {
     return [`### ${title}`, "No rounds."];
   }
@@ -1104,7 +1125,7 @@ function summaryLines(title: string, rounds: readonly RoundRecord[], current: Ob
     ...netWinLines(s),
     ...calibrationLines(s),
     `Advantage per round: sleeve plays ${perRound(s.advantage.plays, s.rounds)} (${String(s.advantage.foilPlays)} foil, free), exploits ${perRound(s.advantage.exploits, s.rounds)}, Bargaining Chip ${String(s.advantage.bargaining)} (${String(s.advantage.chipsSpent)} chips), Chipotle Pepper ${String(s.advantage.chipotle)} (${String(s.advantage.hpSpent)} HP to yourself).`,
-    ...advantageBudgetLines(rounds, current),
+    ...advantageBudgetLines(allRounds, current, since),
     `Stands holding sleeve cards: playable ${String(s.sleeve.playable)}, buyable ${String(s.sleeve.buyable)}, locked out ${String(s.sleeve.locked)}; stands with an empty sleeve ${String(s.sleeve.none)}.`,
     ...sleevePlayLines(s),
     "Damage by foe, net per round (taken / dealt):",
@@ -1158,8 +1179,8 @@ function sleevePlayLines(s: StatsSummary): string[] {
 // The Advantage budget table: one row for the average finished encounter (when there is one) and one for the encounter
 // in progress (when there is one). Its last cell for the encounter in progress is N/A, since its end is not known.
 // Nothing when no round has a budget (records stored before the budget was kept): then there are no rows.
-function advantageBudgetLines(rounds: readonly RoundRecord[], current: Observation | null): string[] {
-  const budget = advantageBudget(rounds, current);
+function advantageBudgetLines(rounds: readonly RoundRecord[], current: Observation | null, since = 0): string[] {
+  const budget = advantageBudget(rounds, current, since);
   const finished = budget.finished;
   const progress = budget.inProgress;
   const rows: string[] = [];
